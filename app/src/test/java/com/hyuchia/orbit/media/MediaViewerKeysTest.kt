@@ -13,6 +13,7 @@ import androidx.compose.ui.test.pressKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hyuchia.orbit.OrbitApplication
 import com.hyuchia.orbit.page.Media
+import com.hyuchia.orbit.waitRunningMainUntil
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -95,7 +96,7 @@ class MediaViewerKeysTest {
         tabToClose()
 
         press(Key.Enter)
-        compose.waitUntil(timeoutMillis = 5_000) { closed == 1 }
+        compose.waitRunningMainUntil(timeoutMillis = 5_000) { closed == 1 }
         assertEquals(0, toggles)
     }
 
@@ -105,7 +106,7 @@ class MediaViewerKeysTest {
         tabToClose()
 
         press(Key.Spacebar)
-        compose.waitUntil(timeoutMillis = 5_000) { closed == 1 }
+        compose.waitRunningMainUntil(timeoutMillis = 5_000) { closed == 1 }
         assertEquals(0, toggles)
     }
 
@@ -127,6 +128,6 @@ class MediaViewerKeysTest {
         tabToClose()
 
         press(Key.Enter)
-        compose.waitUntil(timeoutMillis = 5_000) { closed == 1 }
+        compose.waitRunningMainUntil(timeoutMillis = 5_000) { closed == 1 }
     }
 }

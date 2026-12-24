@@ -3,6 +3,7 @@ package com.hyuchia.orbit.page
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import com.hyuchia.orbit.Logs
+import com.hyuchia.orbit.data.FileStamp
 import com.hyuchia.orbit.data.animationExtension
 import com.hyuchia.orbit.data.writeAtomically
 import java.io.ByteArrayInputStream
@@ -122,7 +123,13 @@ internal class FirstFrames(
         return keep(made, bytes)
     }
 
-    /** What tells this version of `file` from any other: where it is, how long it is, and when it last changed. Null when where it is can't be told. */
+    /**
+     * What tells this version of `file` from any other: where it is, and its
+     * stamp ([FileStamp]), which tells another file put in its place, or one
+     * written again, from it, whatever its size and time, as a folder's sync
+     * app may leave them. Where the storage says no more, how long it is and
+     * when it last changed. Null when where it is can't be told.
+     */
     private fun versionOf(file: File): String? {
         val path = try {
             file.canonicalPath
@@ -130,7 +137,9 @@ internal class FirstFrames(
             return null
         }
 
-        val digest = MessageDigest.getInstance("SHA-256").digest("$path\n${file.length()}\n${file.lastModified()}".toByteArray())
+        // The file it leads to, for a link: one put in that file's place is another version too.
+        val stamp = FileStamp.of(File(path))?.token ?: "${file.length()}\n${file.lastModified()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest("$path\n$stamp".toByteArray())
         return digest.take(16).joinToString("") { "%02x".format(it) }
     }
 

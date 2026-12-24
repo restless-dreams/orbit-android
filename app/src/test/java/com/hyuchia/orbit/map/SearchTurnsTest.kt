@@ -24,6 +24,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hyuchia.orbit.page.MapNode
+import com.hyuchia.orbit.waitRunningMainUntil
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -177,7 +178,7 @@ class SearchTurnsTest {
         assertNull(search.index)
 
         held.countDown()
-        compose.waitUntil(timeoutMillis = 10_000) { opened != null }
+        compose.waitRunningMainUntil(timeoutMillis = 10_000) { opened != null }
         assertEquals("moon-7", opened?.id)
     }
 
@@ -189,7 +190,7 @@ class SearchTurnsTest {
         compose.onNode(hasSetTextAction()).performImeAction()
         compose.onNode(hasSetTextAction()).performTextInput("0")
         held.countDown()
-        compose.waitUntil(timeoutMillis = 10_000) { search.found.query == "moon 70" }
+        compose.waitRunningMainUntil(timeoutMillis = 10_000) { search.found.query == "moon 70" }
         compose.waitForIdle()
 
         assertNull(opened)
@@ -205,7 +206,7 @@ class SearchTurnsTest {
         // Back to the words Search was pressed for: the press was for them before, not now.
         compose.onNode(hasSetTextAction()).performTextReplacement("moon 7")
         held.countDown()
-        compose.waitUntil(timeoutMillis = 10_000) { search.found.query == "moon 7" }
+        compose.waitRunningMainUntil(timeoutMillis = 10_000) { search.found.query == "moon 7" }
         compose.waitForIdle()
 
         assertNull(opened)
@@ -220,7 +221,7 @@ class SearchTurnsTest {
         compose.onNodeWithContentDescription("Clear").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("moon 7")
         held.countDown()
-        compose.waitUntil(timeoutMillis = 10_000) { search.found.query == "moon 7" }
+        compose.waitRunningMainUntil(timeoutMillis = 10_000) { search.found.query == "moon 7" }
         compose.waitForIdle()
 
         assertNull(opened)

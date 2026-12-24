@@ -23,6 +23,7 @@ internal object MapKeys {
     val Present = Keys(KeyEvent.KEYCODE_F5)
     val Study = Keys(KeyEvent.KEYCODE_S, ctrl = true, shift = true)
     val LockNow = Keys(KeyEvent.KEYCODE_L, ctrl = true)
+    val Assistant = Keys(KeyEvent.KEYCODE_I, ctrl = true)
     val PreviousIdea = Keys(KeyEvent.KEYCODE_DPAD_LEFT)
     val NextIdea = Keys(KeyEvent.KEYCODE_DPAD_RIGHT)
     val StopPresenting = Keys(KeyEvent.KEYCODE_ESCAPE)
@@ -33,11 +34,12 @@ internal object MapKeys {
  * answers itself, which the list shows alongside. `back` is what Back does
  * on the map: a panel closes, the map goes up a level, or the map closes.
  * `lockNow` locks private maps at once, for a private map; none for another.
- * A map that can only be looked at has none that change it, Undo and Redo
- * included, nor lists them.
+ * `assistant` opens the assistant, once an AI is connected. A map that can
+ * only be looked at has none that change it, Undo and Redo included, nor
+ * lists them.
  */
 @Composable
-internal fun mapShortcuts(model: MapViewModel, ui: MapUi, present: () -> Unit, back: () -> Unit, lockNow: (() -> Unit)? = null): List<ShortcutGroup> {
+internal fun mapShortcuts(model: MapViewModel, ui: MapUi, present: () -> Unit, back: () -> Unit, lockNow: (() -> Unit)? = null, assistant: (() -> Unit)? = null): List<ShortcutGroup> {
     val idea = ui.sun.takeIf { ui.focused }
     val changeable = ui.readOnly == null
     val map = undoShortcuts(changeable, undo = model::undo, redo = model::redo) + listOfNotNull(
@@ -57,6 +59,7 @@ internal fun mapShortcuts(model: MapViewModel, ui: MapUi, present: () -> Unit, b
         Shortcut(stringResource(R.string.common_present), listOf(MapKeys.Present, Keys(KeyEvent.KEYCODE_ENTER, ctrl = true))) { present() },
         Shortcut(stringResource(R.string.study_study), listOf(MapKeys.Study)) { model.startStudy() },
         lockNow?.let { lock -> Shortcut(stringResource(R.string.private_lock_private_maps_now), listOf(MapKeys.LockNow), anywhere = true) { lock() } },
+        assistant?.let { open -> Shortcut(stringResource(R.string.assistant_ask_the_assistant), listOf(MapKeys.Assistant), anywhere = true) { open() } },
         // With a panel open, Escape closes it wherever the focus is, before a field in it could take the key.
         Shortcut(stringResource(R.string.map_shortcut_back_up_a_level), listOf(Keys(KeyEvent.KEYCODE_ESCAPE)), anywhere = ui.panel != null) { back() },
     )

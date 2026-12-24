@@ -66,6 +66,8 @@
     <string name="nearby_arrival_title">“%1$s”.</string>
     <!-- %2$s is what comes with it, as sharing lists it. -->
     <string name="nearby_arrival_title_with">“%1$s” with %2$s.</string>
+    <!-- While private maps hide, no arriving map's name is said. %1$s is what comes with it, as sharing lists it. -->
+    <string name="nearby_arrival_comes_with">It comes with %1$s.</string>
     <string name="nearby_arrival_sent_from_address">Sent from %1$s on this network.</string>
     <!-- Several files of maps that are here already, asked about one after another: %1$d is this one, %2$d how many there are. -->
     <string name="nearby_arrival_position">%1$d of %2$d</string>
@@ -83,6 +85,8 @@
 
     <!-- A map opened in a computer's browser -->
     <string name="nearby_connect_to_the_computer_wifi">Connect this device to the same Wi-Fi as the computer, then come back here.</string>
+    <!-- On a network that gives this device no address to type, as a Wi-Fi with IPv6 alone. -->
+    <string name="nearby_no_address_for_the_computer">On this network, this device has no address you can type on the computer, as on a Wi-Fi with IPv6 alone. Turn on its hotspot and connect the computer to it, then come back here.</string>
     <string name="nearby_open_in_the_computer_browser">In the computer\'s browser, on the same Wi-Fi, open:</string>
     <!-- "Download for Orbit" is a button on the map's web page. -->
     <string name="nearby_shared_map_stays_while_this_is_open">It stays there while this is open. From the page, Download for Orbit brings the map into Orbit on the computer.</string>
@@ -145,6 +149,8 @@
         <item quantity="one">Too many wrong codes. Try again in a minute, with the code on the phone.</item>
         <item quantity="other">Too many wrong codes. Try again in %1$d minutes, with the code on the phone.</item>
     </plurals>
+    <!-- A device turned away while as many of its codes, or everyone's, are still being checked: there's nothing to wait out. -->
+    <string name="nearby_tries_being_checked">Many tries are being checked right now. Try again.</string>
     <string name="nearby_join_the_presentation">Join the presentation</string>
     <string name="nearby_join">Join</string>
     <string name="nearby_pin_on_the_presenter_phone">The PIN on the presenter\'s phone</string>

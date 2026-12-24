@@ -50,6 +50,7 @@ const val EXTRA_IDEA_NAME = "idea"
 const val EXTRA_IDEA_DUE = "due"
 const val EXTRA_IDEA_PATH = "path"
 const val EXTRA_IDEA_OCCURRENCE = "occurrence"
+const val EXTRA_IDEA_ANCHOR = "anchor"
 
 /**
  * Reminders' notifications, told apart from any other Orbit may post by
@@ -105,6 +106,20 @@ internal fun noticeSecret(file: File): ByteArray {
 
     return secret
 }
+
+/**
+ * Whether Android lets Orbit post notifications at all: on Android 13 and
+ * later once they're allowed, and with Orbit's notifications on.
+ */
+internal fun notificationsPermitted(context: Context): Boolean {
+    val permitted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    return permitted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+}
+
+/** Whether the phone's owner turned Orbit's reminders off in its notification settings, its other notifications aside. */
+internal fun remindersChannelOff(context: Context): Boolean =
+    NotificationManagerCompat.from(context).getNotificationChannelCompat(REMINDERS_CHANNEL)?.importance == NotificationManagerCompat.IMPORTANCE_NONE
 
 /**
  * Reminders ring through Android's alarms, without asking for exact ones,
@@ -170,12 +185,9 @@ class AndroidReminderNotices(private val context: Context, private val words: Wo
         return mac.doFinal(text.toByteArray(StandardCharsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }
 
-    override fun post(reminder: Reminder, at: Instant) {
-        val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-
-        if (!allowed || !manager.areNotificationsEnabled()) {
-            return
+    override fun post(reminder: Reminder, at: Instant): Boolean {
+        if (!notificationsPermitted(context)) {
+            return false
         }
 
         manager.createNotificationChannel(
@@ -184,6 +196,11 @@ class AndroidReminderNotices(private val context: Context, private val words: Wo
                 .setDescription(words.string(R.string.reminders_channel_description))
                 .build(),
         )
+
+        // Turned off on their own, Android would take the notification and show nothing: it waits until they're on.
+        if (remindersChannelOff(context)) {
+            return false
+        }
 
         val notice = if (reminder.private) {
             namelessNotice(at.toEpochMilli(), open(reminder), R.string.reminders_from_a_private_map)
@@ -207,7 +224,7 @@ class AndroidReminderNotices(private val context: Context, private val words: Wo
                 .setPublicVersion(hidden)
         }
 
-        show("$NOTICE_TAG:${name(reminder.key)}", notice)
+        return show("$NOTICE_TAG:${name(reminder.key)}", notice)
     }
 
     override fun keepPrivate(private: Set<String>, reminders: List<Reminder>) {
@@ -220,8 +237,10 @@ class AndroidReminderNotices(private val context: Context, private val words: Wo
 
         val maps = private.associateBy(::name)
         val secret = name(SECRET_NAME)
-        // Orbit 0.5.0's, still showing since, carry neither their map nor a key of their own: their number is their key's hash.
-        val earlier = reminders.associate { it.key.hashCode() to it.mapId }
+        // Orbit 0.5.0's, still showing since, carry neither their map nor a key of their own: their number is their key's
+        // hash, of a reminder read now or before (done since, or with another date now). One that's none of a map that
+        // isn't private can't be told from a private map's, so it says nothing of any.
+        val numbers = reminders.groupBy({ it.key.hashCode() }, { it.mapId })
 
         for (shown in showing) {
             val extras = shown.notification.extras
@@ -239,7 +258,8 @@ class AndroidReminderNotices(private val context: Context, private val words: Wo
                 // so it says nothing of any.
                 tag.startsWith("$NOTICE_TAG:") && namedWith != secret -> R.string.reminders_a_reminder
                 tag.startsWith("$NOTICE_TAG:") && maps[extras.getString(NOTICE_MAP)] != null -> R.string.reminders_from_a_private_map
-                tag == NOTICE_TAG && earlier[shown.id] != null -> R.string.reminders_from_a_private_map
+                tag == NOTICE_TAG && numbers[shown.id].orEmpty().any { it in private } -> R.string.reminders_from_a_private_map
+                tag == NOTICE_TAG && numbers[shown.id] == null -> R.string.reminders_a_reminder
                 else -> null
             }
 
@@ -271,12 +291,12 @@ class AndroidReminderNotices(private val context: Context, private val words: Wo
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .addExtras(Bundle().apply { putBoolean(NOTICE_PRIVATE, true) })
 
-    private fun show(tag: String, notice: NotificationCompat.Builder, id: Int = 0) {
-        try {
-            manager.notify(tag, id, notice.build())
-        } catch (refused: SecurityException) {
-            // Taken back between the check and now.
-        }
+    /** Shows `notice`: false when Android took the permission back between the check and now. */
+    private fun show(tag: String, notice: NotificationCompat.Builder, id: Int = 0): Boolean = try {
+        manager.notify(tag, id, notice.build())
+        true
+    } catch (refused: SecurityException) {
+        false
     }
 
     /**
@@ -294,6 +314,7 @@ class AndroidReminderNotices(private val context: Context, private val words: Wo
             .putExtra(EXTRA_IDEA_DUE, reminder.due)
             .putExtra(EXTRA_IDEA_PATH, reminder.path.toIntArray())
             .putExtra(EXTRA_IDEA_OCCURRENCE, reminder.occurrence)
+            .putExtra(EXTRA_IDEA_ANCHOR, reminder.anchor)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

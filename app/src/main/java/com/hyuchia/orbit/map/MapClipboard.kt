@@ -105,7 +105,9 @@ class MapClipboard(context: Context) : IdeasClipboard {
             null
         }
 
-        return (type ?: description.getMimeType(0)).startsWith("image/")
+        // Any of the types the clip says it has, as offering to paste looks at them all: a picture may come after its text, or
+        // a clip may say none.
+        return type?.startsWith("image/") ?: description.hasMimeType("image/*")
     }
 
     /**

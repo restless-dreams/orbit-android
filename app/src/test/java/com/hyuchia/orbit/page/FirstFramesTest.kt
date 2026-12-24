@@ -12,6 +12,7 @@ import org.junit.Test
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 class FirstFramesTest {
     private val folder: File = Files.createTempDirectory("orbit-first-frames").toFile()
@@ -97,6 +98,40 @@ class FirstFramesTest {
 
         gif.delete()
         assertNull(frames.of(gif))
+    }
+
+    @Test
+    fun `a picture put in another's place at the same size and time gets a new rendition, whichever cache makes it`() {
+        val sources = mapOf("picture-1.heic" to "live/iphone-live.heic", "pictured.gif" to "animations/orbit.gif", "pictured.webp" to "animations/orbit.webp")
+
+        for ((name, source) in sources) {
+            // Each made of the file's last byte, so one made of the file it replaced tells, and by a cache of its own each time, as
+            // the map's page and a web page each have, over the same folder.
+            val heic = name.endsWith(".heic")
+            val said = if (heic) "jpeg of" else "frame of"
+            val made = { file: File -> "$said ${file.readBytes().last()}".toByteArray() }
+            val renditions = { if (heic) FirstFrames(File(folder, "shared"), drawn = made) { error("Not an animation") } else FirstFrames(File(folder, "shared"), frame = made) }
+            val bytes = File("src/test/resources/$source").readBytes()
+            val time = 1_700_000_000_000L
+
+            val file = File(media, name).apply {
+                writeBytes(bytes)
+                setLastModified(time)
+            }
+
+            assertArrayEquals(name, "$said ${bytes.last()}".toByteArray(), renditions().of(file)!!.readBytes())
+
+            // Written whole beside it and moved in, as a sync app does, its time set back: the same size and time, another file.
+            val replacement = bytes.copyOf().also { it[it.size - 1] = (it.last() + 1).toByte() }
+            val beside = File(media, "$name.tmp").apply { writeBytes(replacement) }
+            Files.move(beside.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            file.setLastModified(time)
+            assertEquals(time, file.lastModified())
+            assertEquals(bytes.size.toLong(), file.length())
+
+            assertArrayEquals(name, "$said ${replacement.last()}".toByteArray(), renditions().of(file)!!.readBytes())
+            assertArrayEquals(name, "$said ${replacement.last()}".toByteArray(), renditions().standIn(file)!!.bytes())
+        }
     }
 
     @Test

@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Los enlaces entre mapas: crearlos, decir adónde llevan y seguirlos. Consulta TRANSLATING.md. -->
+<resources>
+    <!-- Crear un enlace: el menú al mantener presionado, el editor y la hoja que elige un mapa -->
+    <string name="links_link_to_a_map">Enlazar a un mapa…</string>
+    <string name="links_link_to_another_map">Enlazar a otro mapa</string>
+    <string name="links_copy_link_to_this_idea">Copiar enlace a esta idea</string>
+    <string name="links_copied_link">Se copió un enlace a “%1$s”</string>
+    <string name="links_link_idea_to_a_map">Enlazar “%1$s” a un mapa</string>
+    <string name="links_find_a_map">Buscar un mapa</string>
+    <string name="links_no_other_maps">Todavía no hay otros mapas</string>
+    <string name="links_no_other_maps_body">Crea otro mapa y las ideas de aquí podrán enlazarse a él.</string>
+    <string name="links_no_maps_found">Ningún mapa coincide con “%1$s”</string>
+    <string name="links_the_whole_map">El mapa completo</string>
+    <string name="links_the_whole_map_body">Se abre en su centro</string>
+    <string name="links_or_one_of_its_ideas">O una de sus ideas</string>
+    <string name="links_ideas_unreadable">Orbit no puede leer todo este mapa, así que nada puede enlazar a él hasta que se corrija su texto.</string>
+    <string name="links_map_unreadable">Orbit no puede leerlo todo: corrige su texto para enlazar a él</string>
+    <string name="links_no_ideas_yet">Todavía no tiene ideas además de su centro.</string>
+    <string name="links_no_ideas_found">Ninguna idea coincide con “%1$s”</string>
+    <string name="links_map_and_idea">%1$s › %2$s</string>
+    <string name="links_linked">Se enlazó “%1$s” a %2$s</string>
+
+    <!-- Por qué no se creó un enlace -->
+    <string name="links_not_linked_locked">Desbloquea los mapas privados para enlazar a este.</string>
+    <string name="links_not_linked_idea_changed">Ese mapa cambió desde que se mostraron sus ideas. Vuelve a elegir la idea.</string>
+    <string name="links_not_linked_newer">Una versión más reciente de Orbit creó “%1$s” y esta solo lo muestra: actualiza Orbit para enlazar a él.</string>
+    <string name="links_not_linked_unreadable">Orbit no puede leer todo “%1$s”, así que no puede enlazar a él. Corrige su texto primero.</string>
+    <string name="links_not_linked_storage">El almacenamiento de este dispositivo está lleno: libera espacio para crear el enlace.</string>
+    <string name="links_not_linked_missing">“%1$s” ya no está aquí.</string>
+    <string name="links_not_linked_kept_changing">“%1$s” siguió cambiando mientras se creaba el enlace. Vuelve a intentarlo en un momento.</string>
+    <string name="links_not_linked_page">No se pudo enlazar a “%1$s”. %2$s</string>
+    <string name="links_not_linked_refused">Orbit no pudo cambiar “%1$s” para enlazar a él.</string>
+    <string name="links_not_linked_idea_gone">La idea ya no está en este mapa.</string>
+
+    <!-- Adónde lleva un enlace -->
+    <string name="links_goes_to_in_trash">Lleva a %1$s, en la papelera</string>
+    <string name="links_goes_to_private_map">Lleva a un mapa privado</string>
+    <string name="links_goes_to_private_map_in_trash">Lleva a un mapa privado, en la papelera</string>
+    <string name="links_go_to_private_map">Ir a un mapa privado</string>
+    <string name="links_go_to_private_map_in_trash">Ir a un mapa privado, en la papelera</string>
+    <string name="links_goes_to_map_not_here">Lleva a un mapa que no está en este dispositivo</string>
+    <string name="links_go_to_in_trash">Ir a %1$s, en la papelera</string>
+    <string name="links_go_to_map_not_here">Ir a un mapa que no está en este dispositivo</string>
+
+    <!-- Seguir un enlace -->
+    <string name="links_target_in_trash">“%1$s” está en la papelera.</string>
+    <string name="links_private_target_in_trash">El mapa privado al que lleva está en la papelera.</string>
+    <string name="links_not_restored">No se pudo restaurar “%1$s”.</string>
+    <string name="links_private_not_restored">No se pudo restaurar el mapa privado.</string>
+    <string name="links_target_not_here">“%1$s” lleva a un mapa que no está en este dispositivo.</string>
+    <string name="links_idea_gone">La idea a la que lleva el enlace ya no está en este mapa.</string>
+    <string name="links_stay_presenting">Los enlaces a otros mapas esperan a que termine la presentación.</string>
+    <string name="links_stay_studying">Los enlaces esperan a que termines de estudiar.</string>
+    <string name="links_stay_making_path">Los enlaces a otros mapas esperan a que termines el recorrido.</string>
+    <string name="links_stay_showing_version">Los enlaces a otros mapas esperan mientras se muestra una versión anterior.</string>
+    <!-- Qué enlaza aquí: el menú del mapa, los detalles de su centro y la hoja que los muestra -->
+    <string name="links_linked_from">Enlazado desde</string>
+    <plurals name="links_links_here">
+        <item quantity="one">%d enlace a este mapa</item>
+        <item quantity="many">%d enlaces a este mapa</item>
+        <item quantity="other">%d enlaces a este mapa</item>
+    </plurals>
+    <string name="links_nothing_links_here">Nada enlaza aquí todavía</string>
+    <string name="links_nothing_links_here_body">En otro mapa, mantén presionada una idea y elige Enlazar a un mapa… para enlazarla aquí.</string>
+    <string name="links_backlink_locked">Bloqueado: ábrelo para ver sus enlaces</string>
+    <string name="links_backlink_to_map">Enlaza a este mapa</string>
+    <string name="links_backlink_to_idea">Enlaza a “%1$s”</string>
+    <string name="links_backlink_note_to_map">Su nota enlaza a este mapa</string>
+    <string name="links_backlink_note_to_idea">Su nota enlaza a “%1$s”</string>
+
+    <!-- Convertir la rama de una idea en un mapa propio -->
+    <string name="links_make_it_a_map_of_its_own">Convertirla en un mapa propio</string>
+    <plurals name="links_split_made">
+        <item quantity="one">“%2$s” y su idea ahora son un mapa propio</item>
+        <item quantity="many">“%2$s” y sus %1$d ideas ahora son un mapa propio</item>
+        <item quantity="other">“%2$s” y sus %1$d ideas ahora son un mapa propio</item>
+    </plurals>
+    <string name="links_split_map_cant_change">Este mapa no puede cambiar ahora.</string>
+    <string name="links_split_not_made">No se pudo convertir “%1$s” en un mapa propio, así que sus ideas se quedan aquí.</string>
+    <string name="links_split_changed">Este mapa cambió a mitad del camino, así que “%1$s” se queda aquí.</string>
+    <string name="links_split_changed_elsewhere">Este mapa cambió en otro lugar a mitad del camino, así que “%1$s” se queda aquí.</string>
+    <string name="links_split_not_saved">Este mapa no pudo guardar el cambio, así que “%1$s” se queda aquí.</string>
+    <string name="links_split_new_map_trashed">Su mapa nuevo se fue a la papelera.</string>
+    <string name="links_split_new_map_kept">Su mapa nuevo no pudo irse a la papelera, así que sus ideas también están ahí.</string>
+    <string name="links_split_written">Orbit no puede mover “%1$s” y sus ideas tal como están escritas, así que se quedan aquí. Edita el mapa como texto para ordenarlas y vuelve a intentarlo.</string>
+    <string name="links_split_not_back">No se pudo traer “%1$s” de vuelta de la papelera, así que sus ideas se quedan aquí.</string>
+    <string name="links_split_map_not_trashed">Las ideas volvieron aquí y “%1$s” también sigue siendo un mapa propio: no pudo irse a la papelera.</string>
+    <string name="links_split_map_kept_unsaved">Las ideas volvieron aquí y “%1$s” también sigue siendo un mapa propio: este mapa todavía no se pudo guardar.</string>
+    <string name="links_split_undo_changed_here">Este mapa cambió desde entonces y deshacer perdería esos cambios: “%1$s” sigue siendo un mapa propio.</string>
+    <string name="links_split_undo_changed_there">“%1$s” cambió desde que se convirtió en un mapa propio y deshacer perdería esos cambios.</string>
+    <string name="links_split_map_stays">Las ideas volvieron aquí y “%1$s” también sigue siendo un mapa propio: cambió desde entonces.</string>
+</resources>

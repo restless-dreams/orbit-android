@@ -131,6 +131,40 @@ class PrivateLockTest {
     }
 
     @Test
+    fun `gaining a screen lock locks every map that showed without one, and screens hear it, once`() = runTest {
+        val open = PrivateLock(clock = { now }, screenLock = false)
+        var heard = 0
+        val listening = launch { open.newlyLocked.collect { heard += 1 } }
+        runCurrent()
+
+        // Without a screen lock every private map shows, those made private meanwhile too.
+        open.keepOpen("journal")
+        assertFalse(open.view.value.hides(map("health", private = true)))
+        assertFalse(open.view.value.hides(map("journal", private = true)))
+
+        open.screenLockIs(true)
+        runCurrent()
+        assertEquals(1, heard)
+        assertTrue(open.view.value.hides(map("health", private = true)))
+        assertTrue(open.view.value.hides(map("journal", private = true)))
+        assertTrue(open.view.value.lockedAway)
+
+        // Looked at again with the same screen lock, nothing locks again; a map made private now stays open until the next lock.
+        open.screenLockIs(true)
+        open.keepOpen("travel")
+        runCurrent()
+        assertEquals(1, heard)
+        assertFalse(open.view.value.hides(map("travel", private = true)))
+
+        // Losing the screen lock shows them all again, without locking anything.
+        open.screenLockIs(false)
+        runCurrent()
+        assertEquals(1, heard)
+        assertFalse(open.view.value.hides(map("health", private = true)))
+        listening.cancel()
+    }
+
+    @Test
     fun `a map made private while the others were locked locks with them, and screens hear it`() = runTest {
         var heard = 0
         val listening = launch { lock.newlyLocked.collect { heard += 1 } }

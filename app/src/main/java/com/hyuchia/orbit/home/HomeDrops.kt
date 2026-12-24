@@ -41,8 +41,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,15 +66,20 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.Words
 import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.DropKind
+import com.hyuchia.orbit.data.DroppedClipItem
 import com.hyuchia.orbit.data.DroppedItem
 import com.hyuchia.orbit.data.DroppedText
+import com.hyuchia.orbit.data.ImportProgress
 import com.hyuchia.orbit.data.ImportResult
 import com.hyuchia.orbit.data.Importer
 import com.hyuchia.orbit.data.MAP_TEXT_LIMIT
+import com.hyuchia.orbit.data.clipItems
+import com.hyuchia.orbit.data.clipType
 import com.hyuchia.orbit.data.dropKinds
 import com.hyuchia.orbit.data.droppedItems
 import com.hyuchia.orbit.data.droppedText
@@ -82,7 +87,6 @@ import com.hyuchia.orbit.data.fromProvider
 import com.hyuchia.orbit.map.droppedMaps
 import com.hyuchia.orbit.page.findActivity
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** What the list of maps makes of a drag over it: maps from map files, or a map from text. */
@@ -103,7 +107,7 @@ fun homeDrop(kinds: Set<DropKind>): HomeDrop? = when {
  * the drag carries, held until they're in.
  */
 @Stable
-class HomeDrops internal constructor(private val start: (DragEvent, ClipData, () -> Unit) -> Unit) {
+class HomeDrops internal constructor(private val start: (DragEvent, ClipData) -> Unit, private val coming: () -> Boolean = { false }) {
     /** What a drag going on would make here, while there's one the list takes. */
     var offered by mutableStateOf<HomeDrop?>(null)
         private set
@@ -112,9 +116,8 @@ class HomeDrops internal constructor(private val start: (DragEvent, ClipData, ()
     var over by mutableStateOf(false)
         private set
 
-    /** Whether what was let go is coming in. */
-    var bringingIn by mutableStateOf(false)
-        private set
+    /** Whether what was let go is coming in, even on a screen made again since. */
+    val bringingIn: Boolean get() = coming()
 
     /** Where the list is in its window: a drag is over it, and is let go on it, only there. */
     internal var place: Rect? = null
@@ -160,59 +163,76 @@ class HomeDrops internal constructor(private val start: (DragEvent, ClipData, ()
 
             val dragEvent = event.toAndroidDragEvent()
             val clip = dragEvent.clipData ?: return false
-            bringingIn = true
-            start(dragEvent, clip) { bringingIn = false }
+            start(dragEvent, clip)
             return true
         }
     }
 }
 
-/** Drops of maps and text on the list of maps, brought in and shown as `onImported` shows what "Open a file" brings. */
+/**
+ * Drops of maps and text on the list of maps, brought in by the app
+ * ([com.hyuchia.orbit.Intake.importDrop]) and shown as what "Open a file" brings is, whatever
+ * happens to the screen meanwhile: `onImporting` hears each import's id, for
+ * the screen's saved state, and the zone says it's coming in until it's in,
+ * on a screen made again too.
+ */
 @Composable
-fun rememberHomeDrops(onImported: (ImportResult) -> Unit): HomeDrops {
+fun rememberHomeDrops(onImporting: (String) -> Unit): HomeDrops {
     val context = LocalContext.current
     val container = context.container
-    val scope = rememberCoroutineScope()
-    val imported by rememberUpdatedState(onImported)
+    val importing by rememberUpdatedState(onImporting)
+    val running = container.intake.importing.collectAsStateWithLifecycle()
+    val dropping = rememberSaveable { mutableStateOf<String?>(null) }
 
     return remember(context, container) {
-        HomeDrops { event, clip, done ->
-            // Android lends the drag's files to the activity they were let go in, until they're released. Lending
-            // them goes across processes too: when it fails, they're read without, and fail as unreadable files do.
-            val permissions = fromProvider { context.findActivity()?.requestDragAndDropPermissions(event) }
-
-            scope.launch {
-                try {
-                    bringIn(clip, context.contentResolver, container.importer, container.words)?.let(imported)
-                } finally {
-                    permissions?.release()
-                    done()
-                }
-            }
-        }
+        HomeDrops(
+            start = { event, clip ->
+                // Android lends the drag's files to the activity they were let go in, until they're released, which the app
+                // does once they're in. Lending them goes across processes too: when it fails, they're read without, and fail
+                // as unreadable files do.
+                val permissions = fromProvider { context.findActivity()?.requestDragAndDropPermissions(event) }
+                val id = container.intake.importDrop(clipItems(clip), clipType(clip)) { permissions?.release() }
+                dropping.value = id
+                importing(id)
+            },
+            coming = { dropping.value?.let { it in running.value } == true },
+        )
     }
 }
 
 /**
- * What was let go on the list, brought in: map files as maps, or else text
- * as a new map. A text file comes whole, as long as a map's text may be, as
- * one opened does ([MAP_TEXT_LIMIT]); a longer one is refused, saying so.
+ * What was let go on the list, `items` as the drag held them, brought in:
+ * map files as maps, or else text as a new map. A text file comes whole, as
+ * long as a map's text may be, as one opened does ([MAP_TEXT_LIMIT]); a
+ * longer one is refused, saying so. `progress` keeps the maps each file
+ * makes, by its item's place in the drag, and the text's after them all, so
+ * brought in again it makes only the rest, even if an app answers
+ * differently of its files then.
  */
-private suspend fun bringIn(clip: ClipData, resolver: ContentResolver, importer: Importer, words: Words): ImportResult? {
-    val items = withContext(Dispatchers.IO) { droppedItems(clip, resolver) }
-    val files = items.filterIsInstance<DroppedItem.MapFile>()
+internal suspend fun bringIn(
+    items: List<DroppedClipItem>,
+    type: String?,
+    resolver: ContentResolver,
+    importer: Importer,
+    words: Words,
+    progress: (Int) -> ImportProgress,
+): ImportResult? {
+    // Each item read alone, so each keeps its place in the drag.
+    val read = withContext(Dispatchers.IO) { items.map { item -> droppedItems(listOf(item), type, resolver).firstOrNull() } }
+    val dropped = read.filterNotNull()
+    val files = read.withIndex().mapNotNull { (index, item) -> (item as? DroppedItem.MapFile)?.let { index to it } }
 
     if (files.isNotEmpty()) {
-        return droppedMaps(files.map { it.name to importer.importFile(it.address.toUri(), resolver) }, words)
+        return droppedMaps(files.map { (index, file) -> file.name to importer.importFile(file.address.toUri(), resolver, progress(index)) }, words)
     }
 
-    val dropped = withContext(Dispatchers.IO) {
-        droppedText(items, MAP_TEXT_LIMIT.toInt(), words.string(R.string.data_file_too_big_for_map), words) { address -> resolver.openInputStream(address.toUri()) }
+    val text = withContext(Dispatchers.IO) {
+        droppedText(dropped, MAP_TEXT_LIMIT.toInt(), words.string(R.string.data_file_too_big_for_map), words) { address -> resolver.openInputStream(address.toUri()) }
     }
 
     return when {
-        dropped is DroppedText.Refused -> ImportResult.Failed(dropped.reason)
-        dropped is DroppedText.Text && dropped.text.isNotBlank() -> importer.importShared(dropped.text, subject = null)
+        text is DroppedText.Refused -> ImportResult.Failed(text.reason)
+        text is DroppedText.Text && text.text.isNotBlank() -> importer.importShared(text.text, subject = null, progress(items.size))
         else -> ImportResult.Failed(words.string(R.string.drop_nothing_to_add))
     }
 }

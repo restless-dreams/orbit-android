@@ -1,0 +1,2 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Día de Muertos."}]},"finishReason":"STOP","groundingMetadata":{"webSearchQueries":["Oaxaca in November"],"searchEntryPoint":{"renderedContent":"<div class=\"chips\">Oaxaca in November</div>"},"groundingChunks":[{"web":{"uri":"https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc","title":"example.org"}}]},"index":0}]}
+

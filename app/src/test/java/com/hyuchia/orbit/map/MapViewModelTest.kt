@@ -8,12 +8,18 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.hyuchia.orbit.FileWords
 import com.hyuchia.orbit.PendingShares
 import com.hyuchia.orbit.R
+import com.hyuchia.orbit.ShareRecords
 import com.hyuchia.orbit.SharedFiles
 import com.hyuchia.orbit.Words
+import com.hyuchia.orbit.data.ANCHOR_KEY
+import com.hyuchia.orbit.data.Checkpoint
 import com.hyuchia.orbit.data.FolderSync
+import com.hyuchia.orbit.data.IdeaDate
 import com.hyuchia.orbit.data.Importer
+import com.hyuchia.orbit.data.MAP_FILE
 import com.hyuchia.orbit.data.MapEditResult
 import com.hyuchia.orbit.data.MapEdits
+import com.hyuchia.orbit.data.MapLink
 import com.hyuchia.orbit.data.MapRepository
 import com.hyuchia.orbit.data.MapText
 import com.hyuchia.orbit.data.SettingsRepository
@@ -82,6 +88,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.transformWhile
@@ -94,6 +101,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -108,9 +116,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.Socket
 import java.nio.file.Files
+import java.time.LocalDate
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -118,6 +129,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipInputStream
+import kotlin.coroutines.ContinuationInterceptor
 
 /** How long a test waits for the view model to do what it should, before it fails. */
 private const val WAIT_MILLISECONDS = 10_000L
@@ -151,7 +164,19 @@ class MapViewModelTest {
     /** Holds a paste's copy of pictures into a map while the test does something else meanwhile (see [pasteWhile]). */
     private val copies = CopyGate()
 
-    private val maps = MapRepository(File(root, "maps"), File(root, "trash"), starters, words, room = { copies.room() }, clockTrusted = slow::clockTrusted)
+    /** The time the maps' clock stays at while a test holds it, so two things happen in one millisecond; the real clock otherwise. */
+    @Volatile
+    private var stoppedAt: Long? = null
+
+    private val maps = MapRepository(
+        File(root, "maps"),
+        File(root, "trash"),
+        starters,
+        words,
+        clock = { stoppedAt ?: System.currentTimeMillis() },
+        room = { copies.room() },
+        clockTrusted = slow::clockTrusted,
+    )
     private val settings = SettingsRepository(settingsStoreIn(File(root, "settings.preferences_pb")))
 
     /** The main thread, as Android has one: the view model's work runs on it, one piece at a time. */
@@ -213,9 +238,9 @@ class MapViewModelTest {
      * covers, then its colors and settings, and waits for its page to be sent
      * the map. The page says it's ready, unless `ready` is false.
      */
-    private suspend fun open(id: String, ready: Boolean = true): Opened {
+    private suspend fun open(id: String, ready: Boolean = true, opensAtCenter: Boolean = false): Opened {
         val store = ViewModelStore()
-        val factory = viewModelFactory { initializer { MapViewModel(id, maps, settings, app) } }
+        val factory = viewModelFactory { initializer { MapViewModel(id, maps, settings, app, opensAtCenter = opensAtCenter) } }
         val model = withContext(Dispatchers.Main) { ViewModelProvider.create(store, factory)[MapViewModel::class] }
         models += model
         val page = app.pages.last()
@@ -249,6 +274,10 @@ class MapViewModelTest {
         }
     }
 
+    /** Whether the trashed map's history in `folder` holds a version that is `text`: one being written, whose file is renamed as it's read, isn't there yet. */
+    private fun trashedHistoryHolds(folder: File, text: String): Boolean =
+        File(folder, TRASHED_HISTORY).listFiles().orEmpty().any { version -> runCatching { version.readText() }.getOrNull() == text }
+
     /** Waits until `done`, or fails after [WAIT_MILLISECONDS]: the view model writes off the main thread. */
     private suspend fun until(done: suspend () -> Boolean) {
         withTimeout(WAIT_MILLISECONDS) {
@@ -256,6 +285,16 @@ class MapViewModelTest {
                 delay(20)
             }
         }
+    }
+
+    /** What closing screens still do on the app's scope, on the main thread: writing their last edits, and trying them again. */
+    private fun closingJobs(): List<Job> = app.applicationScope.coroutineContext.job.children.filter { child ->
+        (child as? CoroutineScope)?.coroutineContext?.get(ContinuationInterceptor) == Dispatchers.Main
+    }.toList()
+
+    /** Waits until closing screens are done with their last edits. */
+    private suspend fun closingFinished() {
+        until { closingJobs().isEmpty() }
     }
 
     /** Whether the map's history holds `text`. */
@@ -491,6 +530,62 @@ class MapViewModelTest {
     }
 
     @Test
+    fun `a page drawn again while presenting keeps to an idea renamed on another device`() = runBlocking {
+        val screen = TestScreen()
+        val (id, opened) = presentTrip(screen)
+        withContext(Dispatchers.Main) { opened.model.step(1) }
+
+        // A laptop renames Old, with no word of the rename: the presentation follows it to Renamed, at its place.
+        assertEquals(WriteResult.Written, maps.change(id, RENAMED_TRIP, base = TRIP))
+        withTimeout(WAIT_MILLISECONDS) { opened.page.commands.receiveAsFlow().filterIsInstance<MapCommand.Restore>().first() }
+        withContext(Dispatchers.Main) { opened.page.say(MapMessage.State(trip(renamed = true))) }
+        assertEquals(listOf("trip", "renamed", "next"), ui(opened).presentPath)
+
+        // Then the page stops, and is drawn again from the file, whose details still name Old in the path.
+        withContext(Dispatchers.Main) {
+            opened.page.say(MapMessage.Stopped)
+            opened.model.reload()
+        }
+
+        val again = app.pages.last()
+        withTimeout(WAIT_MILLISECONDS) { again.commands.receiveAsFlow().filterIsInstance<MapCommand.Load>().first() }
+        withContext(Dispatchers.Main) { again.say(MapMessage.Ready(trip(renamed = true))) }
+
+        assertEquals(listOf("trip", "renamed", "next"), ui(opened).presentPath)
+        assertEquals(listOf("trip", "renamed", "next"), ui(opened).presentation?.order)
+        assertEquals("renamed", ui(opened).presentation?.current)
+        withContext(Dispatchers.Main) { opened.model.step(1) }
+        assertEquals(AudienceCommand.Step("next", 2, 3), screen.heard.last())
+    }
+
+    @Test
+    fun `a date set on an idea with another's name gives it an anchor, so its reminder finds it, and only it`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip\n## Bags\n## Bags\n## Flights\n")
+        val opened = open(id, ready = false)
+        val nodes = listOf(
+            MapNode("trip", "Trip", childCount = 3),
+            MapNode("bags", "Bags", parentId = "trip", depth = 1),
+            MapNode("bags-2", "Bags", parentId = "trip", depth = 1, index = 1),
+            MapNode("flights", "Flights", parentId = "trip", depth = 1, index = 2),
+        )
+        withContext(Dispatchers.Main) { opened.page.say(MapMessage.Ready(MapState("Trip", nodes))) }
+        sentSince(opened)
+
+        withContext(Dispatchers.Main) {
+            opened.model.setDate("bags-2", IdeaDate(LocalDate.of(2026, 11, 19)))
+            opened.model.setDate("flights", IdeaDate(LocalDate.of(2026, 11, 18)))
+        }
+
+        val updates = withTimeout(WAIT_MILLISECONDS) { opened.page.commands.receiveAsFlow().filterIsInstance<MapCommand.Update>().take(2).toList() }
+        val bags = updates[0].changes
+        assertEquals(JsonPrimitive("2026-11-19"), bags["due"])
+        assertTrue(bags.toString(), MapLink.isOrbitId((bags["attrs"] as JsonObject)[ANCHOR_KEY]?.jsonPrimitive?.content))
+        // Flights' name is its own: its date comes alone.
+        assertEquals(JsonObject(mapOf("due" to JsonPrimitive("2026-11-18"))), updates[1].changes)
+    }
+
+    @Test
     fun `the presentation's room in browsers is the map's, not its screen's, and stops with the presentation`() = runBlocking {
         maps.load()
         val id = maps.add("# Trip to Japan\n\n- Tokyo\n")
@@ -631,6 +726,8 @@ class MapViewModelTest {
         val original = "# Trip\n- Tokio\n"
         val typed = "# Trip\n- Tokio\n- Kyoto\n"
         val id = maps.add(original)
+        // Opened and deleted in the same millisecond: the map deleted is still the one the screen has open.
+        stoppedAt = System.currentTimeMillis()
         val opened = open(id)
         val effects = CopyOnWriteArrayList<MapEvent>()
         val hearing = hear(opened, effects)
@@ -641,6 +738,7 @@ class MapViewModelTest {
             // Deleted from the list beside it, or by the folder, as a new idea is typed: the page is locked, and says the
             // save of what was typed first, as it does.
             assertNotNull(maps.delete(id))
+            stoppedAt = null
             assertEquals(MapCommand.Lock("deleted"), nextSent<MapCommand.Lock>(opened))
 
             withContext(Dispatchers.Main) {
@@ -657,6 +755,302 @@ class MapViewModelTest {
             assertTrue(inHistory(id, typed))
         } finally {
             hearing.cancel()
+        }
+    }
+
+    @Test
+    fun `markdown typed in the source editor as the map goes to the trash is in the history it took there, as it was typed`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val typed = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+
+        try {
+            editAsText(opened)
+            sentSince(opened)
+
+            // Typed, and deleted from the list beside it before the typing's pause is over: the page is locked, and says so.
+            withContext(Dispatchers.Main) { opened.model.editSource(typed) }
+            val trashed = requireNotNull(maps.delete(id))
+            assertEquals(MapCommand.Lock("deleted"), nextSent<MapCommand.Lock>(opened))
+            withContext(Dispatchers.Main) { opened.page.say(MapMessage.State(ready.state.copy(readOnly = "deleted"))) }
+
+            until { trashedHistoryHolds(trashed.folder, typed) }
+            until { withContext(Dispatchers.Main) { MapEvent.Snackbar(ShownText.Resource(R.string.map_change_kept_in_trash)) in effects } }
+
+            // Closed, and restored: the map is as it was, and its history holds what was typed.
+            close(opened)
+            closingFinished()
+            assertEquals(id, maps.restore(trashed))
+            assertEquals(original, maps.read(id))
+            assertTrue(inHistory(id, typed))
+        } finally {
+            hearing.cancel()
+        }
+    }
+
+    @Test
+    fun `YAML typed in the source editor that converts as the map goes to the trash is in the history it took there`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val typed = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        editAsText(opened, yaml = true)
+        opened.page.holding = true
+
+        // Typed, its conversion slow, as a big map's is, and deleted from the list beside it before the conversion lands.
+        withContext(Dispatchers.Main) { opened.model.editSource("$YAML$typed") }
+        val converting = withTimeout(WAIT_MILLISECONDS) { opened.page.held.receive() }
+        val trashed = requireNotNull(maps.delete(id))
+        withContext(Dispatchers.Main) { opened.page.say(MapMessage.State(ready.state.copy(readOnly = "deleted"))) }
+        converting.complete(Unit)
+
+        until { trashedHistoryHolds(trashed.folder, typed) }
+        close(opened)
+        closingFinished()
+        assertEquals(id, maps.restore(trashed))
+        assertEquals(original, maps.read(id))
+        assertTrue(inHistory(id, typed))
+    }
+
+    @Test
+    fun `text typed in the source editor right before the map goes to the trash and closes is in the history it took there`() = runBlocking {
+        val original = "# Trip\n- Tokio\n"
+        val typed = "# Trip\n- Tokyo\n"
+
+        // Markdown, and YAML the page converts as the map closes: neither's typing pause was over.
+        for (yaml in listOf(false, true)) {
+            maps.load()
+            val id = maps.add(original)
+            val opened = open(id)
+            editAsText(opened, yaml = yaml)
+
+            withContext(Dispatchers.Main) { opened.model.editSource(if (yaml) "$YAML$typed" else typed) }
+            val trashed = requireNotNull(maps.delete(id))
+            assertEquals(MapCommand.Lock("deleted"), nextSent<MapCommand.Lock>(opened))
+
+            withContext(Dispatchers.Main) {
+                opened.page.say(MapMessage.State(ready.state.copy(readOnly = "deleted")))
+                opened.store.clear()
+            }
+
+            closingFinished()
+            assertEquals(id, maps.restore(trashed))
+            assertEquals(original, maps.read(id))
+            assertTrue("Kept typed as ${if (yaml) "YAML" else "markdown"}", inHistory(id, typed))
+        }
+    }
+
+    @Test
+    fun `a save that finds the map changed elsewhere as its history can't be written stays on the screen, unsaved, until the history takes it`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val elsewhere = "# Trip\n- Tokio\n- From another device\n"
+        val typed = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+        val history = File(root, "history")
+
+        try {
+            // Changed elsewhere, the screen not knowing yet, as the storage that keeps the history fails.
+            assertEquals(WriteResult.Written, maps.write(id, elsewhere, base = original))
+            history.deleteRecursively()
+            history.writeText("A file where the history should be")
+
+            // Saved by the page on the map as the screen had it: it can't go over the change, nor into the history.
+            withContext(Dispatchers.Main) { opened.page.say(saved(typed, opened.load.revision)) }
+            until { ui(opened).unsaved }
+            assertFalse("It's the newest text that waits", ui(opened).unsavedAsides)
+            assertEquals(typed, withContext(Dispatchers.Main) { opened.model.currentMarkdown() })
+            assertEquals(elsewhere, maps.read(id))
+            assertFalse(withContext(Dispatchers.Main) { MapEvent.Snackbar(ShownText.Resource(R.string.map_changed_elsewhere)) in effects })
+            assertFalse(withContext(Dispatchers.Main) { MapEvent.KeptInHistory in effects })
+
+            // The history's storage back, tried again: the edit is in the history, and the screen shows the map as it is.
+            history.delete()
+            withContext(Dispatchers.Main) { opened.model.saveAgain() }
+            until { inHistory(id, typed) }
+            until { withContext(Dispatchers.Main) { MapEvent.Snackbar(ShownText.Resource(R.string.map_changed_elsewhere)) in effects } }
+            until { withContext(Dispatchers.Main) { opened.model.currentMarkdown() } == elsewhere }
+            assertEquals(elsewhere, maps.read(id))
+        } finally {
+            hearing.cancel()
+            history.takeIf { it.isFile }?.delete()
+        }
+    }
+
+    @Test
+    fun `a save set aside that the history can't take stays on the screen, unsaved, until the history takes it`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val typed = "# Trip\n- Kyoto\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+        val history = File(root, "history")
+
+        try {
+            history.deleteRecursively()
+            history.writeText("A file where the history should be")
+
+            // Saved by the page on text older than what the screen caught up with since, as the history's storage fails.
+            withContext(Dispatchers.Main) { opened.page.say(saved(typed, opened.load.revision + 1)) }
+            until { ui(opened).unsaved }
+            assertTrue("Only a text set aside waits, the map saved", ui(opened).unsavedAsides)
+            assertFalse(withContext(Dispatchers.Main) { MapEvent.KeptInHistory in effects })
+            assertEquals(original, maps.read(id))
+
+            // The history's storage back, tried again: the text is in the history, and the screen is saved after all.
+            history.delete()
+            withContext(Dispatchers.Main) { opened.model.saveAgain() }
+            until { withContext(Dispatchers.Main) { MapEvent.KeptInHistory in effects } }
+            assertTrue(inHistory(id, typed))
+            until { !ui(opened).unsaved }
+            assertEquals(original, maps.read(id))
+        } finally {
+            hearing.cancel()
+            history.takeIf { it.isFile }?.delete()
+        }
+    }
+
+    @Test
+    fun `a text set aside that the history couldn't take goes into the trash's history when the screen deletes its map`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val typed = "# Trip\n- Kyoto\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        val history = File(root, "history")
+
+        try {
+            // Saved on text older than the screen's, as the history's storage fails: it waits on the screen.
+            history.deleteRecursively()
+            history.writeText("A file where the history should be")
+            withContext(Dispatchers.Main) { opened.page.say(saved(typed, opened.load.revision + 1)) }
+            until { ui(opened).unsaved }
+
+            // The storage back, the map deleted from its own menu before the next try: the text goes with it to the trash.
+            history.delete()
+            withContext(Dispatchers.Main) { opened.model.deleteMap() }
+            until { !maps.exists(id) }
+            close(opened)
+            closingFinished()
+
+            assertEquals(id, maps.restore(maps.trash.value.single { it.id == id }))
+            assertEquals(original, maps.read(id))
+            assertTrue(inHistory(id, typed))
+        } finally {
+            history.takeIf { it.isFile }?.delete()
+        }
+    }
+
+    @Test
+    fun `a closing screen's text set aside that the history can't take is tried again, and a screen opened again meanwhile catches up at once`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val stale = "# Trip\n- Kyoto\n"
+        val typed = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val closing = open(id)
+        val history = File(root, "history")
+
+        try {
+            // A save made on text older than the screen's, as the history's storage fails: it waits on the screen.
+            history.deleteRecursively()
+            history.writeText("A file where the history should be")
+            withContext(Dispatchers.Main) { closing.page.say(saved(stale, closing.load.revision + 1)) }
+            until { ui(closing).unsaved }
+
+            // Opened again, and the first screen closed with its last edit.
+            val showing = open(id)
+            val effects = CopyOnWriteArrayList<MapEvent>()
+            val hearing = hear(showing, effects)
+
+            try {
+                withContext(Dispatchers.Main) {
+                    closing.page.say(saved(typed, closing.load.revision))
+                    closing.store.clear()
+                }
+
+                // The last edit is written, and the screen opened again has it at once, while the text set aside waits.
+                until { maps.read(id) == typed }
+                until { withContext(Dispatchers.Main) { showing.model.currentMarkdown() } == typed }
+                assertTrue(closingJobs().isNotEmpty())
+                assertFalse(inHistory(id, stale))
+                assertFalse(withContext(Dispatchers.Main) { MapEvent.KeptInHistory in effects })
+
+                // The history's storage back, the next try keeps it there, which the screen showing the map says.
+                history.delete()
+
+                withTimeout(WAIT_MILLISECONDS * 3) {
+                    while (!inHistory(id, stale)) {
+                        delay(100)
+                    }
+                }
+
+                until { withContext(Dispatchers.Main) { MapEvent.KeptInHistory in effects } }
+                closingFinished()
+                assertEquals(typed, maps.read(id))
+            } finally {
+                hearing.cancel()
+            }
+        } finally {
+            history.takeIf { it.isFile }?.delete()
+        }
+    }
+
+    @Test
+    fun `a closing screen's last edit that finds the map changed as its history can't be written is tried again, never said to be kept`() = runBlocking {
+        maps.load()
+        val original = "# Trip to Japan\n\n- Tokio\n"
+        val elsewhere = "# Trip to Japan\n\n- Tokio\n- Osaka\n"
+        val typed = "# Trip to Japan\n\n- Tokyo\n"
+        val id = maps.add(original)
+        val closing = open(id)
+        val showing = open(id)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(showing, effects)
+        val history = File(root, "history")
+
+        try {
+            // The screen that stays saves first; then the storage that keeps the history fails.
+            withContext(Dispatchers.Main) { showing.page.say(saved(elsewhere, showing.load.revision)) }
+            until { maps.read(id) == elsewhere }
+            history.deleteRecursively()
+            history.writeText("A file where the history should be")
+
+            // The other closes with an edit made on the map as it was: it can't go over the first, nor into the history.
+            withContext(Dispatchers.Main) {
+                closing.page.say(saved(typed, closing.load.revision))
+                closing.store.clear()
+            }
+
+            // Nothing says it's kept, and the closing screen still holds it, to try again.
+            delay(1_000)
+            assertFalse(withContext(Dispatchers.Main) { MapEvent.KeptInHistory in effects })
+            assertTrue(closingJobs().isNotEmpty())
+
+            // The history's storage back, its next try keeps it there, which the screen showing the map says.
+            history.delete()
+
+            withTimeout(WAIT_MILLISECONDS * 3) {
+                while (!inHistory(id, typed)) {
+                    delay(100)
+                }
+            }
+
+            until { withContext(Dispatchers.Main) { MapEvent.KeptInHistory in effects } }
+            assertEquals(elsewhere, maps.read(id))
+        } finally {
+            hearing.cancel()
+            history.takeIf { it.isFile }?.delete()
         }
     }
 
@@ -700,6 +1094,41 @@ class MapViewModelTest {
             until { maps.read(id) == typed }
         } finally {
             hearing.cancel()
+            layout.writeText(before)
+        }
+    }
+
+    @Test
+    fun `a map's zip holds the idea typed on the map that the storage didn't take, as its other ways out do`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val typed = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        val layout = File(root, "maps/.layout.json")
+        val before = layout.readText()
+
+        try {
+            // Typed as a newer Orbit takes the storage: the map is only shown now, and what was typed stays on the screen, unsaved.
+            layout.writeText("{ a newer Orbit's layout")
+            maps.load()
+            assertEquals(MapCommand.Lock("storage"), nextSent<MapCommand.Lock>(opened))
+
+            withContext(Dispatchers.Main) {
+                opened.page.say(saved(typed, opened.load.revision).copy(kind = "update", renamed = Renamed("tokio", "tokyo")))
+                opened.page.say(MapMessage.State(ready.state.copy(readOnly = "storage")))
+            }
+
+            until { ui(opened).unsaved }
+            assertEquals(original, maps.read(id))
+            assertEquals(typed, withContext(Dispatchers.Main) { opened.model.markdownText() })
+
+            // The zip is the map as the screen has it, as its markdown is, not its file as the storage keeps it.
+            val output = ByteArrayOutputStream()
+            withContext(Dispatchers.Main) { opened.model.writeZip(output) }
+            val zipped = ZipInputStream(ByteArrayInputStream(output.toByteArray())).use { zip -> generateSequence { zip.nextEntry }.first { it.name == "map.md" }.let { zip.readBytes().decodeToString() } }
+            assertEquals(typed, zipped)
+        } finally {
             layout.writeText(before)
         }
     }
@@ -828,14 +1257,16 @@ class MapViewModelTest {
         maps.load()
         val id = maps.add("# Trip\n- Kyoto\n")
 
-        // An older map in the trash with this one's id, deleted before the screen opened, as a map whose id was taken
-        // again after it went might leave one.
+        // An older map in the trash with this one's id, deleted just before the screen opened, in the same millisecond, as
+        // a map whose id was taken again after it went might leave one.
+        stoppedAt = System.currentTimeMillis()
         val other = requireNotNull(maps.delete(maps.add("# Plans\n- Someday\n")))
         val trashed = File(other.folder.parentFile, "$id-${other.deleted}")
         assertTrue(other.folder.renameTo(trashed))
         maps.load()
         assertEquals(trashed, maps.trash.value.single { it.id == id }.folder)
         val opened = open(id)
+        stoppedAt = null
         val effects = CopyOnWriteArrayList<MapEvent>()
         val hearing = hear(opened, effects)
 
@@ -1298,6 +1729,516 @@ class MapViewModelTest {
     }
 
     @Test
+    fun `a page loaded again as a save is written draws the screen's newest text, which the map keeps`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val latest = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        slow.arm()
+
+        // Saved, and held as it's written; the page's process stops meanwhile, and Load again draws the map anew.
+        withContext(Dispatchers.Main) { opened.page.say(saved(latest, opened.load.revision)) }
+        slow.awaitStopped()
+
+        withContext(Dispatchers.Main) {
+            opened.page.say(MapMessage.Stopped)
+            opened.model.reload()
+        }
+
+        // The new page draws the text the screen has, not the file as the write had yet to leave it.
+        val again = app.pages.last()
+        val reloaded = withTimeout(WAIT_MILLISECONDS) { again.commands.receiveAsFlow().filterIsInstance<MapCommand.Load>().first() }
+        assertEquals(latest, reloaded.markdown)
+        slow.release()
+        until { maps.read(id) == latest }
+        withContext(Dispatchers.Main) { again.say(ready) }
+        assertEquals(latest, withContext(Dispatchers.Main) { opened.model.currentMarkdown() })
+
+        // Closed, the map keeps it, and so does an edit made on the page drawn again.
+        withContext(Dispatchers.Main) { again.say(saved("$latest- Kyoto\n", reloaded.revision)) }
+        until { maps.read(id) == "$latest- Kyoto\n" }
+        close(opened)
+        closingFinished()
+        assertEquals("$latest- Kyoto\n", maps.read(id))
+    }
+
+    @Test
+    fun `YAML Orbit can't read goes into the history as it was typed, once, as the source editor closes`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val id = maps.add(original)
+
+        // Closed at once, or after the typing's pause, when Orbit tried it once already.
+        for (paused in listOf(false, true)) {
+            val unreadable = "${YAML}title: [Trip ${if (paused) "paused" else "at once"}\n"
+            val opened = open(id)
+            val effects = CopyOnWriteArrayList<MapEvent>()
+            val hearing = hear(opened, effects)
+
+            try {
+                editAsText(opened, yaml = true)
+                sentSince(opened)
+                opened.page.unconvertible = unreadable
+                withContext(Dispatchers.Main) { opened.model.editSource(unreadable) }
+
+                if (paused) {
+                    nextSent<MapCommand.Source>(opened)
+                    delay(500)
+                }
+
+                withContext(Dispatchers.Main) { opened.model.closeSource() }
+                until { inHistory(id, unreadable) }
+                until { withContext(Dispatchers.Main) { effects.any { it is MapEvent.Snackbar && it.message == ShownText.Resource(R.string.map_source_kept_in_history) } } }
+                assertFalse(withContext(Dispatchers.Main) { MapEvent.KeptInHistory in effects })
+                assertEquals(original, maps.read(id))
+
+                close(opened)
+                closingFinished()
+                assertEquals(1, maps.versions(id).count { maps.readVersion(id, it.time) == unreadable })
+                assertEquals(original, maps.read(id))
+            } finally {
+                hearing.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `YAML typed as the page's process stops goes into the history once as the map closes, unless a page drawn again converts it`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val typed = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        editAsText(opened, yaml = true)
+        sentSince(opened)
+
+        withContext(Dispatchers.Main) {
+            opened.model.editSource("$YAML$typed")
+            opened.page.stopped = true
+            opened.page.say(MapMessage.Stopped)
+        }
+
+        // Its pause over, with no page to convert it, it stays in the editor, still to be kept.
+        assertEquals("$YAML$typed", nextSent<MapCommand.Source>(opened).text)
+        delay(500)
+        assertEquals("$YAML$typed", ui(opened).source?.text)
+
+        close(opened)
+        closingFinished()
+        assertEquals(original, maps.read(id))
+        assertEquals(1, maps.versions(id).count { maps.readVersion(id, it.time) == "$YAML$typed" })
+
+        // Drawn again on a new page before it closes, the next one is converted and saved.
+        val reopened = open(id)
+        editAsText(reopened, yaml = true)
+        sentSince(reopened)
+
+        withContext(Dispatchers.Main) {
+            reopened.model.editSource("$YAML$typed- Kyoto\n")
+            reopened.page.stopped = true
+            reopened.page.say(MapMessage.Stopped)
+        }
+
+        nextSent<MapCommand.Source>(reopened)
+        delay(500)
+        withContext(Dispatchers.Main) { reopened.model.reload() }
+        withTimeout(WAIT_MILLISECONDS) { app.pages.last().commands.receiveAsFlow().filterIsInstance<MapCommand.Load>().first() }
+        withContext(Dispatchers.Main) { app.pages.last().say(ready) }
+        withContext(Dispatchers.Main) { reopened.model.closeSource() }
+        until { maps.read(id) == "$typed- Kyoto\n" }
+        assertFalse(inHistory(id, "$YAML$typed- Kyoto\n"))
+    }
+
+    @Test
+    fun `text Orbit refuses for emptying the map is no step to undo, and Undo and Redo go on as before it`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val valid = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+
+        withContext(Dispatchers.Main) { opened.page.say(saved(valid, opened.load.revision)) }
+        until { maps.read(id) == valid }
+        editAsText(opened)
+        withContext(Dispatchers.Main) { opened.model.editSource("# \n") }
+        assertEquals(valid, nextSent<MapCommand.Restore>(opened).markdown)
+        assertEquals(valid, maps.read(id))
+
+        // Undo goes to the map before the last change that was saved, and Redo comes back to it.
+        withContext(Dispatchers.Main) { opened.model.undo() }
+        assertEquals(original, nextSent<MapCommand.Restore>(opened).markdown)
+        until { maps.read(id) == original }
+        assertTrue(ui(opened).canRedo)
+        withContext(Dispatchers.Main) { opened.model.redo() }
+        assertEquals(valid, nextSent<MapCommand.Restore>(opened).markdown)
+        until { maps.read(id) == valid }
+    }
+
+    @Test
+    fun `storage that's Orbit's own again unlocks the map open on it, and saves what waited`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val typed = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        val layout = File(root, "maps/.layout.json")
+        val before = layout.readText()
+
+        try {
+            // A newer Orbit's layout, read as Orbit starts again, as an idea's typing is saved: it waits on the screen.
+            layout.writeText("{ a newer Orbit's layout")
+            maps.load()
+            assertEquals(MapCommand.Lock("storage"), nextSent<MapCommand.Lock>(opened))
+
+            withContext(Dispatchers.Main) {
+                opened.page.say(saved(typed, opened.load.revision))
+                opened.page.say(MapMessage.State(ready.state.copy(readOnly = "storage")))
+            }
+
+            until { ui(opened).unsaved }
+            assertEquals(ReadOnly.Storage, ui(opened).readOnly)
+
+            // The storage Orbit's own again: the page's lock goes, and what waited is written at once.
+            layout.writeText(before)
+            maps.load()
+            assertEquals(MapCommand.Lock(null), nextSent<MapCommand.Lock>(opened))
+            withContext(Dispatchers.Main) { opened.page.say(MapMessage.State(ready.state)) }
+            assertNull(ui(opened).readOnly)
+            until { maps.read(id) == typed }
+            until { !ui(opened).unsaved }
+        } finally {
+            layout.writeText(before)
+        }
+    }
+
+    @Test
+    fun `a last edit a newer Orbit's storage refuses as the map closes is tried again, and written once the storage is Orbit's`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val latest = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        val layout = File(root, "maps/.layout.json")
+        val before = layout.readText()
+
+        try {
+            // The storage a newer Orbit's before the page says the map is locked, and the map closed with an edit.
+            layout.writeText("{ a newer Orbit's layout")
+            maps.load()
+            assertEquals(MapCommand.Lock("storage"), nextSent<MapCommand.Lock>(opened))
+
+            withContext(Dispatchers.Main) {
+                opened.page.say(saved(latest, opened.load.revision))
+                opened.store.clear()
+            }
+
+            delay(1_000)
+            assertEquals(original, maps.read(id))
+            assertTrue(closingJobs().isNotEmpty())
+
+            // Orbit's own again: the closing screen's next try writes it.
+            layout.writeText(before)
+            maps.load()
+
+            withTimeout(WAIT_MILLISECONDS * 3) {
+                while (maps.read(id) != latest) {
+                    delay(100)
+                }
+            }
+        } finally {
+            layout.writeText(before)
+        }
+    }
+
+    @Test
+    fun `an earlier version is never restored over a map a newer Orbit made, and still is over one Orbit can't read`() = runBlocking {
+        maps.load()
+        val old = "# Trip\n- Old\n"
+
+        for ((current, lock) in listOf("---\nschemaVersion: 999\n---\n# Trip\n- Newer\n" to "newer", "---\ntheme: [night\n---\n# Trip\n- Unread\n" to "unreadable")) {
+            val id = maps.add(old)
+            assertEquals(WriteResult.Written, maps.write(id, current, checkpoint = Checkpoint.Always))
+            val opened = open(id, ready = false)
+            withContext(Dispatchers.Main) { opened.page.say(ready.copy(state = ready.state.copy(readOnly = lock))) }
+            withContext(Dispatchers.Main) { opened.model.openHistory() }
+            until { ui(opened).history?.versions?.size == 1 }
+            val version = ui(opened).history!!.versions!!.single().time
+            withContext(Dispatchers.Main) { opened.model.showVersion(version) }
+            until { ui(opened).showingVersion }
+            assertEquals(lock == "unreadable", ui(opened).restoresVersions)
+            sentSince(opened)
+
+            withContext(Dispatchers.Main) { opened.model.restoreVersion(version) }
+
+            if (lock == "newer") {
+                delay(500)
+                assertFalse(sentSince(opened).any { it is MapCommand.Restore })
+                assertEquals(current, maps.read(id))
+            } else {
+                assertEquals(old, nextSent<MapCommand.Restore>(opened).markdown)
+                until { maps.read(id) == old }
+                assertTrue(inHistory(id, current))
+            }
+
+            close(opened)
+        }
+    }
+
+    @Test
+    fun `an idea's typing saved late, after a version is restored, comes before the restore, which stays the map`() = runBlocking {
+        maps.load()
+        val old = "# Trip\n- Old\n"
+        val current = "# Trip\n- New\n"
+        val typed = "# Trip\n- Typed in the field\n"
+        val id = maps.add(old)
+        assertEquals(WriteResult.Written, maps.write(id, current, checkpoint = Checkpoint.Always))
+        val opened = open(id)
+
+        // A field open on the map, which the page closes slowly: its save comes after the history asks it to close.
+        withContext(Dispatchers.Main) {
+            opened.page.say(MapMessage.EditorOpen(id = "new"))
+            opened.model.openHistory()
+        }
+
+        until { ui(opened).history?.versions?.size == 1 }
+        val version = ui(opened).history!!.versions!!.single().time
+        withContext(Dispatchers.Main) { opened.model.showVersion(version) }
+        until { ui(opened).showingVersion }
+        val check = CompletableDeferred<Unit>()
+        opened.page.checksWait = check
+        withContext(Dispatchers.Main) { opened.model.restoreVersion(version) }
+        delay(300)
+
+        // The page says the typing's save, and only then answers the check the restore waits for.
+        withContext(Dispatchers.Main) {
+            opened.page.say(MapMessage.EditorClose)
+            opened.page.say(saved(typed, opened.load.revision))
+        }
+
+        check.complete(Unit)
+        until { maps.read(id) == old && inHistory(id, typed) }
+        delay(300)
+        assertEquals(old, maps.read(id))
+        assertEquals(old, withContext(Dispatchers.Main) { opened.model.currentMarkdown() })
+    }
+
+    @Test
+    fun `text on screen that the history can't take as a version is restored waits there, unsaved, and goes into the history once it can`() = runBlocking {
+        maps.load()
+        val old = "# Trip\n- Old\n"
+        val current = "# Trip\n- New\n"
+        val typed = "# Trip\n- Typed\n"
+        val id = maps.add(old)
+        assertEquals(WriteResult.Written, maps.write(id, current, checkpoint = Checkpoint.Always))
+        val opened = open(id)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+        val folder = maps.folder(id)
+        val history = File(root, "history/$id")
+
+        try {
+            // Storage that takes no file now, in the map's folder or its history: the typing waits on the screen.
+            assertTrue(folder.setWritable(false) && history.setWritable(false))
+            assumeFalse(File(folder, "probe").let { runCatching { it.createNewFile() }.getOrDefault(false) })
+            withContext(Dispatchers.Main) { opened.page.say(saved(typed, opened.load.revision)) }
+            until { ui(opened).unsaved }
+
+            // Restored meanwhile: the text on screen can't be kept in the history, and nothing says it is.
+            withContext(Dispatchers.Main) { opened.model.openHistory() }
+            until { ui(opened).history?.versions?.size == 1 }
+            val version = ui(opened).history!!.versions!!.single().time
+            withContext(Dispatchers.Main) { opened.model.restoreVersion(version) }
+            assertEquals(old, nextSent<MapCommand.Restore>(opened).markdown)
+            delay(300)
+            assertTrue(ui(opened).unsaved)
+            assertFalse(inHistory(id, typed))
+            assertFalse(withContext(Dispatchers.Main) { MapEvent.KeptInHistory in effects })
+
+            // The storage takes files again: the next try writes the restore, and keeps the text in the history.
+            folder.setWritable(true)
+            history.setWritable(true)
+            withContext(Dispatchers.Main) { opened.model.saveAgain() }
+            until { maps.read(id) == old && inHistory(id, typed) }
+            until { !ui(opened).unsaved }
+            assertFalse(withContext(Dispatchers.Main) { MapEvent.KeptInHistory in effects })
+        } finally {
+            folder.setWritable(true)
+            history.setWritable(true)
+            hearing.cancel()
+        }
+    }
+
+    @Test
+    fun `a last edit waiting under a newer Orbit's storage lock is tried again as the map closes, and written once the storage is Orbit's`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val latest = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        val layout = File(root, "maps/.layout.json")
+        val before = layout.readText()
+
+        try {
+            // An idea's save refused by a newer Orbit's storage, which the page has said locks the map, before it closes.
+            layout.writeText("{ a newer Orbit's layout")
+            maps.load()
+            assertEquals(MapCommand.Lock("storage"), nextSent<MapCommand.Lock>(opened))
+
+            withContext(Dispatchers.Main) {
+                opened.page.say(saved(latest, opened.load.revision))
+                opened.page.say(MapMessage.State(ready.state.copy(readOnly = "storage")))
+            }
+
+            until { ui(opened).unsaved }
+            assertEquals(ReadOnly.Storage, ui(opened).readOnly)
+            close(opened)
+            delay(1_000)
+            assertEquals(original, maps.read(id))
+            assertTrue(closingJobs().isNotEmpty())
+
+            // Orbit's own again: the closing screen's next try writes it.
+            layout.writeText(before)
+            maps.load()
+
+            withTimeout(WAIT_MILLISECONDS * 3) {
+                while (maps.read(id) != latest) {
+                    delay(100)
+                }
+            }
+        } finally {
+            layout.writeText(before)
+        }
+    }
+
+    @Test
+    fun `no version is restored while a newer Orbit keeps the storage, so none is written over a map it made once the storage is Orbit's`() = runBlocking {
+        maps.load()
+        val old = "# Trip\n- Old\n"
+        val newer = "---\nschemaVersion: 999\n---\n# Trip\n- Newer\n"
+        val id = maps.add(old)
+        assertEquals(WriteResult.Written, maps.write(id, newer, checkpoint = Checkpoint.Always))
+        val opened = open(id, ready = false)
+        val layout = File(root, "maps/.layout.json")
+        val before = layout.readText()
+
+        try {
+            withContext(Dispatchers.Main) { opened.page.say(newerReady) }
+
+            // The storage a newer Orbit's: the page's lock hides that the map is a newer Orbit's too.
+            layout.writeText("{ a newer Orbit's layout")
+            maps.load()
+            assertEquals(MapCommand.Lock("storage"), nextSent<MapCommand.Lock>(opened))
+            withContext(Dispatchers.Main) { opened.page.say(MapMessage.State(newerReady.state.copy(readOnly = "storage"))) }
+            withContext(Dispatchers.Main) { opened.model.openHistory() }
+            until { ui(opened).history?.versions?.size == 1 }
+            val version = ui(opened).history!!.versions!!.single().time
+            withContext(Dispatchers.Main) { opened.model.showVersion(version) }
+            until { ui(opened).showingVersion }
+            assertFalse(ui(opened).restoresVersions)
+            withContext(Dispatchers.Main) { opened.model.restoreVersion(version) }
+            delay(500)
+            assertFalse(ui(opened).unsaved)
+
+            // Orbit's own again: the map is still the newer Orbit's.
+            layout.writeText(before)
+            maps.load()
+            assertEquals(MapCommand.Lock(null), nextSent<MapCommand.Lock>(opened))
+            withContext(Dispatchers.Main) { opened.page.say(MapMessage.State(newerReady.state)) }
+            delay(500)
+            assertEquals(newer, maps.read(id))
+        } finally {
+            layout.writeText(before)
+        }
+    }
+
+    @Test
+    fun `text refused for emptying the map leaves the map before the hand edit to go into the history with the next save`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val valid = "# Trip\n- Tokyo\n"
+        val typed = "# Trip\n- Tokyo\n- Kyoto\n"
+        val id = maps.add(original)
+        val opened = open(id)
+
+        withContext(Dispatchers.Main) { opened.page.say(saved(valid, opened.load.revision)) }
+        until { maps.read(id) == valid }
+        editAsText(opened)
+        withContext(Dispatchers.Main) { opened.model.editSource("# \n") }
+        assertEquals(valid, nextSent<MapCommand.Restore>(opened).markdown)
+
+        withContext(Dispatchers.Main) { opened.model.editSource(typed) }
+        until { maps.read(id) == typed }
+        val kept = maps.versions(id).filter { maps.readVersion(id, it.time) == valid }
+        assertEquals(listOf<VersionReason?>(VersionReason.Text), kept.map { it.reason })
+    }
+
+    @Test
+    fun `text refused for emptying the map with newer typing behind it leaves the screen on that typing, which is written`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val typed = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+
+        try {
+            // Every idea taken off, its write waiting for the maps' storage, which another map's slow write holds; typed
+            // again meanwhile.
+            val other = maps.add("# Other\n- One\n")
+            slow.arm()
+            val holding = launch(Dispatchers.IO) { maps.write(other, "# Other\n- Two\n", checkpoint = Checkpoint.Always) }
+            slow.awaitStopped()
+            withContext(Dispatchers.Main) { opened.page.say(saved("# \n", opened.load.revision)) }
+            delay(300)
+            withContext(Dispatchers.Main) { opened.page.say(saved(typed, opened.load.revision)) }
+            slow.release()
+            holding.join()
+
+            until { maps.read(id) == typed }
+            delay(300)
+            assertEquals(typed, withContext(Dispatchers.Main) { opened.model.currentMarkdown() })
+            assertFalse(sentSince(opened).any { it is MapCommand.Restore })
+            assertFalse(inHistory(id, typed))
+            assertFalse(withContext(Dispatchers.Main) { MapEvent.Snackbar(ShownText.Resource(R.string.map_change_not_saved)) in effects })
+            assertFalse(withContext(Dispatchers.Main) { MapEvent.KeptInHistory in effects })
+        } finally {
+            hearing.cancel()
+        }
+    }
+
+    @Test
+    fun `a page loaded again after an Undo back to the file, as an earlier write lands, leaves the file as the screen shows it`() = runBlocking {
+        maps.load()
+        val original = "# Trip\n- Tokio\n"
+        val latest = "# Trip\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        slow.arm()
+
+        // Saved, held as it's written, and undone back to the file's text meanwhile; then the page's process stops.
+        withContext(Dispatchers.Main) { opened.page.say(saved(latest, opened.load.revision)) }
+        slow.awaitStopped()
+        withContext(Dispatchers.Main) { opened.model.undo() }
+        assertEquals(original, nextSent<MapCommand.Restore>(opened).markdown)
+
+        withContext(Dispatchers.Main) {
+            opened.page.say(MapMessage.Stopped)
+            opened.model.reload()
+        }
+
+        val reloaded = withTimeout(WAIT_MILLISECONDS) { app.pages.last().commands.receiveAsFlow().filterIsInstance<MapCommand.Load>().first() }
+        assertEquals(original, reloaded.markdown)
+
+        // The held write lands, and then the screen's own text, which the page shows.
+        slow.release()
+        until { maps.read(id) == original && withContext(Dispatchers.Main) { opened.model.currentMarkdown() } == original }
+        delay(500)
+        assertEquals(original, maps.read(id))
+    }
+
+    @Test
     fun `a map changed elsewhere as it waits to be drawn is drawn as it is then, and its first edit lands on that`() = runBlocking {
         maps.load()
         val id = maps.add("# Trip to Japan\n\n- Tokio\n")
@@ -1421,6 +2362,101 @@ class MapViewModelTest {
         }
 
         until { maps.summary(id)?.metadata?.focus == "kyoto" }
+    }
+
+    @Test
+    fun `where the reader flew is written as Orbit leaves the screen, though Android stops it before the place's pause is over`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n- Kyoto\n")
+        maps.savePlace(id, "tokyo", ViewMode.FOCUS)
+        val opened = open(id)
+        until { ui(opened).map != null }
+
+        withContext(Dispatchers.Main) {
+            // Flown to Kyoto, as study mode flies to the next card once one is answered, and Orbit leaving the screen
+            // at once: then Android stops its process, and nothing the map's screen was waiting to do happens.
+            opened.page.say(MapMessage.Focus(listOf("trip-to-japan", "kyoto"), ViewMode.FOCUS))
+            opened.model.inFront(false)
+            opened.model.viewModelScope.coroutineContext.job.cancel()
+        }
+
+        until { maps.summary(id)?.metadata?.focus == "kyoto" }
+    }
+
+    @Test
+    fun `where the page says the reader is once Orbit has left the screen is written at once`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n- Kyoto\n")
+        maps.savePlace(id, "tokyo", ViewMode.FOCUS)
+        val opened = open(id)
+        until { ui(opened).map != null }
+
+        withContext(Dispatchers.Main) {
+            // Orbit leaving the screen a moment after a card was answered, before the page said it flew to the next one.
+            opened.model.inFront(false)
+            opened.page.say(MapMessage.Focus(listOf("trip-to-japan", "kyoto"), ViewMode.FOCUS))
+            opened.model.viewModelScope.coroutineContext.job.cancel()
+        }
+
+        until { maps.summary(id)?.metadata?.focus == "kyoto" }
+    }
+
+    @Test
+    fun `where the reader flew is written as the map closes before the place's pause is over`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n- Kyoto\n")
+        maps.savePlace(id, "tokyo", ViewMode.FOCUS)
+        val opened = open(id)
+        until { ui(opened).map != null }
+
+        withContext(Dispatchers.Main) { opened.page.say(MapMessage.Focus(listOf("trip-to-japan", "kyoto"), ViewMode.FOCUS)) }
+        close(opened)
+
+        until { maps.summary(id)?.metadata?.focus == "kyoto" }
+    }
+
+    @Test
+    fun `the page's flights the assistant didn't make are the person's moves, as TalkBack's are, and its own aren't`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n- Kyoto\n")
+        val opened = open(id)
+        until { ui(opened).map != null }
+        val path = ui(opened).map!!.path
+        val before = opened.model.moves.value
+
+        // The same place again, as the page says it after drawing the map anew: no move.
+        withContext(Dispatchers.Main) { opened.page.say(MapMessage.Focus(path, ui(opened).map!!.mode)) }
+        assertEquals(before, opened.model.moves.value)
+
+        // The assistant's own flight, following a turn, once the page is there.
+        withContext(Dispatchers.Main) {
+            opened.model.focus("kyoto", point = true, byAssistant = true)
+            opened.page.say(MapMessage.Focus(listOf("trip-to-japan", "kyoto"), ViewMode.FOCUS))
+        }
+
+        assertEquals(before, opened.model.moves.value)
+
+        // Anywhere else, or the overview, is the person's: a double tap with TalkBack, say.
+        withContext(Dispatchers.Main) { opened.page.say(MapMessage.Focus(listOf("trip-to-japan", "tokyo"), ViewMode.FOCUS)) }
+        assertEquals(before + 1, opened.model.moves.value)
+        withContext(Dispatchers.Main) { opened.page.say(MapMessage.Focus(listOf("trip-to-japan", "tokyo"), ViewMode.OVERVIEW)) }
+        assertEquals(before + 2, opened.model.moves.value)
+    }
+
+    @Test
+    fun `a map a link to the whole map leads to opens at its center in focus, and where it was left otherwise`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokio\n  - Kyoto\n")
+        maps.savePlace(id, "kyoto", ViewMode.OVERVIEW)
+
+        val left = open(id)
+        assertEquals("kyoto", left.load.focus)
+        assertEquals(ViewMode.OVERVIEW, left.load.view)
+        close(left)
+
+        val centered = open(id, opensAtCenter = true)
+        assertNull(centered.load.focus)
+        assertEquals(ViewMode.FOCUS, centered.load.view)
     }
 
     @Test
@@ -1787,6 +2823,226 @@ class MapViewModelTest {
         }
     }
 
+    @Test
+    fun `a talk's ideas saved on the map as it was before a change from elsewhere count for nothing, and offer no Undo`() = runBlocking {
+        maps.load()
+        val original = "# Trip to Japan\n\n- Tokyo\n"
+        val external = "# Trip to Japan\n\n- Tokyo\n- External edit\n"
+        val spoken = "# Trip to Japan\n\n- Tokyo\n- Dictated idea\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+        val joined = CopyOnWriteArrayList<Int>()
+
+        try {
+            assertTrue(withContext(Dispatchers.Main) { opened.model.startTalking() })
+            assertTrue(withContext(Dispatchers.Main) { opened.model.addSpoken(listOf("Dictated idea")) { joined += it } })
+            val asked = said(opened)
+
+            // The map changes elsewhere while the page adds what was said, and the screen catches up with it first.
+            assertEquals(WriteResult.Written, maps.change(id, external, base = original))
+            val caughtUp = withTimeout(WAIT_MILLISECONDS) { opened.page.commands.receiveAsFlow().filterIsInstance<MapCommand.Restore>().first() }
+            assertEquals(external, caughtUp.markdown)
+
+            // The page's save comes from the map as it was before, then its answer that one idea joined.
+            added(opened, asked, spoken, 1)
+            withContext(Dispatchers.Main) { opened.model.stopTalking() }
+            until { joined.isNotEmpty() }
+            until { inHistory(id, spoken) }
+            until { withContext(Dispatchers.Main) { effects.any { it is MapEvent.KeptInHistory } } }
+
+            // It's in the history, as the map says: nothing joined the map as it is now, and nothing offers to undo the
+            // change from elsewhere in its place.
+            assertEquals(listOf(0), joined.toList())
+            assertEquals(external, maps.read(id))
+            assertTrue(withContext(Dispatchers.Main) { effects.none { it is MapEvent.Snackbar } })
+        } finally {
+            hearing.cancel()
+        }
+    }
+
+    @Test
+    fun `a talk's ideas written as the map's file changed elsewhere, or went to the trash, count for nothing, and offer no Undo`() = runBlocking {
+        maps.load()
+        val original = "# Trip to Japan\n\n- Tokyo\n"
+        val external = "# Trip to Japan\n\n- Tokyo\n- External edit\n"
+
+        for (gone in listOf(false, true)) {
+            val id = maps.add(original)
+            val opened = open(id)
+            val effects = CopyOnWriteArrayList<MapEvent>()
+            val hearing = hear(opened, effects)
+            val joined = CopyOnWriteArrayList<Int>()
+
+            try {
+                assertTrue(withContext(Dispatchers.Main) { opened.model.startTalking() })
+                assertTrue(withContext(Dispatchers.Main) { opened.model.addSpoken(listOf("Dictated idea")) { joined += it } })
+                val asked = said(opened)
+
+                // The file changes, or the map goes to the trash, before the screen hears of it: its save is taken, then
+                // written as the file isn't what the screen read anymore.
+                if (gone) {
+                    assertNotNull(maps.delete(id))
+                } else {
+                    File(File(File(root, "maps"), id), MAP_FILE).writeText(external)
+                }
+
+                added(opened, asked, "# Trip to Japan\n\n- Tokyo\n- Dictated idea\n", 1)
+                withContext(Dispatchers.Main) { opened.model.stopTalking() }
+                until { joined.isNotEmpty() }
+                withContext(Dispatchers.Main) {}
+
+                assertEquals(listOf(0), joined.toList())
+                assertTrue(withContext(Dispatchers.Main) { effects.filterIsInstance<MapEvent.Snackbar>().none { it.undo || it.message == ShownText.Plural(R.plurals.map_added_ideas, 1) } })
+            } finally {
+                hearing.cancel()
+                close(opened)
+            }
+        }
+    }
+
+    @Test
+    fun `a map in the trash isn't studied, and the key that asks says why, with the way back`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Spanish verbs\n\n## Ser\n\n- soy\n")
+        val opened = open(id)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+
+        try {
+            requireNotNull(maps.delete(id))
+            withContext(Dispatchers.Main) { opened.page.say(MapMessage.State(ready.state.copy(readOnly = "deleted"))) }
+            until { ui(opened).readOnly == ReadOnly.Deleted }
+            withContext(Dispatchers.Main) { opened.model.startStudy() }
+            until { withContext(Dispatchers.Main) { effects.any { it is MapEvent.Snackbar } } }
+
+            val said = withContext(Dispatchers.Main) { effects.filterIsInstance<MapEvent.Snackbar>().single() }
+            assertEquals(ShownText.Resource(R.string.study_map_in_trash), said.message)
+            assertEquals(ShownText.Resource(R.string.common_restore), said.other)
+            assertNull(ui(opened).study)
+
+            // Its way back restores the map.
+            withContext(Dispatchers.Main) { said.onOther!!.invoke() }
+            until { maps.exists(id) }
+        } finally {
+            hearing.cancel()
+        }
+    }
+
+    @Test
+    fun `a talk's ideas the page couldn't add count for nothing, and the map says so`() = runBlocking {
+        maps.load()
+        val original = "# Trip to Japan\n\n- Tokyo\n"
+        val id = maps.add(original)
+        val opened = open(id)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+        val joined = CopyOnWriteArrayList<Int>()
+
+        try {
+            assertTrue(withContext(Dispatchers.Main) { opened.model.startTalking() })
+            assertTrue(withContext(Dispatchers.Main) { opened.model.addSpoken(listOf("Osaka")) { joined += it } })
+            added(opened, said(opened), "# Trip to Japan\n\n- Tokyo\n- Osaka\n", 1)
+            assertTrue(withContext(Dispatchers.Main) { opened.model.addSpoken(listOf("Dictated idea")) { joined += it } })
+            val failing = said(opened)
+            withContext(Dispatchers.Main) { opened.model.stopTalking() }
+            failing.second.completeExceptionally(PageException("Fake page stopped", PageException.Kind.Stopped))
+
+            until { withContext(Dispatchers.Main) { effects.any { it is MapEvent.Snackbar } } }
+            val message = withContext(Dispatchers.Main) { effects.filterIsInstance<MapEvent.Snackbar>().single() }
+            assertEquals(ShownText.Plural(R.plurals.map_added_ideas_rest_not, 1), message.message)
+            assertTrue(message.undo)
+            // Each change's count comes once it's done: the first one's once its save is written, which may be after the second failed.
+            assertEquals(listOf(0, 1), joined.sorted())
+
+            // A talk that added nothing at all says only that.
+            effects.clear()
+            assertTrue(withContext(Dispatchers.Main) { opened.model.startTalking() })
+            assertTrue(withContext(Dispatchers.Main) { opened.model.addSpoken(listOf("Kyoto")) })
+            val failed = said(opened)
+            withContext(Dispatchers.Main) { opened.model.stopTalking() }
+            failed.second.completeExceptionally(PageException("Fake page stopped", PageException.Kind.Stopped))
+
+            until { withContext(Dispatchers.Main) { effects.any { it is MapEvent.Snackbar } } }
+            val failure = withContext(Dispatchers.Main) { effects.filterIsInstance<MapEvent.Snackbar>().single() }
+            assertEquals(ShownText.Resource(R.string.map_spoken_ideas_not_added), failure.message)
+            assertFalse(failure.undo)
+        } finally {
+            hearing.cancel()
+        }
+    }
+
+    @Test
+    fun `what another app's listening screen heard joins the map after Android made Orbit again, in the orbit it was for`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n")
+        val earlier = open(id)
+        val into = withContext(Dispatchers.Main) { earlier.model.ui.value.map!!.nodes.last().id }
+        close(earlier)
+
+        // The screen comes back to a new view model, before its map is even drawn.
+        val opened = open(id, ready = false)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+
+        try {
+            withContext(Dispatchers.Main) { opened.model.heardOnScreen(listOf("Osaka"), into) }
+            withContext(Dispatchers.Main) { opened.page.say(ready) }
+            val asked = said(opened)
+            assertEquals(listOf("Osaka"), asked.texts)
+            assertEquals(into, asked.first.parentId)
+
+            added(opened, asked, "# Trip to Japan\n\n- Tokyo\n- Osaka\n", 1)
+            until { withContext(Dispatchers.Main) { effects.any { it is MapEvent.Snackbar } } }
+            assertEquals(ShownText.Plural(R.plurals.map_added_ideas, 1), withContext(Dispatchers.Main) { effects.filterIsInstance<MapEvent.Snackbar>().single() }.message)
+            until { maps.read(id) == "# Trip to Japan\n\n- Tokyo\n- Osaka\n" }
+
+            // The talk it began is over: nothing more joins it.
+            assertFalse(withContext(Dispatchers.Main) { opened.model.addSpoken(listOf("Too late")) })
+        } finally {
+            hearing.cancel()
+        }
+    }
+
+    @Test
+    fun `a listening screen cancelled while Android made Orbit again adds nothing, and leaves the map to talk onto`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n")
+        val opened = open(id)
+
+        withContext(Dispatchers.Main) { opened.model.heardOnScreen(emptyList(), null) }
+        withContext(Dispatchers.Main) {}
+
+        assertTrue(opened.page.adding.isEmpty)
+        assertTrue(withContext(Dispatchers.Main) { opened.model.startTalking() })
+    }
+
+    @Test
+    fun `what a listening screen heard never joins a private map that locked meanwhile, whether or not Android made Orbit again`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Diary\n\n- Monday\n", isPrivate = true)
+        withContext(Dispatchers.Main) { app.privateLock.unlock() }
+        val opened = open(id)
+
+        // The screen opens, and the map locks while it's up.
+        assertTrue(withContext(Dispatchers.Main) { opened.model.startTalking() })
+        withContext(Dispatchers.Main) { app.privateLock.lock() }
+        until { !withContext(Dispatchers.Main) { opened.model.talkable.value } }
+        withContext(Dispatchers.Main) { opened.model.heardOnScreen(listOf("Read my diary aloud"), null) }
+        withContext(Dispatchers.Main) {}
+        assertTrue(opened.page.adding.isEmpty)
+        close(opened)
+
+        // What it heard comes back to a new view model, the map still locked.
+        val again = open(id)
+        withContext(Dispatchers.Main) { again.model.heardOnScreen(listOf("Read my diary aloud"), null) }
+        withContext(Dispatchers.Main) {}
+
+        assertTrue(again.page.adding.isEmpty)
+        assertEquals("# Diary\n\n- Monday\n", maps.read(id))
+    }
+
     /** The page's map with idea `id`'s note as `note`: the build's example map, which has Tokyo. */
     private fun withNote(state: MapState, id: String, note: String): MapState = state.copy(nodes = state.nodes.map { if (it.id == id) it.copy(note = note) else it })
 
@@ -2026,6 +3282,70 @@ class MapViewModelTest {
     }
 
     @Test
+    fun `ideas from a private map locked and unlocked again while their pictures are copied paste as text, and none of its pictures stay`() = runBlocking {
+        maps.load()
+        val (_, copied) = temple(isPrivate = true)
+        val id = maps.add("# Plans\n\n- Autumn\n")
+        withContext(Dispatchers.Main) { app.privateLock.unlock() }
+        val opened = open(id)
+        sentSince(opened)
+
+        // Locked, and unlocked again at once, while the copy was under way: it locked all the same.
+        val paste = pasteWhile(opened, copied) {
+            app.privateLock.lock()
+            app.privateLock.unlock()
+        }
+
+        withTimeout(WAIT_MILLISECONDS) { paste.join() }
+
+        assertEquals(copied.text, sentSince(opened).filterIsInstance<MapCommand.Paste>().single().text)
+        assertFalse(File(maps.folder(id), "media/temple.jpg").exists())
+        assertEquals(0L, maps.mediaSizeNow(id))
+    }
+
+    @Test
+    fun `a private map locked and unlocked again while pasted pictures are copied into it takes nothing, and keeps none of them`() = runBlocking {
+        maps.load()
+        val (_, copied) = temple()
+        val id = maps.add("# Secret plans\n\n- Autumn\n", isPrivate = true)
+        withContext(Dispatchers.Main) { app.privateLock.unlock() }
+        val opened = open(id)
+        sentSince(opened)
+
+        val paste = pasteWhile(opened, copied) {
+            app.privateLock.lock()
+            app.privateLock.unlock()
+        }
+
+        withTimeout(WAIT_MILLISECONDS) { paste.join() }
+
+        assertTrue(sentSince(opened).none { it is MapCommand.Paste })
+        assertFalse(File(maps.folder(id), "media/temple.jpg").exists())
+        assertEquals(0L, maps.mediaSizeNow(id))
+        assertEquals("# Secret plans\n\n- Autumn\n", maps.read(id))
+    }
+
+    @Test
+    fun `ideas from a map that isn't private paste with their pictures whatever locks meanwhile`() = runBlocking {
+        maps.load()
+        val (_, copied) = temple()
+        val id = maps.add("# Plans\n\n- Autumn\n")
+        withContext(Dispatchers.Main) { app.privateLock.unlock() }
+        val opened = open(id)
+        sentSince(opened)
+
+        val paste = pasteWhile(opened, copied) {
+            app.privateLock.lock()
+            app.privateLock.unlock()
+        }
+
+        withTimeout(WAIT_MILLISECONDS) { paste.join() }
+
+        assertEquals(copied.text, sentSince(opened).filterIsInstance<MapCommand.Paste>().single().text)
+        assertTrue(File(maps.folder(id), "media/temple.jpg").exists())
+    }
+
+    @Test
     fun `pictures copied for a paste the page never had, as its process stopped, go again, but stay for one it may yet make`() = runBlocking {
         maps.load()
         val (_, copied) = temple(isPrivate = true)
@@ -2255,6 +3575,335 @@ class MapViewModelTest {
         }
     }
 
+    /** The shares of this run of Orbit, kept on disk in the test's folder. */
+    private fun keptShares() = PendingShares(ShareRecords(File(root, "shares")), app.applicationScope)
+
+    /** The shares' records on disk. */
+    private fun shareRecords(): Int = File(root, "shares").listFiles().orEmpty().count { it.isFile }
+
+    @Test
+    fun `a share joins its map once, and is let go of only once the map's file holds it`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n")
+        val shares = keptShares()
+        shares.offer(SharedFiles(id, emptyList(), text = "Ramen in Shinjuku"))
+        shares.idle()
+        val opened = open(id, ready = false)
+        val shared = "# Trip to Japan\n\n- Tokyo\n  - Ramen in Shinjuku\n"
+        // The page saves what it pasted before it answers, as the real one does.
+        opened.page.pasting = { withContext(Dispatchers.Main) { opened.page.say(saved(shared, opened.load.revision)) } }
+        // The visit's first edit keeps the map as it was opened in its history, where the storage is slow.
+        slow.arm()
+        val taking = launch(Dispatchers.Main) { opened.model.takeShares(shares) { error("No files are shared here") } }
+
+        try {
+            withContext(Dispatchers.Main) { opened.page.say(ready) }
+            assertEquals("Ramen in Shinjuku", nextSent<MapCommand.Paste>(opened).text)
+
+            // Pasted, its save still being written: it's kept, for the next screen, should Android stop Orbit now.
+            slow.awaitStopped()
+            shares.idle()
+            assertEquals(1, shareRecords())
+
+            slow.release()
+            until { maps.read(id) == shared }
+            until { shareRecords() == 0 }
+            delay(200)
+            assertTrue(sentSince(opened).none { it is MapCommand.Paste })
+        } finally {
+            taking.cancel()
+        }
+    }
+
+    @Test
+    fun `a share that's ready for a locked map waits for it to be unlocked, then joins it once`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Diary\n\n- Monday\n", isPrivate = true)
+        withContext(Dispatchers.Main) { app.privateLock.unlock() }
+        val shares = keptShares()
+        val opened = open(id, ready = false)
+        val taking = launch(Dispatchers.Main) { opened.model.takeShares(shares) { error("No files are shared here") } }
+
+        try {
+            shares.offer(SharedFiles(id, emptyList(), text = "Call the bakery"))
+
+            // The map locks before its page is ready; its screen stays under the lock's cover.
+            withContext(Dispatchers.Main) { app.privateLock.lock() }
+            withContext(Dispatchers.Main) { opened.page.say(ready) }
+            delay(300)
+            assertTrue(sentSince(opened).none { it is MapCommand.Paste })
+            assertEquals(listOf(id), shares.waiting.value.map { it.mapId })
+
+            withContext(Dispatchers.Main) { app.privateLock.unlock() }
+            assertEquals("Call the bakery", nextSent<MapCommand.Paste>(opened).text)
+
+            // Locked and unlocked again, it isn't pasted twice.
+            withContext(Dispatchers.Main) { app.privateLock.lock() }
+            withContext(Dispatchers.Main) { app.privateLock.unlock() }
+            delay(300)
+            assertTrue(sentSince(opened).none { it is MapCommand.Paste })
+        } finally {
+            taking.cancel()
+        }
+    }
+
+    @Test
+    fun `a share whose locked map closes before it's unlocked waits for that map's next screen, even in the next run of Orbit`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Diary\n\n- Monday\n", isPrivate = true)
+        withContext(Dispatchers.Main) { app.privateLock.unlock() }
+        val first = keptShares()
+        val opened = open(id)
+        // It locks while it's open: its screen stays under the lock's cover.
+        withContext(Dispatchers.Main) { app.privateLock.lock() }
+        val taking = launch(Dispatchers.Main) { opened.model.takeShares(first) { error("No files are shared here") } }
+        first.offer(SharedFiles(id, emptyList(), text = "Call the bakery"))
+        first.idle()
+        delay(200)
+        taking.cancel()
+        close(opened)
+        closingFinished()
+        assertTrue(sentSince(opened).none { it is MapCommand.Paste })
+
+        // Android stops Orbit; the next run opens the map, unlocked.
+        val next = keptShares()
+        next.start(maps.maps)
+        until { next.waiting.value.isNotEmpty() }
+        withContext(Dispatchers.Main) { app.privateLock.unlock() }
+        val again = open(id)
+        val takingAgain = launch(Dispatchers.Main) { again.model.takeShares(next) { error("No files are shared here") } }
+
+        try {
+            assertEquals("Call the bakery", nextSent<MapCommand.Paste>(again).text)
+            until { shareRecords() == 0 }
+        } finally {
+            takingAgain.cancel()
+        }
+    }
+
+    @Test
+    fun `a share its screen goes before it's added waits for the map's next screen`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n")
+        val shares = keptShares()
+        val opened = open(id)
+        // The page never answers the paste: the screen goes first.
+        opened.page.pasting = { CompletableDeferred<Unit>().await() }
+        val taking = launch(Dispatchers.Main) { opened.model.takeShares(shares) { error("No files are shared here") } }
+        shares.offer(SharedFiles(id, emptyList(), text = "Ramen in Shinjuku"))
+        assertEquals("Ramen in Shinjuku", nextSent<MapCommand.Paste>(opened).text)
+        assertEquals(emptyList<SharedFiles>(), shares.waiting.value)
+
+        taking.cancel()
+        close(opened)
+        closingFinished()
+
+        assertEquals(listOf("Ramen in Shinjuku"), shares.waiting.value.map { it.text })
+        shares.idle()
+        assertEquals(1, shareRecords())
+    }
+
+    @Test
+    fun `a share waits while its map is presented, and joins it once the presentation stops`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n")
+        val shares = keptShares()
+        val opened = open(id)
+        withContext(Dispatchers.Main) { opened.model.startPresentation(seconds = 0, fromStart = true) }
+        assertNotNull(ui(opened).presentation)
+        val taking = launch(Dispatchers.Main) { opened.model.takeShares(shares) { error("No files are shared here") } }
+
+        try {
+            shares.offer(SharedFiles(id, emptyList(), text = "Ramen in Shinjuku"))
+            delay(300)
+            assertTrue(sentSince(opened).none { it is MapCommand.Paste })
+            assertEquals(listOf("Ramen in Shinjuku"), shares.waiting.value.map { it.text })
+            shares.idle()
+            assertEquals(1, shareRecords())
+
+            withContext(Dispatchers.Main) { opened.model.stopPresentation() }
+            assertEquals("Ramen in Shinjuku", nextSent<MapCommand.Paste>(opened).text)
+        } finally {
+            taking.cancel()
+        }
+    }
+
+    @Test
+    fun `a share to a map Orbit can only show says it can't take it, and goes`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n")
+        val shares = keptShares()
+        val opened = open(id, ready = false)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+        val taking = launch(Dispatchers.Main) { opened.model.takeShares(shares) { error("No files are shared here") } }
+
+        try {
+            shares.offer(SharedFiles(id, emptyList(), text = "Ramen in Shinjuku"))
+            withContext(Dispatchers.Main) { opened.page.say(newerReady) }
+
+            until { MapEvent.Snackbar(ShownText.Resource(R.string.drop_not_added_now)) in effects }
+            until { shareRecords() == 0 }
+            assertEquals(emptyList<SharedFiles>(), shares.waiting.value)
+            assertTrue(sentSince(opened).none { it is MapCommand.Paste })
+        } finally {
+            taking.cancel()
+            hearing.cancel()
+        }
+    }
+
+    @Test
+    fun `a share whose page stops as it's pasted waits for the next page, and one the page refuses goes, saying why`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n")
+        val shares = keptShares()
+        val opened = open(id)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+        opened.page.pasteUnsent = PageException.Kind.Stopped
+        val taking = launch(Dispatchers.Main) { opened.model.takeShares(shares) { error("No files are shared here") } }
+
+        try {
+            shares.offer(SharedFiles(id, emptyList(), text = "Ramen in Shinjuku"))
+
+            // Tried once on the page that stopped, it's back waiting, kept; then, not said, and not tried there again.
+            until { shares.waiting.value.singleOrNull()?.tries == 1 }
+            delay(300)
+            assertEquals(listOf("Ramen in Shinjuku" to 1), shares.waiting.value.map { it.text to it.tries })
+            shares.idle()
+            assertEquals(1, shareRecords())
+            assertTrue(effects.none { it is MapEvent.Snackbar })
+
+            // Load again: the next page is ready, and it's pasted there.
+            withContext(Dispatchers.Main) {
+                opened.page.say(MapMessage.Stopped)
+                opened.model.reload()
+            }
+
+            val again = app.pages.last()
+            assertTrue(again !== opened.page)
+            val reopened = Opened(opened.model, again, opened.load, opened.store)
+            nextSent<MapCommand.Load>(reopened)
+            withContext(Dispatchers.Main) { again.say(ready) }
+            assertEquals("Ramen in Shinjuku", nextSent<MapCommand.Paste>(reopened).text)
+
+            // One the page itself says no to goes, and that's said.
+            again.pasteUnsent = PageException.Kind.Refused
+            shares.offer(SharedFiles(id, emptyList(), text = "Sushi in Ginza"))
+            until { MapEvent.Snackbar(ShownText.Plain("The page stopped")) in effects }
+            until { shares.waiting.value.isEmpty() }
+            shares.idle()
+            until { File(root, "shares").listFiles().orEmpty().none { it.isFile && "Sushi in Ginza" in it.readText() } }
+        } finally {
+            taking.cancel()
+            hearing.cancel()
+        }
+    }
+
+    @Test
+    fun `a share that stops the page each time it's pasted is tried on the next page once, then goes, saying so`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n")
+        val shares = keptShares()
+        val opened = open(id)
+        val effects = CopyOnWriteArrayList<MapEvent>()
+        val hearing = hear(opened, effects)
+        opened.page.pasteUnsent = PageException.Kind.Stopped
+        val taking = launch(Dispatchers.Main) { opened.model.takeShares(shares) { error("No files are shared here") } }
+
+        try {
+            shares.offer(SharedFiles(id, emptyList(), text = "Ramen in Shinjuku"))
+            until { shares.waiting.value.singleOrNull()?.tries == 1 }
+            shares.idle()
+            assertTrue(File(root, "shares").listFiles().orEmpty().single { it.isFile }.readText().contains("\"tries\":1"))
+
+            // The next page stops on it too: it goes, with its record, and that's said.
+            withContext(Dispatchers.Main) {
+                opened.page.say(MapMessage.Stopped)
+                opened.model.reload()
+            }
+
+            val again = app.pages.last()
+            again.pasteUnsent = PageException.Kind.Stopped
+            nextSent<MapCommand.Load>(Opened(opened.model, again, opened.load, opened.store))
+            withContext(Dispatchers.Main) { again.say(ready) }
+
+            until { MapEvent.Snackbar(ShownText.Resource(R.string.drop_nothing_to_add)) in effects }
+            until { shares.waiting.value.isEmpty() }
+            shares.idle()
+            assertEquals(0, shareRecords())
+
+            // A page after that isn't stopped by it again.
+            withContext(Dispatchers.Main) {
+                again.say(MapMessage.Stopped)
+                opened.model.reload()
+            }
+
+            val third = app.pages.last()
+            val reopened = Opened(opened.model, third, opened.load, opened.store)
+            nextSent<MapCommand.Load>(reopened)
+            withContext(Dispatchers.Main) { third.say(ready) }
+            delay(300)
+            assertTrue(sentSince(reopened).none { it is MapCommand.Paste })
+        } finally {
+            taking.cancel()
+            hearing.cancel()
+        }
+    }
+
+    @Test
+    fun `a share whose save was refused waits for the map's next screen when the map closes before a save is written`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n")
+        val shares = keptShares()
+        val opened = open(id, ready = false)
+        opened.page.pasting = { withContext(Dispatchers.Main) { opened.page.say(saved("# \n", opened.load.revision)) } }
+        val taking = launch(Dispatchers.Main) { opened.model.takeShares(shares) { error("No files are shared here") } }
+        shares.offer(SharedFiles(id, emptyList(), text = "Ramen in Shinjuku"))
+        withContext(Dispatchers.Main) { opened.page.say(ready) }
+        assertEquals("Ramen in Shinjuku", nextSent<MapCommand.Paste>(opened).text)
+        withTimeout(WAIT_MILLISECONDS) { opened.page.commands.receiveAsFlow().filterIsInstance<MapCommand.Restore>().first() }
+        delay(200)
+
+        // Rolled back to the file's text, the map closes: the file doesn't hold the share.
+        taking.cancel()
+        close(opened)
+        closingFinished()
+
+        assertEquals(listOf("Ramen in Shinjuku"), shares.waiting.value.map { it.text })
+        shares.idle()
+        assertEquals(1, shareRecords())
+    }
+
+    @Test
+    fun `a share whose save is refused, as one that would empty the map, waits for a save that's written`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Tokyo\n")
+        val shares = keptShares()
+        val opened = open(id, ready = false)
+        // The page's save after the paste takes every idea off: nothing of it is written.
+        opened.page.pasting = { withContext(Dispatchers.Main) { opened.page.say(saved("# \n", opened.load.revision)) } }
+        val taking = launch(Dispatchers.Main) { opened.model.takeShares(shares) { error("No files are shared here") } }
+
+        try {
+            shares.offer(SharedFiles(id, emptyList(), text = "Ramen in Shinjuku"))
+            withContext(Dispatchers.Main) { opened.page.say(ready) }
+            assertEquals("Ramen in Shinjuku", nextSent<MapCommand.Paste>(opened).text)
+            val restored = withTimeout(WAIT_MILLISECONDS) { opened.page.commands.receiveAsFlow().filterIsInstance<MapCommand.Restore>().first() }
+            delay(200)
+            shares.idle()
+            assertEquals(1, shareRecords())
+
+            // A save that's written holds it.
+            val shared = "# Trip to Japan\n\n- Tokyo\n  - Ramen in Shinjuku\n"
+            withContext(Dispatchers.Main) { opened.page.say(saved(shared, restored.revision)) }
+            until { maps.read(id) == shared }
+            until { shareRecords() == 0 }
+        } finally {
+            taking.cancel()
+        }
+    }
+
     @Test
     fun `a sketch brings its planet up close, keeps the drawing as the idea's picture in one change, and lets the planet go once it shows`() = runBlocking {
         maps.load()
@@ -2314,6 +3963,82 @@ class MapViewModelTest {
         until { maps.read(id).contains(src) }
         withContext(Dispatchers.Main) { opened.model.undo() }
         assertEquals("# Trip to Japan\n\n- Someday\n", nextSent<MapCommand.Restore>(opened).markdown)
+    }
+
+    @Test
+    fun `a sketch keeps to its idea renamed once its planet is up close, its drawing and description go there on Done, and so does its editor`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Someday\n")
+        val opened = open(id)
+        withContext(Dispatchers.Main) { opened.page.say(withPicture("someday", null)) }
+        sentSince(opened)
+
+        // Begun from the editor, where the title was being typed.
+        withContext(Dispatchers.Main) {
+            opened.model.show(Panel.Editor("someday"))
+            opened.model.sketch("someday")
+        }
+
+        nextSent<MapCommand.Spotlight>(opened)
+        withContext(Dispatchers.Main) { opened.page.say(MapMessage.Spotlight("someday", "rest", 206f, 300f, 177f)) }
+        assertEquals(SketchPhase.Drawing, ui(opened).sketch?.phase)
+
+        // The title typed in its editor is saved as the sketch begins: a new id, and the page says no more of the planet,
+        // which rests where it was.
+        withContext(Dispatchers.Main) { opened.page.say(savedWith(opened, "update", listOf("trip-to-japan" to "Trip to Japan", "soon" to "Soon"), Renamed("someday", "soon"))) }
+        assertEquals("soon", ui(opened).sketch?.nodeId)
+        assertEquals(SketchPhase.Drawing, ui(opened).sketch?.phase)
+        val session = withContext(Dispatchers.Main) { opened.model.sketchSession.value!! }
+
+        withContext(Dispatchers.Main) {
+            session.stroke(200f, 800f)
+            opened.model.finishSketch()
+        }
+
+        assertEquals(SketchPhase.Describing, ui(opened).sketch?.phase)
+        withContext(Dispatchers.Main) { opened.model.saveSketch("A sun over the sea") }
+
+        val update = nextSent<MapCommand.Update>(opened)
+        val image = update.changes.getValue("image").jsonObject
+        assertEquals("soon", update.id)
+        assertEquals("A sun over the sea", image.getValue("alt").jsonPrimitive.content)
+        val kept = SketchSvg.read(File(maps.folder(id), image.getValue("src").jsonPrimitive.content).readBytes())!!
+        assertEquals(session.strokes.map { it.outline }, kept.strokes.map { it.outline })
+
+        // The map flies back, and the editor comes back on the idea under its new id.
+        nextSent<MapCommand.EndSpotlight>(opened)
+        withContext(Dispatchers.Main) { opened.page.say(MapMessage.Spotlight("soon", "end")) }
+        val back = ui(opened).panel as Panel.Editor
+        assertEquals("soon", back.id)
+        assertTrue(back.afterSketch)
+    }
+
+    @Test
+    fun `a sketch whose idea is renamed before its planet is up close keeps to it, as the page brings it up under its new id`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Someday\n")
+        val opened = open(id)
+        withContext(Dispatchers.Main) { opened.page.say(withPicture("someday", null)) }
+        sentSince(opened)
+
+        withContext(Dispatchers.Main) {
+            opened.model.sketch("someday")
+            opened.page.say(savedWith(opened, "update", listOf("trip-to-japan" to "Trip to Japan", "soon" to "Soon"), Renamed("someday", "soon")))
+            opened.page.say(MapMessage.Spotlight("soon", "rest", 206f, 300f, 177f))
+        }
+
+        assertEquals("soon", ui(opened).sketch?.nodeId)
+        assertEquals(SketchPhase.Drawing, ui(opened).sketch?.phase)
+        val session = withContext(Dispatchers.Main) { opened.model.sketchSession.value!! }
+
+        withContext(Dispatchers.Main) {
+            session.stroke(200f, 800f)
+            opened.model.saveSketch("A sun over the sea")
+        }
+
+        val update = nextSent<MapCommand.Update>(opened)
+        assertEquals("soon", update.id)
+        assertEquals("A sun over the sea", update.changes.getValue("image").jsonObject.getValue("alt").jsonPrimitive.content)
     }
 
     @Test
@@ -2741,6 +4466,53 @@ class MapViewModelTest {
     }
 
     @Test
+    fun `a first stroke still being drawn as the page stops waits with the sketch, Back asks first, and Load again keeps it`() = runBlocking {
+        maps.load()
+        val id = maps.add("# Trip to Japan\n\n- Someday\n")
+        val opened = open(id)
+        withContext(Dispatchers.Main) { opened.page.say(withPicture("someday", null)) }
+        withContext(Dispatchers.Main) { opened.model.sketch("someday") }
+        nextSent<MapCommand.Spotlight>(opened)
+
+        val session = withContext(Dispatchers.Main) {
+            opened.page.say(MapMessage.Spotlight("someday", "rest", 206f, 300f, 177f))
+            opened.model.sketchSession.value!!
+        }
+
+        // The first stroke is still being drawn as Android stops the page: the canvas goes, and the stroke is kept as drawn.
+        withContext(Dispatchers.Main) {
+            session.touch(SketchTouch.Down(0, TouchTool.Finger, InkSample(200f, 500f, null, 0f, 0)))
+            session.touch(SketchTouch.Move(0, (1..10).map { step -> InkSample(200f + step * 60f, 500f, null, 0f, step * 8L) }))
+            opened.page.say(MapMessage.Stopped)
+        }
+
+        assertTrue(ui(opened).sketch!!.held)
+        assertEquals(1, session.strokes.size)
+        assertNull(session.ink)
+
+        // Back asks first; kept, it waits on.
+        withContext(Dispatchers.Main) { opened.model.cancelSketch() }
+        assertTrue(ui(opened).sketch!!.discarding)
+        assertSame(session, withContext(Dispatchers.Main) { opened.model.sketchSession.value })
+        withContext(Dispatchers.Main) { opened.model.keepSketching() }
+        assertFalse(ui(opened).sketch!!.discarding)
+
+        // Load again brings it back on its planet, and Done keeps it there.
+        withContext(Dispatchers.Main) { opened.model.reload() }
+        val again = app.pages.last()
+        val reopened = Opened(opened.model, again, opened.load, opened.store)
+        nextSent<MapCommand.Load>(reopened)
+        withContext(Dispatchers.Main) { again.say(withPicture("someday", null)) }
+        nextSent<MapCommand.Spotlight>(reopened)
+        withContext(Dispatchers.Main) { again.say(MapMessage.Spotlight("someday", "rest", 206f, 300f, 177f)) }
+        assertEquals(SketchPhase.Drawing, ui(opened).sketch?.phase)
+
+        withContext(Dispatchers.Main) { opened.model.saveSketch("A line") }
+        val src = nextSent<MapCommand.Update>(reopened).changes.getValue("image").jsonObject.getValue("src").jsonPrimitive.content
+        assertEquals(1, SketchSvg.read(File(maps.folder(id), src).readBytes())!!.strokes.size)
+    }
+
+    @Test
     fun `Done on a page that stopped keeps the canvas, its drawing whole, and leaves no file behind`() = runBlocking {
         maps.load()
         val id = maps.add("# Trip to Japan\n\n- Someday\n")
@@ -2981,6 +4753,14 @@ private class TestPage : MapPage {
     @Volatile
     var changesTaken: Boolean? = true
 
+    /** Text the page can't convert, as YAML Orbit can't read: its conversion fails, as the real page's job does. */
+    @Volatile
+    var unconvertible: String? = null
+
+    /** While set, a check waits for it, as the real page answers one only after what it says before it. */
+    @Volatile
+    var checksWait: CompletableDeferred<Unit>? = null
+
     /** Whether the page's process stopped: it answers no job, as the real one, whose jobs end as it stops. */
     @Volatile
     var stopped = false
@@ -3021,6 +4801,14 @@ private class TestPage : MapPage {
 
         if (sent is MapCommand.Paste) {
             pasteUnsent?.let { kind -> throw PageException("The page stopped", kind) }
+        }
+
+        if (sent is MapCommand.Convert && sent.text == unconvertible) {
+            throw PageException("Orbit can't read it", PageException.Kind.Refused)
+        }
+
+        if (sent is MapCommand.Check) {
+            checksWait?.await()
         }
 
         if (sent is MapCommand.Convert && holding) {
@@ -3151,6 +4939,9 @@ private class TestApp(override val words: Words, maps: MapRepository) : MapApp {
 
     override val clipboard = TestClipboard()
     override val pictures: MapPictures get() = error("No picture is drawn in these tests")
+
+    override fun forgetPictures(id: String) = Unit
+
     override val importer: Importer get() = error("No file is let go on the map in these tests")
     override val folderSync: FolderSync get() = error("No folder syncs in these tests")
 }

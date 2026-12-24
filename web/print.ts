@@ -82,19 +82,34 @@ export const printOptions = (map: OrbitDocument, theme: AppTheme, style: string 
 /** How long a picture from the web may take to arrive for a print, in ms: one that takes longer goes without. */
 export const PICTURE_WAIT = 15_000;
 
+/** An address with a scheme (https:, data:), from a host (`//…`) or from the root of one (`/…`): none beside the page. */
+const ABSOLUTE = /^(?:[a-z][a-z\d+.-]*:|\/)/i;
+
 /**
  * Whether a picture is one a print could go without by chance: one inside
  * the page (a data: URL) or from the web. A map's picture that stays out of
  * the page on purpose (kept on the device by the person sharing, or past the
  * page's room) keeps its place in the map's folder (`media/…`, beside the
  * page), where nothing answers: the print goes without it as it was meant
- * to. Told by that address, not by origin: a page saved and opened from its
- * file has none of its own in Firefox (`null`, as every data: URL's is), and
- * would take its own pictures for ones left out.
+ * to. Told by that address as the map writes it, not by origin: a page saved
+ * and opened from its file has none of its own in Firefox (`null`, as every
+ * data: URL's is), and would take its own pictures for ones left out. A
+ * whole address is the web's, even one that runs through a `media/` folder
+ * where the page is, but for a map that finds its pictures from a folder
+ * written as a place beside the page (`baseUrl: ./` in its front matter,
+ * `relativeBase`): Orbit writes the whole address of each of its pictures,
+ * so they're told where it leads.
  */
-const mayGoMissing = (image: HTMLImageElement): boolean => {
+const mayGoMissing = (image: HTMLImageElement, relativeBase = false): boolean => {
+  const written = image.getAttribute('src') ?? '';
+
+  // With a scheme (https:, data:), from a host (`//…`) or from the root of one (`/…`): not beside the page.
+  if (!relativeBase && ABSOLUTE.test(written)) {
+    return true;
+  }
+
   try {
-    return !new URL(image.src, location.href).href.startsWith(new URL('media/', location.href).href);
+    return !new URL(written, location.href).href.startsWith(new URL('media/', location.href).href);
   } catch {
     return true;
   }
@@ -105,11 +120,14 @@ const mayGoMissing = (image: HTMLImageElement): boolean => {
  * for paper, `element`, as the map leaves them off its planets: a browser
  * would print each as a broken picture. An idea's picture goes with its
  * caption, a video's poster leaves the video's name and address, and a
- * picture in a note leaves the note's words.
+ * picture in a note leaves the note's words. `baseUrl` is the map's own,
+ * from its front matter, where it has one.
  */
-export const withoutPicturesLeftOut = (element: ParentNode): void => {
+export const withoutPicturesLeftOut = (element: ParentNode, baseUrl?: string | null): void => {
+  const relativeBase = baseUrl != null && !ABSOLUTE.test(baseUrl);
+
   for (const image of Array.from(element.querySelectorAll('img'))) {
-    if (mayGoMissing(image)) {
+    if (mayGoMissing(image, relativeBase)) {
       continue;
     }
 
@@ -130,7 +148,7 @@ export const withoutPicturesLeftOut = (element: ParentNode): void => {
  * Pictures left out of the page on purpose aren't waited for or counted.
  */
 export const picturesLoaded = async (element: ParentNode): Promise<number> => {
-  const loaded = await Promise.all(Array.from(element.querySelectorAll('img')).filter(mayGoMissing).map((image) => Promise.race([
+  const loaded = await Promise.all(Array.from(element.querySelectorAll('img')).filter((image) => mayGoMissing(image)).map((image) => Promise.race([
     image.decode().then(() => true, () => false),
     new Promise<boolean>((resolve) => setTimeout(() => resolve(false), PICTURE_WAIT)),
   ])));

@@ -78,6 +78,12 @@ class Sketching(
     /** The sketch drawn on further, as it was when it reopened; null for a new one. */
     private var reopened: Sketch? = null
 
+    /** Where the sketch drawn on further is, in the map's folder; null for a new one. */
+    private var reopenedFrom: String? = null
+
+    /** The caption the sketch drawn on further had when it reopened. */
+    private var reopenedCaption: String? = null
+
     /** The panel the sketch began from, the editor, which comes back after it. */
     private var returnTo: Panel? = null
 
@@ -168,11 +174,30 @@ class Sketching(
         val paper = sketch?.paper ?: paperOf(node)
         val colors = penColors(ui.value)
         reopened = sketch
+        reopenedFrom = node.image?.src?.takeIf { sketch != null }
+        reopenedCaption = node.image?.caption?.takeIf { sketch != null }
         over = node.image?.src
         turn = pictures.now(nodeId)
         drawing.value = SketchSession(paper, sketch?.strokes.orEmpty(), colors, color = inkFor(paper, colors))
         ui.update { it.copy(sketch = SketchUi(nodeId, SketchPhase.Opening, replacing = replacing, description = node.image?.alt.orEmpty().takeIf { sketch != null }.orEmpty())) }
         page().send(MapCommand.Spotlight(nodeId, room))
+    }
+
+    /**
+     * New text gave idea `from` the id `to`, as its title typed in its editor
+     * is saved as the sketch begins: the sketch goes on on it, under its new
+     * id, with its drawing and description, to keep there on Done, and the
+     * editor it was begun from comes back on it after. The page follows the
+     * planet up close itself, and says nothing of it while it rests where it
+     * was.
+     */
+    fun renamed(from: String, to: String) {
+        ui.update { state -> state.sketch?.takeIf { it.nodeId == from }?.let { state.copy(sketch = it.copy(nodeId = to)) } ?: state }
+
+        returnTo = when (val editor = returnTo) {
+            is Panel.Editor -> if (editor.id == from) editor.copy(id = to) else editor
+            else -> editor
+        }
     }
 
     /** What the page says of the planet up close: where it rests, and when the map is back as it was. */
@@ -259,17 +284,22 @@ class Sketching(
             when {
                 node == null -> Unit
                 reopened == null && session.strokes.isEmpty() -> Unit
+                // A picture that landed meanwhile is asked about before it comes off with the sketch.
                 session.strokes.isEmpty() -> {
-                    if (!taken(nodeId, null)) {
+                    if (askedAboutLanding(nodeId) || !taken(nodeId, null)) {
                         return@launch
                     }
 
                     say(MapEvent.Snackbar(ShownText.Resource(R.string.sketch_taken_off), undo = true))
                 }
-                reopened != null && !session.changed -> if (alt != image?.alt && !taken(nodeId, mediaChange("alt", alt))) {
+                // Left as it was, on the picture it reopened from: only its description changes. One that landed meanwhile
+                // gets no description of the sketch's; the sketch takes its place, once the person says so, as a changed one does.
+                reopened != null && !session.changed && image?.src == reopenedFrom -> if (alt != image?.alt && !taken(nodeId, mediaChange("alt", alt))) {
                     return@launch
                 }
-                else -> if (!keep(nodeId, session, alt, image?.caption.takeIf { reopened != null && !sketching.replacing }, sketching.replacing)) {
+                // A sketch drawn on further keeps its caption, the one it has now, or the one it had when a picture that
+                // landed meanwhile took its place.
+                else -> if (!keep(nodeId, session, alt, reopened?.let { if (image?.src == reopenedFrom) image?.caption else reopenedCaption }, sketching.replacing)) {
                     return@launch
                 }
             }
@@ -447,15 +477,10 @@ class Sketching(
                 work?.cancel()
                 finish()
             }
-            // Strokes drawn are asked about as they would be on the planet: while the drawing waits for the map to be drawn
-            // again, and while it's brought back up close to it, however long that takes.
-            SketchPhase.Opening -> if (drawing.value?.changed == true && !letGo) {
-                ui.update { it.copy(sketch = sketching.copy(discarding = true)) }
-            } else {
-                close()
-            }
-            SketchPhase.Drawing, SketchPhase.Describing -> {
-                // A stroke still being drawn is a change too: kept, it's asked about with the rest.
+            // Strokes drawn are asked about as they are on the planet: while the drawing waits for the map to be drawn again,
+            // and while it's brought back up close to it, however long that takes. A stroke still being drawn is a change
+            // too: kept, it's asked about with the rest.
+            SketchPhase.Opening, SketchPhase.Drawing, SketchPhase.Describing -> {
                 drawing.value?.finishInk()
 
                 if (drawing.value?.changed == true && !letGo) {
@@ -494,6 +519,8 @@ class Sketching(
     private fun finish() {
         drawing.value = null
         reopened = null
+        reopenedFrom = null
+        reopenedCaption = null
         bringingBack = 0
         val back = (returnTo as? Panel.Editor)?.takeIf { panel -> ui.value.nodes.containsKey(panel.id) }?.copy(afterSketch = true)
         returnTo = null
@@ -517,8 +544,13 @@ class Sketching(
                 finish()
             }
             SketchPhase.Closing -> finish()
-            SketchPhase.Opening, SketchPhase.Drawing, SketchPhase.Describing, SketchPhase.Saving -> ui.update { state ->
-                state.copy(sketch = state.sketch?.copy(phase = SketchPhase.Opening, circle = null, held = true, discarding = false))
+            SketchPhase.Opening, SketchPhase.Drawing, SketchPhase.Describing, SketchPhase.Saving -> {
+                // The canvas goes with the planet: a stroke still being drawn is kept as it is, to wait with the rest.
+                drawing.value?.finishInk()
+
+                ui.update { state ->
+                    state.copy(sketch = state.sketch?.copy(phase = SketchPhase.Opening, circle = null, held = true, discarding = false))
+                }
             }
         }
     }

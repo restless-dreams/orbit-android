@@ -34,6 +34,8 @@
     <string name="settings_save">Guardar</string>
     <string name="settings_this_device_address">La dirección de este dispositivo es %1$s</string>
     <string name="settings_connect_to_wifi">Conéctalo a una red Wi-Fi para encontrar tus otros dispositivos.</string>
+    <string name="settings_no_address_here">En esta red, este dispositivo no tiene una dirección que otros puedan escribir.</string>
+    <string name="settings_not_findable">Los dispositivos cercanos no pueden encontrar este por ahora: escribe su dirección en ellos.</string>
     <string name="settings_folder">Carpeta</string>
     <string name="settings_about_orbit">Acerca de Orbit</string>
     <string name="settings_about_orbit_description">Versión, privacidad, código fuente y licencias</string>

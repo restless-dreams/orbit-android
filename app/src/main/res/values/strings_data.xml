@@ -97,6 +97,8 @@
     <string name="data_no_room_for_video">There isn\'t room on this device for that video.</string>
     <!-- Ideas copied in another map, pasted into this one: their pictures, videos and sounds come with them. -->
     <string name="data_no_room_for_pasted_media">There isn\'t room on this device for the pictures, videos and sounds of those ideas.</string>
+    <!-- An idea's branch made a map of its own: its pictures, videos, sounds and files are copied into the new map. -->
+    <string name="data_no_room_for_branch_media">There isn\'t room on this device for the pictures, videos, sounds and files of those ideas, so they stay where they are.</string>
     <string name="data_more_than_a_map_keeps">That\'s more than a map keeps.</string>
     <!-- A size: %1$s is a number of megabytes, such as 64.5. -->
     <string name="data_megabytes">%1$s MB</string>

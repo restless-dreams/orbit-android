@@ -1,0 +1,605 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The assistant: connecting an AI (Settings → Assistant), and what its makers answer. Makers' and models' names are
+     written as their makers write them, the same in every language (Claude, ChatGPT, Gemini, Grok, Mistral, DeepSeek,
+     Kimi, OpenRouter; Anthropic, OpenAI, Google, xAI, Mistral AI, Moonshot AI). See TRANSLATING.md. -->
+<resources>
+    <!-- Settings → Assistant: the heading in Settings, and its screen's title. -->
+    <string name="assistant_title">Assistant</string>
+    <!-- The row in Settings while no AI is connected. -->
+    <string name="assistant_setting_connect">Connect your own AI</string>
+    <string name="assistant_setting_description">Claude, ChatGPT, Gemini and others, with your own key</string>
+    <!-- Under the default AI's name in Settings, when more are connected: "Claude by Anthropic and 2 more". The count is never 0. -->
+    <plurals name="assistant_setting_and_more">
+        <item quantity="one">%1$s and %2$d more</item>
+        <item quantity="other">%1$s and %2$d more</item>
+    </plurals>
+
+    <!-- What bringing your own AI means, at the top of the Assistant screen. -->
+    <string name="assistant_intro_title">Bring your own AI</string>
+    <string name="assistant_intro_direct">Orbit talks to the AI you connect straight from this device, with your own key. There\'s no Orbit server or account in between.</string>
+    <string name="assistant_intro_key">Your key is encrypted on this device, never backed up, and sent only to that AI.</string>
+    <string name="assistant_intro_terms">What you ask, and what the assistant reads from your maps, goes to that AI under its terms.</string>
+    <string name="assistant_intro_steps">Every step it takes shows as it goes, and every change it makes to a map can be undone.</string>
+
+    <string name="assistant_connected_heading">Your AIs</string>
+    <string name="assistant_connect_an_ai">Connect an AI</string>
+    <!-- On the AI new conversations use. A badge, so it's kept short. -->
+    <string name="assistant_default">Default</string>
+    <!-- An AI whose key isn't on this device, as after moving to a new one. -->
+    <string name="assistant_add_the_key_again">Add the key again</string>
+    <!-- Where a key's end would show, for a server connected without a key. -->
+    <string name="assistant_no_key">No key</string>
+    <string name="assistant_no_key_here">Not on this device</string>
+    <!-- Snackbars. %1$s is the AI's name, as "Claude Opus 5.5". -->
+    <string name="assistant_connected">Connected %1$s</string>
+    <string name="assistant_disconnected">Disconnected %1$s</string>
+    <!-- Who an AI is by: "Claude by Anthropic". -->
+    <string name="assistant_product_by_company">%1$s by %2$s</string>
+
+    <!-- What the assistant may do: four switches. -->
+    <string name="assistant_what_it_may_do">What it may do</string>
+    <string name="assistant_reads_other_maps">Read your other maps</string>
+    <string name="assistant_reads_other_maps_description">Find and read them when what you ask is about them</string>
+    <string name="assistant_changes_other_maps">Change other maps and make new ones</string>
+    <string name="assistant_changes_other_maps_description">Every change shows, and can be undone</string>
+    <string name="assistant_uses_web">Search and read the web</string>
+    <string name="assistant_uses_web_description">With the AI\'s own search where it has one, and pages Orbit reads for it. Makers charge for each search, and what\'s read adds to an answer\'s tokens.</string>
+    <string name="assistant_private_maps">Private maps while unlocked</string>
+    <string name="assistant_private_maps_description">Off, it never reads them. On, only while they\'re unlocked, and those conversations are never kept.</string>
+    <string name="assistant_private_maps_free_tier">On Gemini\'s free tier, people at Google may read what\'s sent: a private map\'s words would go there too.</string>
+
+    <string name="assistant_conversations_heading">Conversations</string>
+    <string name="assistant_conversations_description">Kept on this device only, a list for each map, until you delete them.</string>
+    <string name="assistant_delete_conversations">Delete all conversations</string>
+    <string name="assistant_delete_conversations_question">Delete every conversation with the assistant?</string>
+    <string name="assistant_delete_conversations_body">They go from this device for good. Your maps stay as they are.</string>
+    <string name="assistant_conversations_deleted">Deleted every conversation</string>
+
+    <!-- Connecting an AI: its maker first. -->
+    <string name="assistant_makers_description">Pick the AI you have. Each connects with a key from its maker, and Orbit talks to it straight from this device.</string>
+    <string name="assistant_maker_anthropic">By Anthropic. Its key comes from the Claude Console.</string>
+    <string name="assistant_maker_openai">By OpenAI. Its key comes from the OpenAI Platform, paid apart from ChatGPT plans.</string>
+    <string name="assistant_maker_gemini">By Google. Its key comes from Google AI Studio.</string>
+    <string name="assistant_maker_xai">By xAI. Its key comes from the xAI Console.</string>
+    <string name="assistant_maker_mistral">By Mistral AI. Its key comes from Mistral\'s console.</string>
+    <string name="assistant_maker_deepseek">Its key comes from the DeepSeek Platform.</string>
+    <string name="assistant_maker_kimi">By Moonshot AI. Its key comes from the Kimi Platform.</string>
+    <string name="assistant_maker_openrouter">Models from many makers, with one key from OpenRouter.</string>
+    <string name="assistant_maker_compatible">Another, OpenAI-compatible</string>
+    <string name="assistant_maker_compatible_line">Groq, Z.ai, Qwen or a server of your own, at an https:// address.</string>
+
+    <!-- Then its key. %1$s is the AI, as "Claude". -->
+    <string name="assistant_connect_maker">Connect %1$s</string>
+    <!-- Its title for "Another, OpenAI-compatible". -->
+    <string name="assistant_connect_a_server">Connect an OpenAI-compatible server</string>
+    <string name="assistant_key">Key</string>
+    <string name="assistant_key_if_it_takes_one">Key, if it takes one</string>
+    <!-- %1$s is who the key goes to: the company, as "Anthropic", or a server's address, as "api.groq.com". -->
+    <string name="assistant_key_description">Encrypted on this device, never backed up, and sent only to %1$s</string>
+    <!-- Who a key goes to, before a server's address is typed. -->
+    <string name="assistant_that_server">that server</string>
+    <string name="assistant_key_paste">Paste</string>
+    <string name="assistant_key_show">Show the key</string>
+    <string name="assistant_key_hide">Hide the key</string>
+    <!-- Opens the maker's page for API keys in the browser. -->
+    <string name="assistant_get_a_key">Get a key</string>
+    <string name="assistant_credits_claude">A Claude Max, Ultra or Team plan includes API credits: link a Console organization to it on claude.ai (Settings, Billing), then make the key there.</string>
+    <string name="assistant_credits_google">Google AI Pro and Ultra include monthly Google Cloud credits: claim them in AI Studio, for a paid-tier key.</string>
+    <string name="assistant_credits_mistral">A Mistral plan\'s monthly usage covers the API too: make the key in the organization that has the plan.</string>
+    <string name="assistant_address">Address</string>
+    <string name="assistant_address_description">An https:// address, as its server\'s guide gives it. Its certificate has to come from a public authority: this device trusts no other.</string>
+    <!-- For makers with an address in more than one region; the choices are the addresses' hosts. -->
+    <string name="assistant_where_it_answers">Where it answers</string>
+    <string name="assistant_use_a_workspace">Use a workspace</string>
+    <string name="assistant_workspace">Workspace</string>
+    <string name="assistant_workspace_description">Only for a key that works in several workspaces: the one to use, as the Claude Console shows it</string>
+    <!-- A key, or its start, typed or pasted in the workspace's or a model's field by mistake is cleared from it at once. -->
+    <string name="assistant_key_cleared_from_field">That looked like a key, so it was cleared from here: a key goes in the key\'s field, which keeps it safe.</string>
+    <!-- %1$s is the company, as "Anthropic". -->
+    <string name="assistant_data_use">What you ask, and what the assistant reads from your maps, goes to %1$s under its terms. Makers keep what they receive for a while, at least to watch for abuse.</string>
+    <string name="assistant_data_use_server">What you ask, and what the assistant reads from your maps, goes to that server under its owner\'s terms.</string>
+    <string name="assistant_data_use_free_tier">On Gemini\'s free tier, people at Google may read what\'s sent and what it answers, and Google asks not to send anything sensitive, confidential or personal. A paid-tier key keeps it under Google\'s paid terms.</string>
+    <string name="assistant_check_the_key">Check the key</string>
+    <string name="assistant_checking_the_key">Checking the key…</string>
+    <!-- After a pasted key was checked, the clipboard no longer holds it (keyboards keep their own clipboard history, which Orbit can't reach). -->
+    <string name="assistant_cleared_the_clipboard">Cleared the clipboard</string>
+
+    <!-- Then its model. -->
+    <string name="assistant_choose_a_model">Choose a model</string>
+    <string name="assistant_the_key_works">The key works</string>
+    <string name="assistant_model">Model</string>
+    <string name="assistant_type_a_model">This server doesn\'t list its models: type the one to use, as its guide names it.</string>
+    <string name="assistant_model_recommended">Recommended</string>
+    <string name="assistant_model_most_capable">The most capable, and costs more</string>
+    <string name="assistant_model_balanced">Fast and capable</string>
+    <string name="assistant_model_fast">Fast, and costs less</string>
+    <string name="assistant_model_fastest">The fastest, and costs the least</string>
+    <string name="assistant_model_faster">Faster, and costs more</string>
+    <!-- A model its maker has a newer one of, which it recommends instead. -->
+    <string name="assistant_model_earlier">The earlier model</string>
+    <!-- OpenRouter's Auto Router. -->
+    <string name="assistant_model_auto">Recommended: picks a model for each request</string>
+    <!-- The other models a key can use, behind a button. The count is never 0. -->
+    <plurals name="assistant_more_models">
+        <item quantity="one">%1$d more model</item>
+        <item quantity="other">%1$d more models</item>
+    </plurals>
+    <string name="assistant_find_a_model">Find a model</string>
+    <string name="assistant_connect">Connect</string>
+    <string name="assistant_connecting">Connecting…</string>
+
+    <!-- A connection's sheet. -->
+    <string name="assistant_replace_the_key">Replace the key</string>
+    <string name="assistant_replaced_the_key">Replaced the key</string>
+    <!-- For a connection this device had no key for, as after moving to a new one. -->
+    <string name="assistant_added_the_key">Added the key</string>
+    <string name="assistant_new_address_new_key">A key goes only to the address it was made for: another address needs its own key.</string>
+    <string name="assistant_check_and_save">Check and save</string>
+    <string name="assistant_listing_models">Listing the models its key can use…</string>
+    <string name="assistant_name">Name</string>
+    <string name="assistant_name_from_model">Its model\'s name</string>
+    <string name="assistant_name_description">Left empty, it goes by its model\'s name</string>
+    <string name="assistant_name_from_maker">Its AI\'s name</string>
+    <string name="assistant_name_description_maker">Left empty, it goes by its AI\'s name</string>
+    <string name="assistant_make_it_the_default">Make it the default</string>
+    <string name="assistant_default_description">New conversations use it</string>
+    <string name="assistant_disconnect">Disconnect</string>
+    <!-- %1$s is the AI's name, as "Claude Opus 5.5". -->
+    <string name="assistant_disconnect_question">Disconnect %1$s?</string>
+    <string name="assistant_disconnect_description">Its key is deleted from this device. Conversations stay, and go on with your default AI.</string>
+
+    <!-- What went wrong talking to an AI, and how to put it right. %1$s is who answered: the AI, as "Claude", or a server's
+         address, as "api.groq.com". The panel says these too. -->
+    <string name="assistant_error_key_refused">%1$s refused the key. Check that it\'s whole and still active, or make a new one.</string>
+    <string name="assistant_error_workspace_needed">This key works in several workspaces: type the one Orbit should use.</string>
+    <string name="assistant_error_out_of_credits">The key\'s account at %1$s has no credits left. Add some on its billing page, then try again.</string>
+    <string name="assistant_error_rate_limited">Too many requests: wait a minute, then try again.</string>
+    <string name="assistant_error_busy">%1$s is busy right now. Try again in a moment.</string>
+    <!-- The same two in the assistant's panel, when the chip's menu has another model to go on with: switching often works
+         where waiting doesn't. -->
+    <string name="assistant_error_rate_limited_other_model">Too many requests: wait a minute and try again, or choose another model.</string>
+    <string name="assistant_error_busy_other_model">%1$s is busy right now. Try again in a moment, or choose another model.</string>
+    <!-- A button under what went wrong: opens the model chip's menu, to go on with another model. -->
+    <string name="assistant_choose_a_model_button">Choose a model</string>
+    <!-- %2$s is a model's id, as "claude-opus-5-5". -->
+    <string name="assistant_error_model_not_found">%1$s has no model %2$s for this key. Choose another.</string>
+    <!-- In the model chip's menu, under a model the AI said it no longer has for this key. -->
+    <string name="assistant_model_gone">Not available with this key</string>
+    <string name="assistant_error_refused">%1$s refused the request.</string>
+    <string name="assistant_error_too_large">That was too much for %1$s at once: try fewer or smaller files.</string>
+    <!-- %2$d is the server's error, as 500. -->
+    <string name="assistant_error_server">%1$s had a problem on its side (error %2$d). Try again in a moment.</string>
+    <string name="assistant_error_no_connection">No connection: check that this device is online, then try again.</string>
+    <string name="assistant_error_connection_lost">The connection dropped. Try again.</string>
+    <string name="assistant_error_not_compatible">%1$s doesn\'t answer as an OpenAI-compatible server does. Check the address: it usually ends in /v1.</string>
+    <string name="assistant_error_not_the_api">%1$s answered in a way Orbit doesn\'t understand. Try again later.</string>
+    <string name="assistant_error_answer_too_large">%1$s sent more at once than Orbit can read. Try again later.</string>
+    <string name="assistant_error_untrusted">This device doesn\'t trust the server\'s certificate. Orbit needs one from a public certificate authority, not one made or installed by hand.</string>
+    <!-- %1$s is the host the server pointed to, as "example.com". -->
+    <string name="assistant_error_redirected">The server sent Orbit on to %1$s. Orbit doesn\'t follow redirects, so a key never goes anywhere else: if that\'s the right server, type its address.</string>
+    <string name="assistant_error_redirected_elsewhere">The server sent Orbit somewhere else. Orbit doesn\'t follow redirects, so a key never goes anywhere else.</string>
+    <string name="assistant_error_plain_http">Orbit sends keys only over https://. Over plain http://, anyone on the network could read your key and your maps.</string>
+    <string name="assistant_error_not_https">That isn\'t an address Orbit can use: it starts with https://, and has no name, password, ? or # in it.</string>
+    <string name="assistant_error_looks_like_a_key">That looks like a key: it goes in the key\'s field, which keeps it safe.</string>
+    <string name="assistant_error_not_a_workspace">A workspace\'s id starts with wrkspc_, as the Claude Console shows it.</string>
+    <string name="assistant_error_key_missing">Its key isn\'t on this device, as after moving to a new one: add the key again.</string>
+    <string name="assistant_error_key_gone">This device can\'t open its key anymore: add the key again.</string>
+    <string name="assistant_error_cant_keep_key">This device couldn\'t keep the key safe, so nothing was saved. Try again.</string>
+    <string name="assistant_error_key_lost_in_move">Orbit saved the new address, but this device couldn\'t keep its key, and the old key is gone too. Add the key again.</string>
+    <string name="assistant_error_cant_save_change">Orbit couldn\'t save the change, so nothing changed: the address and the key stay as they were. Try again.</string>
+    <string name="assistant_error_cant_disconnect">Its key is deleted from this device, but Orbit couldn\'t remove the connection. Try again.</string>
+    <string name="assistant_error_no_model">No model is chosen for %1$s: choose one.</string>
+    <string name="assistant_no_models_listed">The key works, but this server listed no models: type the one to use, as its guide names it.</string>
+    <string name="assistant_error_locked">Unlock this device to go on.</string>
+    <string name="assistant_error_unexpected">Something went wrong in Orbit. Try again.</string>
+    <string name="assistant_error_malformed">That can\'t be a key: it has spaces or line breaks inside. Copy it again from its page.</string>
+    <!-- The maker's own words, after what went wrong. %1$s is the AI, as "Claude". -->
+    <string name="assistant_maker_said">%1$s said: “%2$s”</string>
+
+    <!-- The assistant on a map: its button, its panel, the conversation and the field. -->
+    <!-- The sparkle among the map's buttons, and its keyboard shortcut (Ctrl+I). -->
+    <string name="assistant_button">Ask the assistant</string>
+    <!-- The sparkle while a question of the assistant's waits, with its panel closed. -->
+    <string name="assistant_button_asking">Ask the assistant: it has a question for you</string>
+    <!-- In an idea's long-press menu: opens the assistant about that idea. -->
+    <string name="assistant_ask_the_assistant">Ask the assistant</string>
+    <!-- The chip in the panel's header naming the AI the conversation goes on with. -->
+    <string name="assistant_choose_the_ai">Choose the AI for this conversation</string>
+    <!-- Opens Settings → Assistant, from the chip's menu. -->
+    <string name="assistant_your_ais">Your AIs</string>
+    <string name="assistant_new_conversation">New conversation</string>
+    <string name="assistant_delete_this_conversation">Delete this conversation</string>
+    <!-- This map's other conversations, in the panel's menu. -->
+    <string name="assistant_earlier_conversations">Earlier conversations</string>
+    <!-- The field, while it's empty. -->
+    <string name="assistant_field">Ask about this map…</string>
+    <!-- %1$s is the idea the conversation is about. -->
+    <string name="assistant_field_about_idea">Ask about “%1$s”…</string>
+    <!-- The chip over the field naming the idea the conversation is about. %1$s is its title. -->
+    <string name="assistant_about">About %1$s</string>
+    <string name="assistant_not_about">Stop asking about %1$s</string>
+    <string name="assistant_add_files">Add photos or files</string>
+    <string name="assistant_add_photos">Photos</string>
+    <string name="assistant_add_a_file">Files</string>
+    <!-- %1$s is a file's name. -->
+    <string name="assistant_remove_file">Remove %1$s</string>
+    <!-- What a picture is called that the photo picker named only by its number ("1000000023.jpg"). -->
+    <string name="assistant_photo">Photo</string>
+    <!-- The name Orbit gives the AI for a picture added to a conversation, never the file's own: %1$d counts them in the conversation, as in Photo 1. -->
+    <string name="assistant_photo_numbered">Photo %1$d</string>
+    <!-- The same for a PDF or a text file: Document 1. -->
+    <string name="assistant_document_numbered">Document %1$d</string>
+    <!-- Under a file added to the question whose text is longer than an AI takes at once. %1$s is the file's name. -->
+    <string name="assistant_text_cut">“%1$s” is long: the AI gets its beginning, not all of it.</string>
+    <string name="assistant_not_added_kind">Orbit sends pictures, PDFs and text files to the AI: “%1$s” is none of them.</string>
+    <string name="assistant_not_added_size">“%1$s” is too big to send to the AI.</string>
+    <string name="assistant_not_added_unreadable">Orbit couldn\'t read “%1$s”.</string>
+    <string name="assistant_not_added_video_or_sound">Videos and sounds, like “%1$s”, don\'t go to the AI.</string>
+    <!-- %1$s is a file's name, %2$s the AI, as "Claude". -->
+    <string name="assistant_not_added_this_ai">%2$s doesn\'t take files like “%1$s”.</string>
+    <!-- A file not added because, with it, the files added to one question would come to more than goes to the AI at once. %1$s is the file's name. -->
+    <string name="assistant_not_added_too_much">With “%1$s”, this question\'s files would be more than the AI takes at once.</string>
+    <!-- A file added to the question, taken off it as the conversation went on with an AI that doesn't take it, as one that doesn't see pictures. %1$s is the file's name, %2$s the AI, as "Claude". -->
+    <string name="assistant_taken_off_this_ai">%2$s doesn\'t take files like “%1$s”, so it was taken off the question.</string>
+    <string name="assistant_speak">Speak</string>
+    <string name="assistant_stop_listening">Stop listening</string>
+    <string name="assistant_listening">Listening…</string>
+    <string name="assistant_needs_the_microphone">Orbit needs the microphone to hear what you ask.</string>
+    <string name="assistant_send">Send</string>
+    <string name="assistant_stop">Stop</string>
+    <string name="assistant_stopping">Stopping…</string>
+    <string name="assistant_stopping_line">A change already on its way finishes first.</string>
+    <string name="assistant_thinking">Thinking…</string>
+    <!-- In place of "Thinking…" once nothing at all has come from the AI for 20 seconds, until anything does: its name, as
+         "Kimi". -->
+    <string name="assistant_waiting_for">Waiting for %1$s…</string>
+    <!-- Under "Thinking…", for an AI whose thinking isn't shown: how long it has been thinking, under a minute; and under
+         "Waiting for Kimi…", how long Orbit has heard nothing from it. -->
+    <plurals name="assistant_thinking_for">
+        <item quantity="one">For %1$d second</item>
+        <item quantity="other">For %1$d seconds</item>
+    </plurals>
+    <!-- The same, past a minute: "For 1 min 5 s". -->
+    <string name="assistant_thinking_for_minutes">For %1$d min %2$d s</string>
+    <!-- The web pages an answer drew on, under it. -->
+    <string name="assistant_sources">Sources</string>
+    <!-- What a tap on a step does, as TalkBack says it ("Double-tap to show on the map"). -->
+    <string name="assistant_show_on_the_map">show on the map</string>
+    <!-- Under a step that couldn't be carried out. -->
+    <string name="assistant_step_failed">Something went wrong</string>
+    <!-- Under a step that couldn't be carried out, saying why, in place of "Something went wrong" when Orbit knows. -->
+    <!-- Orbit's page that reads the map didn't answer in time. -->
+    <string name="assistant_step_failed_too_long">It took too long</string>
+    <!-- Orbit's page that reads the map stopped in the middle: another try can work. -->
+    <string name="assistant_step_failed_interrupted">Orbit was interrupted</string>
+    <!-- Orbit's page ran the call and couldn't carry it out: another try does the same. -->
+    <string name="assistant_step_failed_could_not_do">Orbit couldn\'t do that</string>
+    <!-- No map has the id the AI gave, or it's out of reach, as a locked private map is. -->
+    <string name="assistant_step_failed_map_not_here">That map isn\'t here</string>
+    <!-- The map's file can't be read. -->
+    <string name="assistant_step_failed_map_unreadable">Orbit couldn\'t read that map</string>
+    <!-- What the person lets the assistant do (Settings → Assistant), or a conversation that read a private map, keeps it from this. -->
+    <string name="assistant_step_failed_not_allowed">The assistant isn\'t allowed to do that</string>
+    <!-- The change couldn't be saved: a newer Orbit keeps the maps, the storage is full, or the map kept changing. -->
+    <string name="assistant_step_failed_map_not_changed">The map couldn\'t be changed</string>
+    <!-- The map can't take changes now: it's presented, studied, sketched on, edited as text, an earlier version is on show, Orbit can only show it, or another conversation is changing it. -->
+    <string name="assistant_step_failed_map_locked">The map can\'t change right now</string>
+    <!-- No idea has the id or title the AI gave, or the one it had was removed. -->
+    <string name="assistant_step_failed_no_such_idea">That idea isn\'t on the map</string>
+    <!-- More than one idea has the title the AI gave, or an id it gave named two ideas in this answer. -->
+    <string name="assistant_step_failed_unclear_idea">It wasn\'t clear which idea was meant</string>
+    <!-- The idea the AI named is on a map other than the one it was working on. -->
+    <string name="assistant_step_failed_idea_on_another_map">That idea is on another map</string>
+    <!-- The AI left out what the step needs: which map, which idea, what to change or where to move it. -->
+    <string name="assistant_step_failed_left_out">The assistant left something out</string>
+    <!-- The AI gave something Orbit doesn't take: a field Orbit doesn't have, a date or a color that isn't one, a value of the wrong kind. -->
+    <string name="assistant_step_failed_not_taken">The assistant sent something Orbit doesn\'t take</string>
+    <!-- The ideas the AI wanted to add weren't written the way Orbit reads a list of ideas. -->
+    <string name="assistant_step_failed_outline">Orbit couldn\'t read the ideas as written</string>
+    <!-- The change would move or remove the map's center, or put an idea under itself or under one of its own ideas. -->
+    <string name="assistant_step_failed_cant_arrange">The map can\'t be arranged that way</string>
+    <!-- The step only works on a map that's open on screen. -->
+    <string name="assistant_step_failed_not_open">That map isn\'t open</string>
+    <!-- The AI gave a web address that didn't come from the person, a map, a file, a search or a page it read. -->
+    <string name="assistant_step_failed_address_not_seen">Orbit only uses web addresses from this conversation</string>
+    <!-- The answer has read or added as many web addresses as one answer may. -->
+    <string name="assistant_step_failed_too_many_addresses">One answer can only use a few web addresses</string>
+    <!-- The site didn't answer, refused, or isn't on the public internet. -->
+    <string name="assistant_step_failed_web">Orbit couldn\'t get that from the web</string>
+    <!-- No file the AI could use has the name it gave: one added to the conversation, or one of the map's. -->
+    <string name="assistant_step_failed_no_such_file">Orbit couldn\'t find that file</string>
+    <!-- The AI asked for a tool Orbit doesn't have. -->
+    <string name="assistant_step_failed_no_such_tool">Orbit doesn\'t have that tool</string>
+    <!-- Under a step the person said no to. -->
+    <string name="assistant_step_declined">You said no</string>
+    <!-- Under a step Stop came before. -->
+    <string name="assistant_step_stopped">Stopped</string>
+    <!-- A step on another map: %1$s is the step's sentence, %2$s the map's title. -->
+    <string name="assistant_step_in_map">%1$s, in “%2$s”</string>
+    <!-- The steps while they run; %1$s is a title, words looked for, or a file's name. -->
+    <string name="assistant_doing_read_map">Reading the map</string>
+    <string name="assistant_doing_read_other_map">Reading “%1$s”</string>
+    <string name="assistant_doing_find">Looking for “%1$s”</string>
+    <string name="assistant_doing_find_plain">Looking through the map</string>
+    <string name="assistant_doing_read_idea">Reading an idea</string>
+    <string name="assistant_doing_add">Adding ideas</string>
+    <string name="assistant_doing_change">Changing an idea</string>
+    <string name="assistant_doing_move">Moving an idea</string>
+    <string name="assistant_doing_reorder">Putting ideas in order</string>
+    <string name="assistant_doing_remove">Removing ideas</string>
+    <string name="assistant_doing_show">Showing an idea</string>
+    <string name="assistant_doing_list_maps">Looking through your maps</string>
+    <string name="assistant_doing_search_maps">Searching your maps for “%1$s”</string>
+    <string name="assistant_doing_search_maps_plain">Searching your maps</string>
+    <string name="assistant_doing_make_map">Making a map</string>
+    <string name="assistant_doing_open_map">Opening a map</string>
+    <string name="assistant_doing_link">Linking maps</string>
+    <string name="assistant_doing_split">Making a map of its own</string>
+    <string name="assistant_doing_search_web">Searching the web for “%1$s”</string>
+    <string name="assistant_doing_search_web_plain">Searching the web</string>
+    <string name="assistant_doing_read_page">Reading a page</string>
+    <string name="assistant_doing_read_file">Reading “%1$s”</string>
+    <string name="assistant_doing_read_file_plain">Reading a file</string>
+    <string name="assistant_doing_look">Looking at a picture</string>
+    <string name="assistant_doing_attach">Attaching a file</string>
+    <string name="assistant_doing_set_picture">Setting a picture</string>
+    <!-- A tool Orbit doesn't have, which the AI called: %1$s is its name. -->
+    <string name="assistant_doing_unknown_tool">Using %1$s</string>
+    <string name="assistant_doing_unknown">Using a tool</string>
+    <!-- The steps that didn't happen: the person said no, or Stop came first, which the row says under it. %1$s is a title, words looked for, or a file's name. -->
+    <string name="assistant_not_done_read_map">Didn\'t read the map</string>
+    <string name="assistant_not_done_read_other_map">Didn\'t read “%1$s”</string>
+    <string name="assistant_not_done_find">Didn\'t look for “%1$s”</string>
+    <string name="assistant_not_done_find_plain">Didn\'t look through the map</string>
+    <string name="assistant_not_done_read_idea">Didn\'t read an idea</string>
+    <string name="assistant_not_done_add">Didn\'t add ideas</string>
+    <string name="assistant_not_done_change">Didn\'t change an idea</string>
+    <string name="assistant_not_done_move">Didn\'t move an idea</string>
+    <string name="assistant_not_done_reorder">Didn\'t put ideas in order</string>
+    <string name="assistant_not_done_remove">Didn\'t remove ideas</string>
+    <string name="assistant_not_done_show">Didn\'t show an idea</string>
+    <string name="assistant_not_done_list_maps">Didn\'t look through your maps</string>
+    <string name="assistant_not_done_search_maps">Didn\'t search your maps for “%1$s”</string>
+    <string name="assistant_not_done_search_maps_plain">Didn\'t search your maps</string>
+    <string name="assistant_not_done_make_map">Didn\'t make “%1$s”</string>
+    <string name="assistant_not_done_make_map_plain">Didn\'t make a map</string>
+    <string name="assistant_not_done_open_map">Didn\'t open “%1$s”</string>
+    <string name="assistant_not_done_open_map_plain">Didn\'t open a map</string>
+    <string name="assistant_not_done_link">Didn\'t link maps</string>
+    <string name="assistant_not_done_split">Didn\'t make a map of its own</string>
+    <string name="assistant_not_done_search_web">Didn\'t search the web for “%1$s”</string>
+    <string name="assistant_not_done_search_web_plain">Didn\'t search the web</string>
+    <string name="assistant_not_done_read_page">Didn\'t read a page</string>
+    <string name="assistant_not_done_read_file">Didn\'t read “%1$s”</string>
+    <string name="assistant_not_done_read_file_plain">Didn\'t read a file</string>
+    <string name="assistant_not_done_look">Didn\'t look at a picture</string>
+    <string name="assistant_not_done_attach">Didn\'t attach a file</string>
+    <string name="assistant_not_done_set_picture">Didn\'t set a picture</string>
+    <!-- A tool Orbit doesn't have, which the AI called: %1$s is its name. -->
+    <string name="assistant_not_done_unknown_tool">Didn\'t use %1$s</string>
+    <string name="assistant_not_done_unknown">Didn\'t use a tool</string>
+    <!-- The steps that didn't work: the change may still have landed, or partly, so they say what was tried, the row saying so under it. %1$s is a title, words looked for, or a file's name. -->
+    <string name="assistant_tried_read_map">Tried to read the map</string>
+    <string name="assistant_tried_read_other_map">Tried to read “%1$s”</string>
+    <string name="assistant_tried_find">Tried to look for “%1$s”</string>
+    <string name="assistant_tried_find_plain">Tried to look through the map</string>
+    <string name="assistant_tried_read_idea">Tried to read an idea</string>
+    <string name="assistant_tried_add">Tried to add ideas</string>
+    <string name="assistant_tried_change">Tried to change an idea</string>
+    <string name="assistant_tried_move">Tried to move an idea</string>
+    <string name="assistant_tried_reorder">Tried to put ideas in order</string>
+    <string name="assistant_tried_remove">Tried to remove ideas</string>
+    <string name="assistant_tried_show">Tried to show an idea</string>
+    <string name="assistant_tried_list_maps">Tried to look through your maps</string>
+    <string name="assistant_tried_search_maps">Tried to search your maps for “%1$s”</string>
+    <string name="assistant_tried_search_maps_plain">Tried to search your maps</string>
+    <string name="assistant_tried_make_map">Tried to make “%1$s”</string>
+    <string name="assistant_tried_make_map_plain">Tried to make a map</string>
+    <string name="assistant_tried_open_map">Tried to open “%1$s”</string>
+    <string name="assistant_tried_open_map_plain">Tried to open a map</string>
+    <string name="assistant_tried_link">Tried to link maps</string>
+    <string name="assistant_tried_split">Tried to make a map of its own</string>
+    <string name="assistant_tried_search_web">Tried to search the web for “%1$s”</string>
+    <string name="assistant_tried_search_web_plain">Tried to search the web</string>
+    <string name="assistant_tried_read_page">Tried to read a page</string>
+    <string name="assistant_tried_read_file">Tried to read “%1$s”</string>
+    <string name="assistant_tried_read_file_plain">Tried to read a file</string>
+    <string name="assistant_tried_look">Tried to look at a picture</string>
+    <string name="assistant_tried_attach">Tried to attach a file</string>
+    <string name="assistant_tried_set_picture">Tried to set a picture</string>
+    <!-- A tool Orbit doesn't have, which the AI called: %1$s is its name. -->
+    <string name="assistant_tried_unknown_tool">Tried to use %1$s</string>
+    <string name="assistant_tried_unknown">Tried to use a tool</string>
+    <!-- The steps once done, said of the assistant. -->
+    <string name="assistant_did_read_map">Read the map</string>
+    <string name="assistant_did_read_other_map">Read “%1$s”</string>
+    <string name="assistant_did_read_under">Read the ideas under “%1$s”</string>
+    <!-- %2$s is what it looked for. Never 0. -->
+    <plurals name="assistant_did_find">
+        <item quantity="one">Found %1$d idea for “%2$s”</item>
+        <item quantity="other">Found %1$d ideas for “%2$s”</item>
+    </plurals>
+    <string name="assistant_did_find_none">Found no ideas for “%1$s”</string>
+    <string name="assistant_did_find_looked">Looked for “%1$s”</string>
+    <string name="assistant_did_find_plain">Looked through the map</string>
+    <string name="assistant_did_read_idea">Read “%1$s”</string>
+    <string name="assistant_did_read_idea_plain">Read an idea</string>
+    <!-- "Added 4 ideas under “Flights”". Never 0. -->
+    <plurals name="assistant_did_add_under">
+        <item quantity="one">Added %1$d idea under “%2$s”</item>
+        <item quantity="other">Added %1$d ideas under “%2$s”</item>
+    </plurals>
+    <!-- Never 0. -->
+    <plurals name="assistant_did_add">
+        <item quantity="one">Added %1$d idea</item>
+        <item quantity="other">Added %1$d ideas</item>
+    </plurals>
+    <string name="assistant_did_change">Changed “%1$s”</string>
+    <string name="assistant_did_change_plain">Changed an idea</string>
+    <!-- An idea the assistant gave a new title: %1$s is the title it had, %2$s the new one. -->
+    <string name="assistant_did_rename">Renamed “%1$s” to “%2$s”</string>
+    <string name="assistant_did_move_under">Moved “%1$s” under “%2$s”</string>
+    <string name="assistant_did_move">Moved “%1$s”</string>
+    <string name="assistant_did_move_plain">Moved an idea</string>
+    <!-- An idea given an icon: %1$s is its title, %2$s the icon, an emoji. -->
+    <string name="assistant_did_give_icon">Gave “%1$s” the %2$s icon</string>
+    <string name="assistant_did_take_icon">Took the icon off “%1$s”</string>
+    <string name="assistant_did_change_icon_plain">Changed an idea\'s icon</string>
+    <!-- A step that set an idea's status to done: %1$s is its title. -->
+    <string name="assistant_did_mark_done">Marked “%1$s” done</string>
+    <!-- A step that took a done idea's status back to to do, or off: %1$s is its title. -->
+    <string name="assistant_did_mark_not_done">Marked “%1$s” not done</string>
+    <string name="assistant_did_mark_in_progress">Marked “%1$s” in progress</string>
+    <string name="assistant_did_mark_blocked">Marked “%1$s” blocked</string>
+    <string name="assistant_did_mark_to_do">Marked “%1$s” to do</string>
+    <string name="assistant_did_take_status">Took the status off “%1$s”</string>
+    <!-- A status of the person's own words: %1$s is the idea's title, %2$s the status as written. -->
+    <string name="assistant_did_give_status">Gave “%1$s” the status “%2$s”</string>
+    <!-- %1$s is the idea's title, %2$s its priority, a number, as 1. -->
+    <string name="assistant_did_give_priority">Gave “%1$s” priority %2$s</string>
+    <string name="assistant_did_take_priority">Took the priority off “%1$s”</string>
+    <!-- %1$s is the idea's title, %2$s its date as the panels write it, as Fri, Nov 20, 9:30 AM. -->
+    <string name="assistant_did_set_date">Set “%1$s” for %2$s</string>
+    <string name="assistant_did_take_date">Took the date off “%1$s”</string>
+    <!-- An idea moved to be the first of the ideas under the same idea, %2$s. -->
+    <string name="assistant_did_put_first">Put “%1$s” first under “%2$s”</string>
+    <!-- An idea moved to another place among the ideas under the same idea, %2$s. -->
+    <string name="assistant_did_move_within">Moved “%1$s” within “%2$s”</string>
+    <string name="assistant_did_reorder">Put the ideas under “%1$s” in order</string>
+    <string name="assistant_did_reorder_plain">Put ideas in order</string>
+    <string name="assistant_did_remove">Removed “%1$s”</string>
+    <!-- Never 0. -->
+    <plurals name="assistant_did_remove_with">
+        <item quantity="one">Removed “%2$s” and %1$d idea under it</item>
+        <item quantity="other">Removed “%2$s” and %1$d ideas under it</item>
+    </plurals>
+    <string name="assistant_did_remove_plain">Removed an idea</string>
+    <string name="assistant_did_show">Showed “%1$s”</string>
+    <string name="assistant_did_show_plain">Showed an idea</string>
+    <string name="assistant_did_list_maps">Looked through your maps</string>
+    <string name="assistant_did_search_maps">Searched your maps for “%1$s”</string>
+    <string name="assistant_did_search_maps_plain">Searched your maps</string>
+    <string name="assistant_did_make_map">Made “%1$s”</string>
+    <string name="assistant_did_make_map_plain">Made a map</string>
+    <string name="assistant_did_open_map">Opened “%1$s”</string>
+    <string name="assistant_did_open_map_plain">Opened a map</string>
+    <string name="assistant_did_link">Linked “%1$s” to “%2$s”</string>
+    <string name="assistant_did_link_plain">Linked maps</string>
+    <string name="assistant_did_split">Made “%1$s” a map of its own</string>
+    <string name="assistant_did_split_plain">Made a map of its own</string>
+    <string name="assistant_did_search_web">Searched the web for “%1$s”</string>
+    <string name="assistant_did_search_web_plain">Searched the web</string>
+    <string name="assistant_did_read_page">Read “%1$s”</string>
+    <string name="assistant_did_read_page_plain">Read a page</string>
+    <string name="assistant_did_read_file">Read “%1$s”</string>
+    <string name="assistant_did_read_file_plain">Read a file</string>
+    <string name="assistant_did_look">Looked at “%1$s”</string>
+    <string name="assistant_did_look_plain">Looked at a picture</string>
+    <string name="assistant_did_attach">Attached “%1$s” to “%2$s”</string>
+    <string name="assistant_did_attach_plain">Attached a file</string>
+    <string name="assistant_did_set_picture">Gave “%1$s” a picture</string>
+    <string name="assistant_did_set_picture_plain">Set a picture</string>
+    <!-- A picture the person added to the conversation, put on an idea: %1$s is the file's name (“Photo” for a photo the picker names by its number), %2$s the idea's title. -->
+    <string name="assistant_did_put_picture">Put “%1$s” on “%2$s”</string>
+    <!-- Under a turn that changed maps, beside its Undo. Never 0. -->
+    <!-- Before "Changed 2 ideas" for a turn that made maps: "Made 1 map · Changed 2 ideas". -->
+    <plurals name="assistant_made_maps">
+        <item quantity="one">Made %1$d map</item>
+        <item quantity="other">Made %1$d maps</item>
+    </plurals>
+    <plurals name="assistant_changed_ideas">
+        <item quantity="one">Changed %1$d idea</item>
+        <item quantity="other">Changed %1$d ideas</item>
+    </plurals>
+    <!-- What a turn took, as the AI's maker counts it: %1$s is the count, written short ("12K"). -->
+    <plurals name="assistant_tokens">
+        <item quantity="one">%1$s token</item>
+        <item quantity="other">%1$s tokens</item>
+    </plurals>
+    <!-- A turn's tokens when some are Orbit's estimate, as a turn stopped before the AI said what it used: "Stopped · about 12K tokens". -->
+    <plurals name="assistant_tokens_about">
+        <item quantity="one">about %1$s token</item>
+        <item quantity="other">about %1$s tokens</item>
+    </plurals>
+    <!-- Beside "Changed 6 ideas", once Undo took them back. -->
+    <string name="assistant_taken_back">Taken back</string>
+    <!-- A message, with Undo. -->
+    <string name="assistant_took_back_its_changes">Took back the assistant’s changes</string>
+    <string name="assistant_undo_changed_meanwhile">“%1$s” changed meanwhile, so nothing was taken back there: its version history has it from before the assistant’s changes.</string>
+    <!-- After the assistant's changes were taken back: a map it made stays. %1$s is that map's title. -->
+    <string name="assistant_made_map_stays">“%1$s” stays: it changed since the assistant made it.</string>
+    <string name="assistant_made_map_not_trashed">“%1$s” stays: it couldn’t go to the trash.</string>
+    <!-- Opens another map's version history, where it is from before the assistant's changes. %1$s is that map's title. -->
+    <string name="assistant_history_of">Version history of “%1$s”</string>
+    <string name="assistant_delete_this_conversation_question">Delete this conversation?</string>
+    <string name="assistant_delete_this_conversation_body">It goes from this device for good. Your maps stay as they are.</string>
+    <string name="assistant_did_not_finish">This didn\'t finish.</string>
+    <string name="assistant_try_again">Try again</string>
+    <!-- Under a turn the person stopped. -->
+    <string name="assistant_stopped">Stopped</string>
+    <!-- %1$s is the AI, as "Claude". -->
+    <string name="assistant_refused">%1$s declined to answer this.</string>
+    <string name="assistant_out_of_room">The answer ran out of room: ask it to go on.</string>
+    <string name="assistant_context_full">This conversation is too long for %1$s now: start a new one.</string>
+    <!-- %1$d is always 40. -->
+    <string name="assistant_limit">It stopped after %1$d steps: ask it to go on.</string>
+    <string name="assistant_not_connected">No AI is connected: connect one in Settings.</string>
+    <string name="assistant_private_maps_off">The assistant doesn\'t read private maps: Settings → Assistant can let it, while they\'re unlocked.</string>
+    <!-- %1$s is another map's title. -->
+    <string name="assistant_ask_change_other_map">Let the assistant change “%1$s”?</string>
+    <string name="assistant_ask_change_other_map_line">It asks once for each other map in a conversation. Every change shows here, and can be undone.</string>
+    <!-- %1$s is a file's name, %2$s the AI, as "Claude". -->
+    <string name="assistant_ask_send_uncleaned">Send “%1$s” to %2$s as it is?</string>
+    <string name="assistant_uncleaned_picture">Orbit can\'t clean this picture: it may say where and when it was taken, and on what.</string>
+    <string name="assistant_uncleaned_video">Orbit can\'t clean this video: it may say where and when it was recorded, and on what.</string>
+    <string name="assistant_uncleaned_audio">Orbit can\'t clean this sound: it may say when it was recorded, and on what.</string>
+    <string name="assistant_uncleaned_document">Orbit can\'t clean this document: it may say who made it, and when.</string>
+    <string name="assistant_uncleaned_other">Orbit can\'t clean this file: it may say more than it shows.</string>
+    <!-- %1$s is a count of tokens, written short ("250K"). -->
+    <string name="assistant_ask_go_on">This answer has taken %1$s tokens so far. Go on?</string>
+    <string name="assistant_ask_go_on_line">Each step sends the whole conversation again, and the AI\'s maker charges by the token.</string>
+    <string name="assistant_allow">Allow</string>
+    <string name="assistant_not_now">Not now</string>
+    <string name="assistant_send_it">Send</string>
+    <string name="assistant_go_on">Go on</string>
+    <!-- %1$s is the map's title. -->
+    <string name="assistant_greeting">What shall we do with “%1$s”?</string>
+    <!-- %1$s is the AI, as "Claude". -->
+    <string name="assistant_greeting_line">%1$s reads this map to answer. Every change it makes shows here, and can be undone.</string>
+    <string name="assistant_greeting_read_only">This map can only be looked at here: %1$s can read it, but not change it.</string>
+    <string name="assistant_private_line">A private map: this conversation lasts only while it\'s unlocked, and isn\'t kept.</string>
+    <!-- Questions to start from; each goes as it's written. %1$s is an idea's title. -->
+    <string name="assistant_suggest_summarize">Summarize this map</string>
+    <string name="assistant_suggest_more_ideas">More ideas for %1$s</string>
+    <string name="assistant_suggest_organize">Organize %1$s</string>
+    <string name="assistant_suggest_sources">Find sources for %1$s</string>
+    <string name="assistant_suggest_plan">Turn this into a plan with dates</string>
+    <string name="assistant_suggest_missing">What\'s missing from %1$s?</string>
+
+    <!-- The assistant on Home, over the maps. -->
+    <string name="assistant_field_home">Ask about your maps…</string>
+    <!-- The field's placeholder while the assistant changes this map in another conversation (from Home or another map): one turn at a time works on a map, so Send waits. -->
+    <string name="assistant_field_map_busy">The assistant is changing this map in another conversation…</string>
+    <string name="assistant_greeting_home">What shall we do with your maps?</string>
+    <!-- %1$s is the AI, as "Claude". -->
+    <string name="assistant_greeting_home_line">%1$s can find your maps, read them and make new ones. Every change it makes shows here, and can be undone.</string>
+    <string name="assistant_greeting_home_reads">%1$s can find your maps and read them. To change them or make new ones, Settings → Assistant has to let it.</string>
+    <string name="assistant_greeting_home_this_map_only">Settings → Assistant lets %1$s read only the map you\'re on, so here it can\'t see your maps.</string>
+    <!-- Suggestions on Home: a tap puts them in the field, for the person to finish. -->
+    <string name="assistant_suggest_make_a_map">Make a map about…</string>
+    <string name="assistant_suggest_what_did_i_plan">What did I plan for…</string>
+    <string name="assistant_suggest_find_the_map">Find the map where…</string>
+
+    <!-- New map's way to make a map with the assistant. -->
+    <string name="assistant_make_it">Make it with the assistant</string>
+    <string name="assistant_make_it_description">Describe the map, and watch the ideas come in</string>
+    <!-- %1$s is the AI, as "Claude". -->
+    <string name="assistant_make_it_line">Say what the map is about, and what goes in it. It opens with only its center, and %1$s adds the ideas as you watch.</string>
+    <string name="assistant_make_it_describe">Describe the map</string>
+    <string name="assistant_make_it_example">A trip to Oaxaca for Día de Muertos: getting there, where to stay, what to eat</string>
+    <!-- %1$s is the AI, as "Claude". -->
+    <string name="assistant_make_it_goes">What you write, and your files, go to %1$s.</string>
+    <string name="assistant_make_the_map">Make the map</string>
+    <!-- Home's + menu: a new map made with the assistant. -->
+    <string name="assistant_make_it_short">With the assistant</string>
+</resources>

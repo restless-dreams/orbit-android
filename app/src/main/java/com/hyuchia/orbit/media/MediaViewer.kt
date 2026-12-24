@@ -348,9 +348,10 @@ private class Motion(val playing: Boolean, val toggle: () -> Unit)
 /**
  * A picture, fitted to the screen and zoomable, with a spinner while it
  * loads and a note if it can't. An animated GIF or WebP plays while its
- * page is the `current` one, from its start each time it comes back, and
- * `onMotion` hears how to pause and play it. While Android's animations are
- * off, it shows its first frame, with a button to play it.
+ * page is the `current` one and Orbit is on screen, from its start each
+ * time it comes back, and `onMotion` hears how to pause and play it. While
+ * Android's animations are off, it shows its first frame, with a button to
+ * play it.
  */
 @OptIn(ExperimentalTelephotoApi::class)
 @Composable
@@ -384,12 +385,16 @@ private fun PicturePage(
         onDispose { onZoomable(null) }
     }
 
-    // It plays only on screen: beside it, a page is ready but still. Back on screen, it starts over.
-    LaunchedEffect(animation, current, paused) {
+    // Orbit on screen, not behind another app or a screen gone off.
+    val started = onScreen()
+
+    // It plays only on screen: beside it, a page is ready but still, and so is it while Orbit isn't on screen. Back on
+    // screen, it starts over.
+    LaunchedEffect(animation, current, paused, started) {
         animation?.let { playing ->
             playing.stop()
 
-            if (current && !paused) {
+            if (current && !paused && started) {
                 playing.start()
             }
         }

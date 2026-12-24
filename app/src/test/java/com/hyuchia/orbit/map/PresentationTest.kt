@@ -96,7 +96,7 @@ class PresentationTest {
 
     @Test
     fun aRehearsalKeepsEachVisitsOwnTime() {
-        val rehearsal = Rehearsal.of(listOf("intro", "problem", "intro", "plan"), mapOf(0 to 30_400L, 1 to 59_600L, 2 to 9_000L))
+        val rehearsal = Rehearsal.of(listOf("intro", "problem", "intro", "plan"), mapOf(StepVisit("intro", 0) to 30_400L, StepVisit("problem", 0) to 59_600L, StepVisit("intro", 1) to 9_000L))
         assertEquals(listOf(Rehearsal.Step("intro", 30), Rehearsal.Step("problem", 60), Rehearsal.Step("intro", 9)), rehearsal.steps)
         assertEquals(99, rehearsal.total)
         assertEquals(mapOf("intro" to 39, "problem" to 60), rehearsal.seconds)
@@ -104,7 +104,7 @@ class PresentationTest {
 
     @Test
     fun aRehearsalLeavesBehindTheTimesOfIdeasTheMapNoLongerHasOnlyOnceTheMapWasReadWhole() {
-        val rehearsal = Rehearsal.of(listOf("intro", "plan"), mapOf(0 to 30_400L, 1 to 59_600L))
+        val rehearsal = Rehearsal.of(listOf("intro", "plan"), mapOf(StepVisit("intro", 0) to 30_400L, StepVisit("plan", 0) to 59_600L))
         val earlier = mapOf("intro" to 20, "gone" to 15, "unread" to 40)
 
         // Read whole, the map shows every idea it has: one it doesn't show is gone.

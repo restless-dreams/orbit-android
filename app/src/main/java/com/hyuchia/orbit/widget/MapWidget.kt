@@ -80,6 +80,8 @@ import com.hyuchia.orbit.capture.captureIntent
 import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.LockedCover
 import com.hyuchia.orbit.data.MapSummary
+import com.hyuchia.orbit.data.syncParents
+import com.hyuchia.orbit.data.writeAtomically
 import com.hyuchia.orbit.home.describe
 import com.hyuchia.orbit.theme.mapStyle
 import com.hyuchia.orbit.theme.mapTheme
@@ -98,6 +100,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
@@ -225,11 +229,15 @@ val WIDGET_RETRIES = listOf(5.seconds, 30.seconds, 2.minutes)
  * again after each of `retries` until one takes, so a map made private never
  * keeps its name and picture on a widget because one drawing failed; the next
  * change stops the retries and draws them itself. Should the last fail too,
- * they're drawn again as Orbit comes back on screen ([cameBack]).
+ * they're drawn again as Orbit comes back on screen ([cameBack]). Each drawing
+ * notes in `behind` that the widgets may be behind the maps until one takes,
+ * so when Android stops Orbit before then, the next start draws them
+ * ([caughtUp]), as it never would otherwise: it leaves out the maps as it
+ * first reads them ([widgetRedraws]).
  */
-class WidgetRedrawing(private val draw: suspend () -> Boolean, private val retries: List<Duration> = WIDGET_RETRIES) {
+class WidgetRedrawing(private val draw: suspend () -> Boolean, private val retries: List<Duration> = WIDGET_RETRIES, private val behind: WidgetsBehind? = null) {
     /** Whether the widgets may show what changed since they were last drawn: the last drawing failed. */
-    private val behind = AtomicBoolean(false)
+    private val failed = AtomicBoolean(false)
 
     /** Draws the widgets each time `redraws` says to ([widgetRedraws]), until it's cancelled. */
     suspend fun follow(redraws: Flow<Unit>) = redraws.collectLatest { redraw() }
@@ -247,12 +255,77 @@ class WidgetRedrawing(private val draw: suspend () -> Boolean, private val retri
 
     /** Orbit came back on screen: widgets the last drawing left behind are drawn again. */
     suspend fun cameBack() {
-        if (behind.get()) {
+        if (failed.get()) {
             drawn()
         }
     }
 
-    private suspend fun drawn(): Boolean = draw().also { behind.set(!it) }
+    /** Orbit started: widgets an earlier run of Orbit left behind, stopped before a drawing took, are drawn now ([redraw]). */
+    suspend fun caughtUp() {
+        if (behind?.isSet() == true) {
+            redraw()
+        }
+    }
+
+    private suspend fun drawn(): Boolean {
+        val drawing = behind?.began()
+        val done = draw()
+        failed.set(!done)
+
+        if (done && drawing != null) {
+            behind?.took(drawing)
+        }
+
+        return done
+    }
+}
+
+/**
+ * A note that the home screen's widgets may be behind the maps, kept in
+ * `file` from before a drawing until one takes ([WidgetRedrawing]), so it
+ * outlives Orbit being stopped. It's in app storage that no backup takes and
+ * the folder maps are kept in never sees: it's about this phone's home
+ * screen. A version of Orbit that doesn't know it leaves it be.
+ */
+class WidgetsBehind(private val file: File) {
+    /** Whether the file is there, once it's been looked at. */
+    private var known: Boolean? = null
+
+    /** How many drawings began: one that takes clears the note only when none began after it, which may still fail. */
+    private var drawings = 0
+
+    @Synchronized
+    fun isSet(): Boolean = known ?: file.exists().also { known = it }
+
+    /**
+     * A drawing begins: the note is there before it draws, and what it says
+     * is its turn, for [took]. Counting and noting go together, so no drawing
+     * can begin between a check and a clear.
+     */
+    @Synchronized
+    fun began(): Int {
+        drawings += 1
+
+        if (!isSet()) {
+            try {
+                writeAtomically(file, ByteArray(0))
+                known = true
+            } catch (failed: IOException) {
+                Logs.warn("Widgets", "Couldn't note that the widgets are behind", failed)
+            }
+        }
+
+        return drawings
+    }
+
+    /** The drawing [began] numbered `drawing` took: the note goes, unless another began after it. */
+    @Synchronized
+    fun took(drawing: Int) {
+        if (drawing == drawings && isSet() && (file.delete() || !file.exists())) {
+            syncParents(file)
+            known = false
+        }
+    }
 }
 
 /** The private maps as the widgets are drawn, and whether a map became private since they were last drawn. */

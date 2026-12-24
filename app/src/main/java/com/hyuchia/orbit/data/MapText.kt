@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.text.BreakIterator
 import kotlin.math.ceil
+import kotlin.random.Random
 
 /** What the home screen shows about a map, read from its orbit-md text. */
 data class MapOutline(
@@ -29,7 +30,47 @@ data class MapOutline(
 
     /** Its tags, from its frontmatter (see [MapTags]). */
     val tags: List<String> = emptyList(),
+
+    /** The id links to it name it by, from its frontmatter (see [MapOrbitId]): null until something links to it. */
+    val orbitId: String? = null,
+
+    /** Its ideas with an anchor, which links to an idea name them by, in the order the map has them. */
+    val anchors: List<AnchoredIdea> = emptyList(),
+
+    /** The links to maps its ideas hold, in the order the map has them: each idea's own link, then those in its note. */
+    val links: List<IdeaLink> = emptyList(),
 )
+
+/** An idea with an anchor (`<!-- orbit anchor: x3f9k2 -->`), which links name it by: its anchor, where it is, and its name. */
+data class AnchoredIdea(
+    val anchor: String,
+
+    /** Its place among its parent's ideas at each level, from the center's (none for the center itself). */
+    val path: List<Int>,
+
+    /** Its name as it reads, its icon included. */
+    val name: String,
+)
+
+/** A link to a map (`orbit:…`) an idea holds: as its own link, or in its note. */
+data class IdeaLink(
+    /** The link as written: [MapLink.parse] reads it. */
+    val url: String,
+
+    /** Where the idea that holds it is: its place among its parent's ideas at each level, from the center's. */
+    val path: List<Int>,
+
+    /** The name of the idea that holds it, as it reads, its icon included. */
+    val name: String,
+
+    val inNote: Boolean,
+)
+
+/** An idea as the light reading finds it, for picking one: its name, where it is, and its anchor if it has one. */
+data class IdeaPlace(val name: String, val path: List<Int>, val anchor: String? = null)
+
+/** An idea's words, as the light reading finds them, to search in: its name, where it is, and its note's lines without markup. */
+data class IdeaWords(val name: String, val path: List<Int>, val note: List<String>)
 
 /**
  * A line's text before the spaces it ends with, to put in other patterns
@@ -113,8 +154,33 @@ private val BARE_MARKER = Regex("""#{1,6}|[-*+]|\d+[.)]""")
 /** A tag as a hashtag at the end of an idea's name writes it, without its `#`: `web`, `sprint-3`, `team/web`. */
 private val HASHTAG = Regex("""[\p{L}\p{N}_][\p{L}\p{N}_/-]*""")
 
-/** The attributes a light reading reads: a node's status, what makes it a goal or a Progress idea and a goal's numbers, and its date. */
-private val READ_ATTRIBUTES = setOf("status", "type", "due") + GOAL_ATTRIBUTES
+/** The attributes a light reading reads: a node's status, what makes it a goal or a Progress idea and a goal's numbers, its date, its link and its note's format. */
+private val READ_ATTRIBUTES = setOf("status", "type", "due", "link", "noteFormat") + GOAL_ATTRIBUTES
+
+/**
+ * A link in an idea's title, as Orbit reads one: `[words](address)`, with
+ * parentheses in its address, and a title after it, or a picture's
+ * `![words](address)`, which isn't the idea's link.
+ */
+private val TITLE_LINK = Regex("""(!?)\[([^\]]*)]\(\s*((?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"]*")?\s*\)""")
+
+/** Code in a title (`` `x` ``), which holds no link. */
+private val CODE_SPAN = Regex("""(`+)(?!`)[\s\S]*?[^`]\1(?!`)""")
+
+/** A character a backslash keeps literal, as Orbit's titles read one. */
+private val ESCAPED = Regex("""\\[!-/:-@\[-`{-~]""")
+
+/** Code, which a note shows as written, or an HTML comment, which it hides: neither holds links (Orbit's `CODE_OR_COMMENT`). */
+private val CODE_OR_COMMENT = Regex("""(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)|<!--[\s\S]*?-->""")
+
+/** A link to a map in a note, as Orbit finds `#id` links there (its `NOTE_NODE_LINK`). */
+private val NOTE_MAP_LINK = Regex("""]\((${Regex.escape(MAP_LINK_SCHEME)}[^)\s]+)\)""")
+
+/** A link alone on its line, with a title after its address (`[x](orbit:… "title")`), which Orbit reads as media and keeps without it. */
+private val LINK_LINE_WITH_TITLE = Regex("""\[([^\]]*)]\(([^)\s]+)\s+(?:"[^"]*"|'[^']*')\s*\)""")
+
+/** A comment that starts a line and goes on over the next ones, as Orbit reads one: an `orbit` one holds the idea's attributes. */
+private val ORBIT_BLOCK = Regex("""^\s*<!--\s*orbit(?::|\b)""", RegexOption.IGNORE_CASE)
 
 /** A type with the version of its fields it was written for, as Orbit reads one: `goal@2`. */
 private val VERSIONED_TYPE = Regex("""^(.*\S)@(\d+)$""")
@@ -133,14 +199,20 @@ private val YAML_CHILDREN = listOf("children", "items", "nodes", "subnodes")
  */
 data class TextIdea(val name: String, val parent: Int?, val madeUp: Boolean = false)
 
-/** A YAML flow value (`[…]`, `{…}`) as a light reading has it: a list, a mapping, or a scalar's text. */
+/** A YAML flow value (`[…]`, `{…}`) as a light reading has it: a list, a mapping, or a scalar's text, and the scalar as it's `written`. */
 private sealed interface Flow {
-    class Scalar(val text: String) : Flow
+    class Scalar(val text: String, val written: String = text) : Flow
 
     class Sequence(val items: List<Flow>) : Flow
 
     class Mapping(val entries: Map<String, Flow>) : Flow
 }
+
+/** How long the random ending of a map's id is, when it has one ([MapText.folderName]). */
+private const val RANDOM_ENDING = 6
+
+/** What the random ending of a map's id is made of. */
+private const val ENDING_LETTERS = "abcdefghijkmnpqrstuvwxyz23456789"
 
 /** A node as the outline reads it: its name, where it sits, and the attributes that count its progress. A center Orbit makes up is `madeUp`. */
 private class ScannedNode(val id: String, var parentId: String?, var name: String, val madeUp: Boolean = false) {
@@ -151,14 +223,54 @@ private class ScannedNode(val id: String, var parentId: String?, var name: Strin
 
     val attributes = mutableMapOf<String, String>()
 
+    /** Its anchor, when it has one Orbit reads as text (see [MapLink.readId]). */
+    var anchor: String? = null
+
+    /** The link its title holds, `## [Flights](orbit:…)`: a `link` attribute takes its place. */
+    var titleLink: String? = null
+
+    /** Its note as a markdown map writes it, its quotes' `>` taken off: gathered only when the map holds links to maps. */
+    var noteText: StringBuilder? = null
+
+    /** Its own link: its `link` attribute's, else its title's. */
+    val link: String? get() = attributes["link"] ?: titleLink
+
+    /** Reads its attributes, each value as it's written: quoted or not, which tells a number from text. */
     fun read(attributes: Map<String, String>) {
-        for ((key, value) in attributes) {
-            if (key in READ_ATTRIBUTES) {
-                this.attributes[key] = value
+        for ((key, written) in attributes) {
+            if (key == ANCHOR_KEY) {
+                anchor = MapLink.readId(written)
+            } else if (key in READ_ATTRIBUTES) {
+                this.attributes[key] = unquote(written)
             }
         }
 
-        attributes["status"]?.let { status = it }
+        attributes["status"]?.let { status = unquote(it) }
+    }
+
+    /** Adds a line of its note, for the links in it: a link alone on its line loses its title, as Orbit reads it (as media). */
+    fun noteLine(line: String) {
+        val read = LINK_LINE_WITH_TITLE.matchEntire(line.trim())?.let { "[${it.groupValues[1]}](${it.groupValues[2]})" } ?: line
+        (noteText ?: StringBuilder().also { noteText = it }).append(read).append('\n')
+    }
+
+    /**
+     * The links to maps its note holds, as Orbit finds links there: not in
+     * code or comments, nor in a note shown as plain text.
+     */
+    fun noteLinks(): List<String> {
+        if (attributes["noteFormat"] == "plain") {
+            return emptyList()
+        }
+
+        val text = noteText?.toString() ?: note.joinToString("\n")
+
+        if (!text.contains(MAP_LINK_SCHEME)) {
+            return emptyList()
+        }
+
+        val shown = CODE_OR_COMMENT.replace(text) { match -> if (match.groups[1] != null) " " else "" }
+        return NOTE_MAP_LINK.findAll(shown).map { it.groupValues[1] }.toList()
     }
 
     fun toMapNode(): MapNode {
@@ -195,6 +307,9 @@ data class DatedIdea(
 
     /** Its status, which says whether it's done: a done idea doesn't remind. */
     val status: String?,
+
+    /** Its anchor, when it has one (see [MapLink.readId]): it names the idea through moves, and among others with its name. */
+    val anchor: String? = null,
 )
 
 /** What a light reading of a map's text found: its first title, its planets and ideas counted, and every node. */
@@ -215,9 +330,12 @@ object MapText {
         val frontmatter = frontmatter(lines)
         // A YAML map's keys at the top say what frontmatter would.
         val options = if (yaml) yamlKeys(lines) else frontmatter.values
-        val scan = if (yaml) scanYaml(lines, titleOf(options)) else scan(lines, frontmatter.bodyStart)
+        // Links to maps are looked for only in a map that names one: Home reads every map.
+        val linking = markdown.contains(MAP_LINK_SCHEME)
+        val scan = if (yaml) scanYaml(lines, titleOf(options)) else scan(lines, frontmatter.bodyStart, linking)
         val mapNodes = scan.nodes.map { it.toMapNode() }
         val fallback = if (yaml) null else lines.drop(frontmatter.bodyStart).firstOrNull { it.isNotBlank() }?.trim()
+        val paths = Paths(scan.nodes)
         return MapOutline(
             title = titleOf(options) ?: scan.title?.ifBlank { null } ?: fallback ?: words.string(R.string.common_untitled_map),
             branches = scan.branches,
@@ -225,6 +343,9 @@ object MapText {
             progress = mapNodes.firstOrNull()?.let { root -> MapProgress(mapNodes).under(root) } ?: Rollup(),
             style = options["theme"]?.takeIf { it != "auto" },
             tags = MapTags.read(markdown),
+            orbitId = MapOrbitId.read(lines, yaml),
+            anchors = scan.nodes.mapIndexedNotNull { index, node -> node.anchor?.let { AnchoredIdea(it, paths.of(index), node.name) } },
+            links = if (linking) links(scan.nodes, paths) else emptyList(),
         )
     }
 
@@ -234,45 +355,142 @@ object MapText {
      * what changed between versions. The map itself is read by Orbit.
      */
     fun ideas(markdown: String): List<TextIdea> {
-        val lines = markdown.lines()
-        val nodes = (if (isYaml(lines)) scanYaml(lines, titleOf(yamlKeys(lines))) else scan(lines, frontmatter(lines).bodyStart)).nodes
+        val nodes = nodes(markdown)
         val places = nodes.withIndex().associate { (index, node) -> node.id to index }
         return nodes.map { TextIdea(it.name, it.parentId?.let(places::get), it.madeUp) }
     }
 
     /**
+     * Every idea in the map's text with its name, its place and its anchor,
+     * its center first, each after its parent: the same light reading as
+     * [outline], for picking an idea of a map without opening it.
+     */
+    fun places(markdown: String): List<IdeaPlace> {
+        val nodes = nodes(markdown)
+        val paths = Paths(nodes)
+        return nodes.mapIndexed { index, node -> IdeaPlace(node.name, paths.of(index), node.anchor) }
+    }
+
+    /**
+     * Every idea in the map's text with its name, its place and its note's
+     * lines without markup, its center first, each after its parent: the same
+     * light reading as [outline], with the notes Orbit reads (not in a code
+     * fence's markers or comments), to search a map's ideas without opening it.
+     */
+    fun searchable(markdown: String): List<IdeaWords> {
+        val lines = markdown.lines()
+        val yaml = isYaml(lines)
+        val nodes = if (yaml) scanYaml(lines, titleOf(yamlKeys(lines))).nodes else scan(lines, frontmatter(lines).bodyStart, linking = true).nodes
+        val paths = Paths(nodes)
+
+        return nodes.mapIndexed { index, node ->
+            val note = node.noteText?.lines() ?: node.note
+            IdeaWords(node.name, paths.of(index), note.map { clean(it.trimStart('>', ' ', '\t')) }.filter { it.isNotEmpty() && !it.startsWith("```") && !it.startsWith("~~~") })
+        }
+    }
+
+    /**
      * Every idea in the map's text with a date Orbit reads (its `due`), with
-     * its name, its place and its status, in the order the text has them: the
+     * its name, its place, its status and its anchor, in the order the text has them: the
      * same light reading as [outline]. A `due` Orbit can't read isn't a date.
      */
     fun dates(markdown: String): List<DatedIdea> {
+        val nodes = nodes(markdown)
+        val paths = Paths(nodes)
+        return nodes.mapIndexedNotNull { index, node -> IdeaDate.parse(node.attributes["due"])?.let { DatedIdea(node.name, paths.of(index), it, node.status, node.anchor) } }
+    }
+
+    /**
+     * Whether two texts of a map read alike as maps, as the light reading
+     * reads them: the same ideas, each under the same one, the same tags, and
+     * both YAML or both markdown. Putting a map's id back into text never
+     * changes how it reads: when it would, the text is left as it is.
+     */
+    fun readsAlike(one: String, other: String): Boolean {
+        // Past a byte order mark, as Orbit reads a text.
+        val first = one.removePrefix("\uFEFF")
+        val second = other.removePrefix("\uFEFF")
+        return isYaml(first) == isYaml(second) && ideas(first) == ideas(second) && MapTags.read(first) == MapTags.read(second)
+    }
+
+    /** The map's nodes as the light reading finds them, its center first, each after its parent. */
+    private fun nodes(markdown: String): List<ScannedNode> {
         val lines = markdown.lines()
-        val nodes = (if (isYaml(lines)) scanYaml(lines, titleOf(yamlKeys(lines))) else scan(lines, frontmatter(lines).bodyStart)).nodes
-        val paths = mutableMapOf<String, List<Int>>()
-        val children = mutableMapOf<String, Int>()
-        val dated = mutableListOf<DatedIdea>()
+        return (if (isYaml(lines)) scanYaml(lines, titleOf(yamlKeys(lines))) else scan(lines, frontmatter(lines).bodyStart)).nodes
+    }
 
-        // Each node comes after its parent, and after the siblings before it.
-        for (node in nodes) {
-            val parent = node.parentId
-            val path = if (parent == null) emptyList() else paths[parent].orEmpty() + children.getOrDefault(parent, 0)
+    /**
+     * Where each of `nodes` is (each after its parent, and after the siblings
+     * before it), worked out only for those asked about: its place among its
+     * parent's at each level, from the center's. Each idea keeps where its
+     * parent is and its own place among its parent's, so a map thousands of
+     * ideas deep keeps two numbers for each, not a copy of the way to each:
+     * the home screen reads every map, and few ideas need theirs.
+     */
+    private class Paths(nodes: List<ScannedNode>) {
+        /** Where each node's parent is in `nodes`, or -1: none, or none before it. */
+        private val parents = IntArray(nodes.size)
 
-            if (parent != null) {
-                children[parent] = children.getOrDefault(parent, 0) + 1
+        /** Each node's place among its parent's ideas, or -1 for one with no parent. */
+        private val places = IntArray(nodes.size)
+
+        init {
+            val indexes = HashMap<String, Int>()
+            val children = HashMap<String, Int>()
+
+            nodes.forEachIndexed { index, node ->
+                val parent = node.parentId
+                parents[index] = parent?.let { indexes[it] } ?: -1
+                places[index] = if (parent == null) -1 else children.getOrDefault(parent, 0)
+
+                if (parent != null) {
+                    children[parent] = places[index] + 1
+                }
+
+                indexes[node.id] = index
             }
-
-            paths[node.id] = path
-            IdeaDate.parse(node.attributes["due"])?.let { dated += DatedIdea(node.name, path, it, node.status) }
         }
 
-        return dated
+        /** Where the node at `index` is: its place among its parent's at each level, from the center's. */
+        fun of(index: Int): List<Int> {
+            val path = ArrayList<Int>()
+            var current = index
+
+            while (current >= 0 && places[current] >= 0) {
+                path.add(places[current])
+                current = parents[current]
+            }
+
+            path.reverse()
+            return path
+        }
+    }
+
+    /** The links to maps `nodes` hold, at `paths`: each one's own link, then those in its note, as Orbit finds them. */
+    private fun links(nodes: List<ScannedNode>, paths: Paths): List<IdeaLink> = nodes.flatMapIndexed { index, node ->
+        val own = node.link?.trim()?.takeIf { it.startsWith(MAP_LINK_SCHEME) }
+        val inNote = node.noteLinks()
+
+        if (own == null && inNote.isEmpty()) {
+            emptyList()
+        } else {
+            val path = paths.of(index)
+            listOfNotNull(own?.let { IdeaLink(it, path, node.name, inNote = false) }) + inNote.map { IdeaLink(it, path, node.name, inNote = true) }
+        }
     }
 
     /** The title a map's options give it: one that's a YAML list or map (or the start of one) isn't a name. */
     private fun titleOf(options: Map<String, String>): String? = options["title"]?.takeUnless { it.startsWith("[") || it.startsWith("{") }
 
-    /** The headings and list items of the map's text after its frontmatter, as the outline reads them. */
-    private fun scan(lines: List<String>, bodyStart: Int): Scan {
+    /**
+     * The headings and list items of the map's text after its frontmatter, as
+     * the outline reads them. With `linking`, each node's note is gathered as
+     * well, for the links to maps in it: the lines after its title that Orbit
+     * reads as its note (paragraphs and quotes, a list item's lines indented
+     * under it or going on right after it), with code fences and comments, which
+     * hold no links.
+     */
+    private fun scan(lines: List<String>, bodyStart: Int, linking: Boolean = false): Scan {
         var title: String? = null
         var rootLevel: Int? = null
         var rootIsListItem = false
@@ -281,8 +499,16 @@ object MapText {
         var childIndent: Int? = null
         var branches = 0
         var ideas = 0
-        var inCode = false
+        // The fence a code block opened with (``` or ~~~), until a line starting with it closes the block.
+        var fence: String? = null
         var inAttributes = false
+        var inComment = false
+        // Since the last list item: whether a blank line came, so a line after it no longer goes on with the item; and whether
+        // a line that's no item's ended the list, so what follows is the heading's again.
+        var blankSinceItem = false
+        var listEnded = false
+        // The node whose note a code block opened in goes on taking its lines.
+        var fenceOwner: ScannedNode? = null
         val nodes = mutableListOf<ScannedNode>()
         // Where the next node goes: the headings it's under, by level, and the list items, by indentation.
         val headings = ArrayDeque<Pair<Int, ScannedNode>>()
@@ -293,39 +519,113 @@ object MapText {
             orbitComment(text)?.let { node.read(inlineAttributes(it)) }
             // A checkbox says the status, before any in the line's comment.
             nodeStatus(text)?.let { node.status = it }
+
+            if (linking) {
+                node.titleLink = titleLink(text)
+            }
+
             nodes += node
             return node
         }
 
+        /**
+         * The node an attribute comment indented `indent` sets, as Orbit reads
+         * it: the list item it's indented under, else the heading, even right
+         * after a list (Orbit warns of it); with no list, the node above it.
+         */
+        fun attributeOwner(indent: Int): ScannedNode? {
+            if (items.isEmpty()) {
+                return nodes.lastOrNull()
+            }
+
+            return items.takeIf { !listEnded }?.lastOrNull { it.first < indent }?.second ?: headings.lastOrNull()?.second
+        }
+
+        /**
+         * The node a line of notes indented `indent` belongs to: the list item
+         * it's indented under, or the one it goes on from (`continues`, a
+         * paragraph's line right after the item's, with no blank line
+         * between); else the heading it's under.
+         */
+        fun noteOwner(indent: Int, continues: Boolean): ScannedNode? {
+            if (!listEnded && items.isNotEmpty()) {
+                if (continues && !blankSinceItem) {
+                    return items.last().second
+                }
+
+                items.lastOrNull { it.first < indent }?.let { return it.second }
+                listEnded = true
+            }
+
+            return headings.lastOrNull()?.second
+        }
+
+        // The node the attribute block being read sets.
+        var attributesOf: ScannedNode? = null
+
         for (line in lines.drop(bodyStart)) {
-            if (inAttributes) {
+            if (inAttributes || inComment) {
+                val attributes = inAttributes
+
                 if (line.contains("-->")) {
                     inAttributes = false
+                    inComment = false
                 }
 
-                ATTRIBUTE.find(line.substringBefore("-->"))?.let { attribute ->
-                    nodes.lastOrNull()?.read(mapOf(attribute.groupValues[1] to unquote(attribute.groupValues[2])))
+                if (attributes) {
+                    ATTRIBUTE.find(line.substringBefore("-->"))?.let { attribute ->
+                        attributesOf?.read(mapOf(attribute.groupValues[1] to attribute.groupValues[2]))
+                    }
                 }
 
                 continue
             }
 
-            if (line.trimStart().startsWith("```")) {
-                inCode = !inCode
+            val trimmed = line.trimStart()
+            val indent = line.length - trimmed.length
+
+            if (fence != null) {
+                fenceOwner?.noteLine(line)
+
+                if (trimmed.startsWith(fence)) {
+                    fence = null
+                }
+
                 continue
             }
 
-            if (inCode || line.trimStart().startsWith(">")) {
+            // A fence opens where Orbit opens one: indented at most three spaces, or indented under a list item.
+            val fenceIndented = indent <= 3 || !listEnded && items.isNotEmpty() && indent > items.last().first
+
+            if ((trimmed.startsWith("```") || trimmed.startsWith("~~~")) && fenceIndented) {
+                fence = trimmed.take(3)
+                fenceOwner = if (linking) noteOwner(indent, continues = false) else null
+                fenceOwner?.noteLine(line)
                 continue
             }
 
-            if (line.trimStart().startsWith("<!--") && line.contains("orbit") && !line.contains("-->")) {
-                inAttributes = true
+            if (trimmed.startsWith(">")) {
+                if (linking) {
+                    noteOwner(indent, continues = false)?.noteLine(trimmed.removePrefix(">").removePrefix(" "))
+                }
+
+                continue
+            }
+
+            if (trimmed.startsWith("<!--") && !line.contains("-->")) {
+                // A comment over several lines: an `orbit` one sets the attributes of the node above it, any other hides what it holds.
+                if (ORBIT_BLOCK.containsMatchIn(line)) {
+                    inAttributes = true
+                    attributesOf = attributeOwner(indent)
+                } else {
+                    inComment = true
+                }
+
                 continue
             }
 
             ATTRIBUTE_LINE.find(line)?.let { comment ->
-                nodes.lastOrNull()?.read(inlineAttributes(comment.groupValues[1]))
+                attributeOwner(indent)?.read(inlineAttributes(comment.groupValues[1]))
                 continue
             }
 
@@ -333,6 +633,12 @@ object MapText {
             val item = if (heading == null) LIST_ITEM.find(line) else null
 
             if (heading == null && item == null) {
+                if (line.isBlank()) {
+                    blankSinceItem = true
+                } else if (linking) {
+                    noteOwner(indent, continues = true)?.noteLine(line)
+                }
+
                 continue
             }
 
@@ -363,42 +669,60 @@ object MapText {
                 items.clear()
                 headingLevel = level
                 listBase = null
+                listEnded = false
                 continue
             }
 
-            val indent = item!!.groupValues[1].length
+            val itemIndent = item!!.groupValues[1].length
+            blankSinceItem = false
+            listEnded = false
 
             if (title == null) {
                 // A map that is only a list: its first item is the root.
                 title = clean(text)
                 rootIsListItem = true
-                listBase = indent
+                listBase = itemIndent
                 headings.addLast(Int.MIN_VALUE to addNode(null, text))
                 continue
             }
 
-            while (items.isNotEmpty() && items.last().first >= indent) {
+            while (items.isNotEmpty() && items.last().first >= itemIndent) {
                 items.removeLast()
             }
 
-            items.addLast(indent to addNode(items.lastOrNull()?.second ?: headings.lastOrNull()?.second, text))
+            items.addLast(itemIndent to addNode(items.lastOrNull()?.second ?: headings.lastOrNull()?.second, text))
             ideas += 1
-            val base = listBase ?: indent.also { listBase = it }
+            val base = listBase ?: itemIndent.also { listBase = it }
 
             if (rootIsListItem) {
                 // The root item's children are indented under it; other top items share its orbit.
-                val firstChildIndent = childIndent ?: indent.takeIf { it > base }?.also { childIndent = it }
+                val firstChildIndent = childIndent ?: itemIndent.takeIf { it > base }?.also { childIndent = it }
 
-                if (indent == base || indent == firstChildIndent) {
+                if (itemIndent == base || itemIndent == firstChildIndent) {
                     branches += 1
                 }
-            } else if (headingLevel == rootLevel && indent == base) {
+            } else if (headingLevel == rootLevel && itemIndent == base) {
                 // A list right under the root heading: its top items are planets.
                 branches += 1
             }
         }
 
         return Scan(title, branches, ideas, nodes)
+    }
+
+    /**
+     * The link a heading's or list item's text gives its idea, as Orbit reads
+     * one: its first `[words](address)`, outside code, comments and what a
+     * backslash keeps literal, never a picture. Read only in a title that
+     * names a map.
+     */
+    private fun titleLink(text: String): String? {
+        if (!text.contains(MAP_LINK_SCHEME)) {
+            return null
+        }
+
+        val shown = CODE_SPAN.replace(ESCAPED.replace(withoutComments(text), "_"), "_")
+        return TITLE_LINK.findAll(shown).firstOrNull { it.groupValues[1].isEmpty() }?.groupValues?.get(3)
     }
 
     /**
@@ -595,13 +919,25 @@ object MapText {
     }
 
     /** A folder name for a map called `title`: lowercase words joined by hyphens. */
-    fun folderName(title: String, taken: Set<String>): String {
+    fun folderName(title: String, taken: Set<String>, random: Random? = null): String {
         val slug = title.lowercase()
             .replace(Regex("""[^\p{L}\p{N}]+"""), "-")
             .trim('-')
             .take(40)
             .trimEnd('-')
             .ifEmpty { "map" }
+
+        // A random ending, always, says nothing of the maps that are here: never whether another has this title.
+        if (random != null) {
+            while (true) {
+                val name = "$slug-" + (1..RANDOM_ENDING).map { ENDING_LETTERS[random.nextInt(ENDING_LETTERS.length)] }.joinToString("")
+
+                if (name !in taken) {
+                    return name
+                }
+            }
+        }
+
         var name = slug
         var suffix = 2
 
@@ -671,7 +1007,7 @@ object MapText {
      * it starts with one of a map's options and reads as YAML. So markdown
      * with a note that starts with "nodes:" stays markdown, as for Orbit.
      */
-    private fun isYaml(lines: List<String>): Boolean {
+    internal fun isYaml(lines: List<String>): Boolean {
         val first = lines.indexOfFirst { it.isNotBlank() }
 
         if (first < 0) {
@@ -1183,7 +1519,7 @@ object MapText {
                 // Another key's list or mapping, or a block of text.
                 value.isEmpty() || BLOCK_SCALAR.matches(value) -> skipping = column
                 value.startsWith("[") || value.startsWith("{") -> flow(next - 1, value)
-                else -> owner.read(mapOf(key to unquote(value)))
+                else -> owner.read(mapOf(key to value))
             }
         }
 
@@ -1194,7 +1530,7 @@ object MapText {
             }
 
             val node = add(parent, (value.entries["text"] as? Flow.Scalar)?.text.orEmpty())
-            node.read(value.entries.mapNotNull { (key, entry) -> (entry as? Flow.Scalar)?.let { key to it.text } }.toMap())
+            node.read(value.entries.mapNotNull { (key, entry) -> (entry as? Flow.Scalar)?.let { key to it.written } }.toMap())
             (value.entries[NOTE] as? Flow.Scalar)?.let { note -> node.note = listOf(note.text) }
             YAML_CHILDREN.firstNotNullOfOrNull { value.entries[it] as? Flow.Sequence }?.items?.forEach { idea(it, node) }
             return node
@@ -1357,7 +1693,8 @@ object MapText {
                 index += 1
             }
 
-            return Flow.Scalar(unquote(text.substring(start, index)))
+            val written = text.substring(start, index)
+            return Flow.Scalar(unquote(written), written)
         }
 
         private fun spaces() {
@@ -1378,7 +1715,7 @@ object MapText {
         }
     }
 
-    /** The attributes in a line's comment, `type: goal, target: 5`: split at commas outside quotes. */
+    /** The attributes in a line's comment, `type: goal, target: 5`: split at commas outside quotes, each value as it's written. */
     private fun inlineAttributes(body: String): Map<String, String> {
         val attributes = mutableMapOf<String, String>()
         val part = StringBuilder()
@@ -1386,7 +1723,7 @@ object MapText {
         var escaped = false
 
         fun finishPart() {
-            ATTRIBUTE.find(part.toString())?.let { attributes[it.groupValues[1]] = unquote(it.groupValues[2]) }
+            ATTRIBUTE.find(part.toString())?.let { attributes[it.groupValues[1]] = it.groupValues[2] }
             part.clear()
         }
 
@@ -1599,14 +1936,15 @@ object MapText {
         } else {
             value
         }
+}
 
-    private fun unquote(value: String): String {
-        val trimmed = value.trim()
+/** A value as YAML or an attribute writes it, without its quotes: `"Lab \"A\""` is `Lab "A"`. */
+private fun unquote(value: String): String {
+    val trimmed = value.trim()
 
-        if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-            return trimmed.substring(1, trimmed.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
-        }
-
-        return trimmed.removeSurrounding("'")
+    if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+        return trimmed.substring(1, trimmed.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
     }
+
+    return trimmed.removeSurrounding("'")
 }

@@ -23,10 +23,31 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.DocumentFolder
+import com.hyuchia.orbit.data.SettingsRepository
 import com.hyuchia.orbit.privacy.rememberUnlockedForEveryMap
 import com.hyuchia.orbit.ui.EscapeCloses
 import com.hyuchia.orbit.ui.rememberDefaultButton
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+
+/**
+ * Keeps the maps in the folder at `next` from now on, or in none with null,
+ * where they were kept in the one at `previous`. Only once the settings say
+ * so does the folder they leave get its access back, by `release`: settings
+ * that couldn't be written (the storage full, say) keep the maps where they
+ * were, with the access they need there, and the folder chosen gets its
+ * access back instead. True when the settings hold the change.
+ */
+internal suspend fun changeFolder(settings: SettingsRepository, previous: String?, next: String?, release: (String) -> Unit): Boolean {
+    val kept = settings.update { it.copy(syncFolder = next) }
+    val unused = if (kept) previous else next
+
+    if (unused != null && previous != next) {
+        release(unused)
+    }
+
+    return kept
+}
 
 /** A folder just chosen that has markdown files already, waiting for a yes before they become maps. */
 private class FolderOffer(val tree: Uri, val name: String, val files: Int)
@@ -50,7 +71,7 @@ internal fun rememberFolderChooser(onProblem: (String?) -> Unit): () -> Unit {
     var offer by remember { mutableStateOf<FolderOffer?>(null) }
     val unlockedForEveryMap = rememberUnlockedForEveryMap { reason -> problem(reason) }
 
-    fun keep(tree: Uri) {
+    fun keepNow(tree: Uri) {
         val resolver = context.contentResolver
 
         if (runCatching { DocumentFolder.keepAccess(resolver, tree) }.isFailure) {
@@ -60,13 +81,18 @@ internal fun rememberFolderChooser(onProblem: (String?) -> Unit): () -> Unit {
 
         val previous = sync.folder
 
-        scope.launch {
-            container.settings.update { it.copy(syncFolder = tree.toString()) }
-
-            if (previous != null && previous != tree.toString()) {
-                DocumentFolder.releaseAccess(resolver, previous)
+        // However soon Settings closes after it.
+        container.applicationScope.launch(Dispatchers.Main) {
+            if (!changeFolder(container.settings, previous, tree.toString()) { DocumentFolder.releaseAccess(resolver, it) }) {
+                problem(resources.getString(R.string.data_could_not_save_change))
             }
         }
+    }
+
+    // The folder gets every map, private ones as plain text: while one is locked as it's kept, the phone's owner says so
+    // first, as the lock is then: the folder is chosen in another app, and the question about its files can wait a while.
+    fun keep(tree: Uri) {
+        unlockedForEveryMap.run { keepNow(tree) }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
@@ -74,7 +100,7 @@ internal fun rememberFolderChooser(onProblem: (String?) -> Unit): () -> Unit {
 
         when {
             tree == null -> Unit
-            tree.toString() == sync.folder -> {
+            tree.toString() == sync.folder -> unlockedForEveryMap.run {
                 // Chosen again, as after a restore or a revoked permission: its access is kept again too, so it lasts past a restart.
                 runCatching { DocumentFolder.keepAccess(context.contentResolver, tree) }
                 folderSync.request()
@@ -114,6 +140,5 @@ internal fun rememberFolderChooser(onProblem: (String?) -> Unit): () -> Unit {
         )
     }
 
-    // The folder gets every map, private ones as plain text: while one is locked, the phone's owner says so first.
-    return { unlockedForEveryMap { picker.launch(null) } }
+    return { picker.launch(null) }
 }

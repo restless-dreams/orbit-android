@@ -1,5 +1,6 @@
 package com.hyuchia.orbit.settings
 
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
@@ -20,8 +21,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -32,7 +36,11 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.MapFileTypes
@@ -61,6 +69,7 @@ internal fun MapSafety(onTrash: () -> Unit, snackbars: SnackbarHostState) {
     val words = context.container.words
     val fileImporter = context.container.importer
     val privateMaps = context.container.privateMaps
+    val keptCopies = context.container.keptCopies
     // While private maps hide, nothing here counts them: not the trash, nor what a backup came to, worded as it's said.
     val privacy by context.container.privateMaps.view.collectAsStateWithLifecycle()
     val allTrash by maps.trash.collectAsStateWithLifecycle()
@@ -76,28 +85,62 @@ internal fun MapSafety(onTrash: () -> Unit, snackbars: SnackbarHostState) {
         }
     }
 
-    // What a backup came to, said once: as it ends, or as Settings opens again after it, worded as private maps are then.
+    // What a backup came to, said once: as it ends, or as Settings opens again or Orbit comes back after it, worded as
+    // private maps are then. It's said, and goes, only once its message has had its time on screen, or was put away or
+    // followed by another: Settings closing, or Orbit going away, before then leaves it to say again.
     val hiding by rememberUpdatedState(LocalAppSettings.current.hideLockedPrivateMaps)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    LaunchedEffect(backups) {
-        backups.outcome.filterNotNull().collect { outcome ->
-            backups.said(outcome)
-            say(outcome.said(context.container.privateMaps.view.value.conceals(hiding)), outcome.problem)
+    LaunchedEffect(backups, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            backups.outcome.filterNotNull().collect { outcome ->
+                snackbars.currentSnackbarData?.dismiss()
+                val problem = outcome.problem
+                snackbars.showSnackbar(outcome.said(privateMaps.view.value.conceals(hiding)), withDismissAction = problem, duration = if (problem) SnackbarDuration.Long else SnackbarDuration.Short)
+                backups.said(outcome)
+            }
         }
     }
 
     val unlockedForEveryMap = rememberUnlockedForEveryMap { reason -> say(reason, problem = true) }
 
-    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        if (uri == null) {
-            return@rememberLauncherForActivityResult
-        }
+    // The file chosen for Export all, until the phone's owner says whether every map goes in it: kept with the screen's
+    // state, so a screen made again, as after Android stopped Orbit while it asked, asks again rather than dropping it.
+    var exportingTo by rememberSaveable { mutableStateOf<String?>(null) }
 
-        backups.start(MapBackups.Work.Exporting) {
-            // Half a backup isn't one: the file goes, and what's said is why. A file Orbit couldn't open is left as it was, and so is
-            // one it never opens because a map's file can't be read.
-            val exported = exportInto(application.contentResolver, uri, check = { maps.checkExportAll() }) { maps.exportAll(it) }
-            exportOutcome(exported, maps::summary, resources)
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) {
+            exportingTo = uri.toString()
+        }
+    }
+
+    // Private maps go in too, as they are: while one is locked as the file comes back, the phone's owner says so first, even
+    // when Android stopped Orbit while it was chosen. Otherwise the empty file the picker made goes, and so it does when
+    // Orbit's screen is closed for good while it asks; a screen to be made again asks again there.
+    val activity = LocalActivity.current
+
+    LaunchedEffect(exportingTo) {
+        val uri = exportingTo?.toUri() ?: return@LaunchedEffect
+
+        unlockedForEveryMap.run(
+            otherwise = {
+                exportingTo = null
+                backups.leaveUnwritten(application.contentResolver, uri)
+            },
+            left = {
+                if (activity?.isFinishing == true) {
+                    backups.leaveUnwritten(application.contentResolver, uri)
+                }
+            },
+        ) {
+            exportingTo = null
+
+            backups.start(MapBackups.Work.Exporting) {
+                // Half a backup isn't one, and an earlier backup it was to replace is put back: what's said is why. A file Orbit
+                // couldn't open is left as it was, and so is one it never opens because a map's file can't be read.
+                val exported = exportInto(application.contentResolver, uri, keptCopies, check = { maps.checkExportAll() }) { maps.exportAll(it) }
+                exportOutcome(exported, maps::summary, resources)
+            }
         }
     }
 
@@ -114,6 +157,7 @@ internal fun MapSafety(onTrash: () -> Unit, snackbars: SnackbarHostState) {
                 uri,
                 words,
                 resources,
+                mayImport = maps::mayImport,
                 fromOtherApp = { fileImporter.importFromOtherAppFile(uri, application.contentResolver) },
                 importAll = { input -> maps.importAll(input, locked = privateMaps::hides) },
             )
@@ -161,9 +205,8 @@ internal fun MapSafety(onTrash: () -> Unit, snackbars: SnackbarHostState) {
         icon = Icons.Outlined.Archive,
         work = MapBackups.Work.Exporting,
         working = working,
-        // Private maps go in too, as they are: while one is locked, the phone's owner says so first. The name the file
-        // picker offers is in the app's language; the extension isn't translated.
-        onClick = { unlockedForEveryMap { exporter.launch("${resources.getString(R.string.settings_all_maps_file_name, LocalDate.now().toString())}.zip") } },
+        // The name the file picker offers is in the app's language; the extension isn't translated.
+        onClick = { exporter.launch("${resources.getString(R.string.settings_all_maps_file_name, LocalDate.now().toString())}.zip") },
     )
 
     BackupRow(

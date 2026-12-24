@@ -14,4 +14,6 @@
     <string name="settings_reminders_description">On this device, at an idea’s time, or at %1$s on its day. A private map’s reminder says only that it’s from a private map.</string>
     <string name="settings_reminders_notifications_off">Notifications are off for Orbit</string>
     <string name="settings_reminders_notifications_off_description">Reminders can’t show until Orbit may post notifications.</string>
+    <string name="settings_reminder_notifications_off">Reminder notifications are off for Orbit</string>
+    <string name="settings_reminder_notifications_off_description">Reminders can’t show until their notifications are on again in Android’s settings.</string>
 </resources>

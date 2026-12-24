@@ -216,6 +216,14 @@ class MapDrops(
      */
     private val change: suspend (String, String, JsonElement?) -> Boolean,
 
+    /**
+     * Changes idea `nodeId`'s picture to `image` as [change] does, only while
+     * its picture is still `picture` (its `src`; null for none): a picture
+     * let go that lands late never goes over a newer one, from elsewhere say.
+     * False too when it isn't.
+     */
+    private val changePicture: suspend (nodeId: String, picture: String?, image: JsonElement) -> Boolean = { nodeId, _, image -> change(nodeId, "image", image) },
+
     private val tell: (MapEvent) -> Unit,
 
     /** Which copy is each idea's latest picture: one let go on an idea that a newer picture took the place of meanwhile stays out. */
@@ -223,6 +231,12 @@ class MapDrops(
 
     /** The ideas drops are let go on, each followed as new text gives it a new id while the drop comes in. */
     private val ideas: FollowedIdeas = FollowedIdeas(),
+
+    /** How many times private maps have locked: what a drop begins with, for [lockedSince]. */
+    private val locksNow: () -> Int = { 0 },
+
+    /** Whether this map is private and locked now, or locked since private maps had locked that many times, unlocked again or not. */
+    private val lockedSince: (locks: Int) -> Boolean = { false },
 ) {
     private val hintState = MutableStateFlow<DropHint?>(null)
     private val copyState = MutableStateFlow<DropCopy?>(null)
@@ -274,8 +288,10 @@ class MapDrops(
      * drags to the page.
      */
     fun accepts(description: ClipDescription?, localState: Any?): Boolean {
-        // An idea of Orbit's: from this map's page itself, or from its outline, whose sheet is a window of its own.
-        val own = (localState as? OutgoingIdea)?.mapId == mapId || isOrbitIdea(description)
+        // An idea of this map's: from its page itself, or from its outline, whose sheet is a window of its own. Only one
+        // that is moves as it's let go (see dropped): one from another map, or another app's that says it's Orbit's, is
+        // text, and says so.
+        val own = (localState as? OutgoingIdea)?.mapId == mapId || isIdeaOf(description, mapId)
         offer = if (own) DropOffer.Move else dropOffer(dropKinds(description))
         return offer != null && open() && !ui.value.editing
     }
@@ -398,12 +414,14 @@ class MapDrops(
      * map, moves into the idea there, and anything else is added to it.
      */
     internal suspend fun land(clip: ClipData, resolver: ContentResolver, own: OutgoingIdea?, x: Float, y: Float) {
+        // A private map that locks while the drop comes in takes nothing of it, however quickly it's unlocked again.
+        val locks = locksNow()
         val target = place(x, y) ?: return
 
         if (own != null) {
-            move(own.id, target)
+            move(own.id, target, locks)
         } else {
-            add(clip, resolver, target)
+            add(clip, resolver, target, locks)
         }
     }
 
@@ -411,11 +429,13 @@ class MapDrops(
      * Whether the map still takes the drop, right as it's added. A drop takes
      * a while, as its files are read, its pictures copied and the person
      * asked about a live photo: meanwhile the map may have begun to be
-     * presented, made into a path or studied, been locked, or shown at an
-     * earlier version, and then nothing is added, and the screen says so.
+     * presented, made into a path or studied, been locked, unlocked again
+     * since or not (private maps had locked `locks` times as it began), or
+     * shown at an earlier version, and then nothing is added, and the screen
+     * says so.
      */
-    private fun stillTakes(): Boolean {
-        if (open()) {
+    private fun stillTakes(locks: Int): Boolean {
+        if (open() && !lockedSince(locks)) {
             return true
         }
 
@@ -436,12 +456,12 @@ class MapDrops(
     }
 
     /** An idea of this map, dragged out and back: it moves into `target`, as dragging it on the map moves it. */
-    private fun move(id: String, target: String) {
+    private fun move(id: String, target: String, locks: Int) {
         val nodes = ui.value.nodes
         val node = nodes[id] ?: return
 
         when {
-            !stillTakes() -> Unit
+            !stillTakes(locks) -> Unit
             isWithin(nodes, target, id) -> tell(MapEvent.Snackbar(ShownText.Resource(R.string.drop_not_into_itself)))
             node.parentId == target -> Unit
             else -> {
@@ -452,16 +472,16 @@ class MapDrops(
         }
     }
 
-    private suspend fun add(clip: ClipData, resolver: ContentResolver, target: String) {
+    private suspend fun add(clip: ClipData, resolver: ContentResolver, target: String, locks: Int) {
         val idea = ideas.follow(target)
         val items = withLivePhotos(withContext(Dispatchers.IO) { droppedItems(clip, resolver) }, resolver)
 
         when (val plan = planDrop(items)) {
             is DropPlan.OpenMaps -> openMaps(plan.files, resolver)
-            is DropPlan.Media -> addMedia(plan.item, resolver, idea)
-            is DropPlan.NewIdeas -> addNewIdeas(plan.items, resolver, idea)
-            is DropPlan.Ideas -> addText(plan.items, resolver, idea)
-            is DropPlan.Files -> addFiles(plan.items, resolver, idea)
+            is DropPlan.Media -> addMedia(plan.item, resolver, idea, locks)
+            is DropPlan.NewIdeas -> addNewIdeas(plan.items, resolver, idea, locks)
+            is DropPlan.Ideas -> addText(plan.items, resolver, idea, locks)
+            is DropPlan.Files -> addFiles(plan.items, resolver, idea, locks)
             DropPlan.Nothing -> tell(MapEvent.Snackbar(ShownText.Resource(R.string.drop_nothing_to_add)))
         }
     }
@@ -522,7 +542,7 @@ class MapDrops(
      * text file comes whole, up to [TEXT_FILE_LIMIT]; a longer one, or one
      * that can't be read, adds nothing, saying why.
      */
-    private suspend fun addText(items: List<DroppedItem>, resolver: ContentResolver, idea: FollowedIdeas.Idea) {
+    private suspend fun addText(items: List<DroppedItem>, resolver: ContentResolver, idea: FollowedIdeas.Idea, locks: Int) {
         val dropped = withContext(Dispatchers.IO) {
             droppedText(items, TEXT_FILE_LIMIT, words.string(R.string.drop_text_file_too_long), words) { address -> resolver.openInputStream(address.toUri()) }
         }
@@ -540,7 +560,7 @@ class MapDrops(
             return
         }
 
-        if (!stillTakes() || ideaRemoved(idea)) {
+        if (!stillTakes(locks) || ideaRemoved(idea)) {
             return
         }
 
@@ -566,7 +586,7 @@ class MapDrops(
      * One that can't join, too big or unreadable, is left out, and the
      * message says why; the rest still join.
      */
-    private suspend fun addFiles(items: List<DroppedItem>, resolver: ContentResolver, idea: FollowedIdeas.Idea) {
+    private suspend fun addFiles(items: List<DroppedItem>, resolver: ContentResolver, idea: FollowedIdeas.Idea, locks: Int) {
         // A live photo's two halves go as the two files they are.
         val addresses = items.flatMap { item ->
             when (item) {
@@ -604,7 +624,7 @@ class MapDrops(
 
             // Copied while the map went on: what it can't take now stays out, its files left for the map's tidying up, and
             // its room the map's again.
-            if (files.isEmpty() || !stillTakes()) {
+            if (files.isEmpty() || !stillTakes(locks)) {
                 maps.letGo(mapId, files.map { it.src })
                 problem?.let { tell(MapEvent.Snackbar(it)) }
                 return@copied
@@ -619,7 +639,7 @@ class MapDrops(
 
             tell(MapEvent.Added)
             val added = ShownText.Plural(R.plurals.files_added, files.size, listOf(label(target), files.size))
-            tell(MapEvent.Snackbar(problem?.let { ShownText.Joined(listOf(added, it), " ") } ?: added, undo = true))
+            tell(MapEvent.Snackbar(problem?.let { addedAndWhy(added, it) } ?: added, undo = true))
         }
     }
 
@@ -628,20 +648,32 @@ class MapDrops(
      * with Undo. A picture whose copy finishes after a newer one went on the
      * idea, or the picture came off it, stays out, and so does its copy.
      */
-    private suspend fun addMedia(item: DroppedItem, resolver: ContentResolver, idea: FollowedIdeas.Idea) {
+    private suspend fun addMedia(item: DroppedItem, resolver: ContentResolver, idea: FollowedIdeas.Idea, locks: Int) {
         val video = item is DroppedItem.Video
         val turn = if (item is DroppedItem.Picture || item is DroppedItem.LivePhoto) pictures.take(idea.id) else null
+
+        // The picture it goes over, and only that one: another put there meanwhile, from elsewhere say, keeps its place.
+        val over = ui.value.nodes[idea.id]?.image?.src
 
         copied(idea.id, total = 1, video = video, sound = item is DroppedItem.Sound) {
             // A video made smaller, or kept as it is on a phone that can't, says so once it's the idea's.
             var smaller: Pair<VideoWay, AddedVideo>? = null
+            // A live photo whose motion was left out says why, with the picture that came alone.
+            var leftOut: ShownText? = null
 
             try {
                 // The idea's field, its new value, and what's said once it's the idea's.
                 val (field, value, added) = when (item) {
-                    is DroppedItem.Picture -> Triple("image", pictureAttribute(maps.addPicture(mapId, item.address.toUri(), resolver)), R.string.drop_added_the_picture)
-                    is DroppedItem.LivePhoto ->
-                        Triple("image", pictureAttribute(maps.addLivePhoto(mapId, item.still.address.toUri(), item.movie.address.toUri(), resolver)), R.string.drop_added_the_live_photo)
+                    is DroppedItem.Picture -> {
+                        val picture = maps.addPicture(mapId, item.address.toUri(), resolver)
+                        leftOut = motionLeftOutNote(picture)
+                        Triple("image", pictureAttribute(picture), R.string.drop_added_the_picture)
+                    }
+                    is DroppedItem.LivePhoto -> {
+                        val picture = maps.addLivePhoto(mapId, item.still.address.toUri(), item.movie.address.toUri(), resolver)
+                        leftOut = motionLeftOutNote(picture)
+                        Triple("image", pictureAttribute(picture), if (leftOut == null) R.string.drop_added_the_live_photo else R.string.drop_added_the_picture)
+                    }
                     is DroppedItem.Video -> {
                         val uri = item.address.toUri()
                         // A big one is offered smaller first: the person may choose neither, and nothing comes in.
@@ -661,7 +693,7 @@ class MapDrops(
 
                 // Copied while the map went on: what it can't take now stays out, its file left for the map's tidying up, and its
                 // room the map's again.
-                if (!stillTakes()) {
+                if (!stillTakes(locks)) {
                     maps.letGo(mapId, filesIn(value))
                     return@copied
                 }
@@ -673,7 +705,7 @@ class MapDrops(
                     return@copied
                 }
 
-                if (turn != null && !pictures.current(turn)) {
+                if (turn != null && (!pictures.current(turn) || newerThan(idea, over))) {
                     maps.takeBack(mapId, filesIn(value))
                     return@copied
                 }
@@ -681,12 +713,17 @@ class MapDrops(
                 // Said once the page says the idea took it: deleted meanwhile, it didn't, and that's said instead.
                 val target = idea.id
 
-                if (!landed(filesIn(value), ShownText.Resource(goneMessage(item))) { change(target, field, value) }) {
+                // A picture the page leaves for a newer one there, which it said before its answer, goes quietly; left for any
+                // other reason (a map that can't change now, an idea renamed or gone), that's said.
+                val newer = { turn != null && newerThan(idea, over) }
+
+                if (!landed(filesIn(value), ShownText.Resource(goneMessage(item)), newer) { if (turn != null) changePicture(target, over, value) else change(target, field, value) }) {
                     return@copied
                 }
 
                 tell(MapEvent.Added)
-                tell(MapEvent.Snackbar(ShownText.Resource(added, listOf(label(target))), undo = true))
+                val said = ShownText.Resource(added, listOf(label(target)))
+                tell(MapEvent.Snackbar(leftOut?.let { addedAndWhy(said, it) } ?: said, undo = true))
                 smaller?.let { (way, video) -> madeSmaller(way, video) }
             } catch (refused: MediaRefusedException) {
                 tell(MapEvent.Snackbar(ShownText.Plain(refused.message.orEmpty())))
@@ -705,10 +742,12 @@ class MapDrops(
      * One that can't join, too big or unreadable, is left out, and the
      * message says why.
      */
-    private suspend fun addNewIdeas(items: List<DroppedItem>, resolver: ContentResolver, idea: FollowedIdeas.Idea) {
+    private suspend fun addNewIdeas(items: List<DroppedItem>, resolver: ContentResolver, idea: FollowedIdeas.Idea, locks: Int) {
         copied(idea.id, total = items.size, video = items.any { it is DroppedItem.Video }, sound = items.any { it is DroppedItem.Sound }) {
             val nodes = mutableListOf<JsonObject>()
             var problem: String? = null
+            // A live photo whose motion was left out, its picture added alone, says why once they're in.
+            var leftOut: ShownText? = null
             // The big videos among them are offered smaller once, all together, before any is copied.
             val mapMedia = maps.mediaSizeNow(mapId)
             val big = items.filterIsInstance<DroppedItem.Video>().mapNotNull { bigVideos.big(it.address.toUri(), maps.sizeOf(it.address.toUri(), resolver), mapMedia) }
@@ -720,13 +759,23 @@ class MapDrops(
 
                 try {
                     nodes += when (item) {
-                        is DroppedItem.Picture -> buildJsonObject {
-                            put("text", ideaName(item.name) ?: words.string(R.string.drop_picture))
-                            put("image", pictureAttribute(maps.addPicture(mapId, item.address.toUri(), resolver)))
+                        is DroppedItem.Picture -> {
+                            val picture = maps.addPicture(mapId, item.address.toUri(), resolver)
+                            leftOut = leftOut ?: motionLeftOutNote(picture)
+
+                            buildJsonObject {
+                                put("text", ideaName(item.name) ?: words.string(R.string.drop_picture))
+                                put("image", pictureAttribute(picture))
+                            }
                         }
-                        is DroppedItem.LivePhoto -> buildJsonObject {
-                            put("text", ideaName(item.still.name) ?: words.string(R.string.drop_picture))
-                            put("image", pictureAttribute(maps.addLivePhoto(mapId, item.still.address.toUri(), item.movie.address.toUri(), resolver)))
+                        is DroppedItem.LivePhoto -> {
+                            val picture = maps.addLivePhoto(mapId, item.still.address.toUri(), item.movie.address.toUri(), resolver)
+                            leftOut = leftOut ?: motionLeftOutNote(picture)
+
+                            buildJsonObject {
+                                put("text", ideaName(item.still.name) ?: words.string(R.string.drop_picture))
+                                put("image", pictureAttribute(picture))
+                            }
                         }
                         is DroppedItem.Video -> {
                             val added = addVideo(item.address.toUri(), resolver, ways[item.address.toUri()] ?: VideoWay.AsItIs) ?: return@forEachIndexed
@@ -764,7 +813,7 @@ class MapDrops(
                 return@copied
             }
 
-            if (!stillTakes()) {
+            if (!stillTakes(locks)) {
                 maps.letGo(mapId, nodes.flatMap(::filesOf))
                 return@copied
             }
@@ -803,7 +852,16 @@ class MapDrops(
                 else -> ShownText.Plural(R.plurals.drop_added_files, count, listOf(count, label(target)))
             }
 
-            tell(MapEvent.Snackbar(message, undo = true))
+            // After a problem, the message ends in a sentence already.
+            val note = leftOut
+
+            val whole = when {
+                note == null -> message
+                problem != null -> ShownText.Joined(listOf(message, note), " ")
+                else -> addedAndWhy(message, note)
+            }
+
+            tell(MapEvent.Snackbar(whole, undo = true))
         }
     }
 
@@ -823,6 +881,9 @@ class MapDrops(
         }
         else -> maps.addVideo(mapId, uri, resolver) { progress -> copyState.update { it?.copy(progress = progress) } }
     }
+
+    /** What was added, as a sentence, then `why` something of it didn't come as it was. */
+    private fun addedAndWhy(added: ShownText, why: ShownText): ShownText = ShownText.Resource(R.string.drop_added_and_why, listOf(added, why))
 
     /** While the person is asked about big videos let go on the map, the pill over it doesn't say they're being copied. */
     private fun asking() {
@@ -883,6 +944,9 @@ class MapDrops(
         return idea.gone
     }
 
+    /** Whether idea `idea` is on the map with another picture than `over` (its `src`; null for none), put there since. */
+    private fun newerThan(idea: FollowedIdeas.Idea, over: String?): Boolean = ui.value.nodes[idea.id]?.let { it.image?.src != over } == true
+
     /** What's said of a picture, video or sound whose idea was deleted while it came in: it wasn't added. */
     @StringRes
     private fun goneMessage(item: DroppedItem): Int = when (item) {
@@ -894,14 +958,19 @@ class MapDrops(
     /**
      * Puts what was copied in, `sources`, on its idea (`put`), and says
      * whether it's there: false when the page says the idea isn't on the map
-     * now, when `gone` is said and the copies go; or when the page didn't
-     * say, when its reason is said and the copies are left for the tidying
-     * up, since a page that answers late may yet have put them there.
+     * now, when `gone` is said and the copies go, or, quietly, that it has a
+     * `newer` picture than the copy's; or when the page didn't say, when
+     * its reason is said and the copies are left for the tidying up, since a
+     * page that answers late may yet have put them there, as they are when the
+     * drop is stopped before the page answers. Left so, they take none of the
+     * map's room as coming in.
      */
-    private suspend fun landed(sources: List<String>, gone: ShownText, put: suspend () -> Boolean): Boolean {
+    private suspend fun landed(sources: List<String>, gone: ShownText, newer: () -> Boolean = { false }, put: suspend () -> Boolean): Boolean {
         val taken = try {
             put()
         } catch (stopped: CancellationException) {
+            // Stopped as the page has the change, which it may yet make: as one it didn't answer, below.
+            maps.letGo(mapId, sources)
             throw stopped
         } catch (unanswered: PageException) {
             Logs.warn(TAG, "The page didn't take what was let go: ${unanswered.message}")
@@ -918,7 +987,11 @@ class MapDrops(
 
         if (!taken) {
             maps.takeBack(mapId, sources)
-            tell(MapEvent.Snackbar(gone))
+
+            // A newer picture on the idea, put there meanwhile, keeps its place quietly, as a newer one from here does.
+            if (!newer()) {
+                tell(MapEvent.Snackbar(gone))
+            }
         }
 
         return taken

@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -127,10 +129,10 @@ class FolderStudyTest {
         override fun welcome(): StarterMap? = null
     }
 
-    /** A device with its own maps and settings, keeping its maps in the shared folder. */
-    private inner class Device(val id: String, name: String) {
+    /** A device with its own maps and settings, keeping its maps in the shared folder: started again, with the `settings` it had. */
+    private inner class Device(val id: String, name: String, settings: SettingsRepository? = null) {
         val maps = MapRepository(File(files, "$id/maps"), File(files, "$id/trash"), starters, words)
-        val settings = SettingsRepository(settingsStoreIn(File(files, "$id/settings.preferences_pb")))
+        val settings = settings ?: SettingsRepository(settingsStoreIn(File(files, "$id/settings.preferences_pb")))
         private val record = FolderDevice(id, name, FolderDevice.PHONE, "0.4.0", 5, 1, listOf("jpg", "mp4", "png"), 0)
         val sync = syncing()
 
@@ -328,6 +330,83 @@ class FolderStudyTest {
     }
 
     @Test
+    fun `this device's own record stays while a map's details can't be read, and gives the map its answers back once they're mended`() = runTest {
+        val phone = Device(phoneId, "Pixel 8").start()
+        val verbs = phone.maps.add("# Spanish verbs\n- Ser\n  - soy\n")
+        val studied = mapOf("ser" to card(box = 2, due = today + 3, at = now - day))
+        phone.maps.saveStudy(verbs, studied)
+        phone.sync.syncNow()
+        val file = phone.map("Spanish verbs").metadata.sync!!.file
+        val record = folder.study.getValue(phoneId).getValue("$file.json")
+        val details = File(phone.maps.folder(verbs), METADATA_FILE)
+
+        // Damaged, the details say nothing of the map's file or its answers. Orbit started again leaves the record alone, and
+        // once the sync mends the details, linking the map to its file, the map's answers come back from it.
+        details.writeText("{ not json")
+        val damaged = Device(phoneId, "Pixel 8", phone.settings).start()
+        assertTrue(damaged.maps.summary(verbs)!!.metadata.unreadable)
+        damaged.sync.syncNow()
+        assertEquals(record.first, folder.study.getValue(phoneId)["$file.json"]?.first)
+        assertEquals(studied, damaged.map("Spanish verbs").metadata.study)
+
+        // Details that can't be read just now don't let the record go either.
+        assertTrue(details.setReadable(false))
+        val unreadable = Device(phoneId, "Pixel 8", phone.settings).start()
+        assertTrue(unreadable.maps.summary(verbs)!!.metadata.unreadable)
+        unreadable.sync.syncNow()
+        assertEquals(record.first, folder.study.getValue(phoneId)["$file.json"]?.first)
+
+        assertTrue(details.setReadable(true))
+        val readable = Device(phoneId, "Pixel 8", phone.settings).start()
+        readable.sync.syncNow()
+        assertEquals(studied, readable.map("Spanish verbs").metadata.study)
+        assertEquals(studied, readable.records().getValue("$file.json").cards)
+    }
+
+    @Test
+    fun `a map edited, then its details damaged, leaves this device's answers with the map its file comes in as, across syncs and a restart`() = runTest {
+        val phone = Device(phoneId, "Pixel 8").start()
+        val verbs = phone.maps.add("# Spanish verbs\n- Ser\n  - soy\n")
+        val studied = mapOf("ser" to card(box = 2, due = today + 3, at = now - day))
+        phone.maps.saveStudy(verbs, studied)
+        phone.sync.syncNow()
+        val file = phone.map("Spanish verbs").metadata.sync!!.file
+
+        // Edited since that sync, then damaged: the map goes to a file of its own, and its old file comes in as another map.
+        phone.maps.write(verbs, "# Spanish verbs\n- Ser\n  - soy\n  - eres\n", base = phone.maps.read(verbs))
+        File(phone.maps.folder(verbs), METADATA_FILE).writeText("{ not json")
+        val damaged = Device(phoneId, "Pixel 8", phone.settings).start()
+        damaged.sync.syncNow()
+        damaged.sync.syncNow()
+
+        val restarted = Device(phoneId, "Pixel 8", phone.settings).start()
+        restarted.sync.syncNow()
+        val kept = restarted.maps.maps.value!!.single { it.metadata.sync?.file == file }
+
+        assertEquals(2, restarted.maps.maps.value!!.size)
+        assertEquals(studied, kept.metadata.study)
+        assertEquals(studied, restarted.records().getValue("$file.json").cards)
+    }
+
+    @Test
+    fun `this device's own record stays while the map's answers are in a shape this version can't read`() = runTest {
+        val phone = Device(phoneId, "Pixel 8").start()
+        val verbs = phone.maps.add("# Spanish verbs\n- Ser\n  - soy\n")
+        phone.maps.saveStudy(verbs, mapOf("ser" to card(box = 2, due = today + 3, at = now - day)))
+        phone.sync.syncNow()
+        val file = phone.map("Spanish verbs").metadata.sync!!.file
+        val record = folder.study.getValue(phoneId).getValue("$file.json")
+        val details = File(phone.maps.folder(verbs), METADATA_FILE)
+        val fields = Json.parseToJsonElement(details.readText()).jsonObject
+        details.writeText(JsonObject(fields + ("study" to JsonPrimitive("a newer shape"))).toString())
+
+        val restarted = Device(phoneId, "Pixel 8", phone.settings).start()
+        assertNull(restarted.map("Spanish verbs").metadata.study)
+        restarted.sync.syncNow()
+        assertEquals(record.first, folder.study.getValue(phoneId)["$file.json"]?.first)
+    }
+
+    @Test
     fun `a record from a newer Orbit is read for what this one knows, and this device's own keeps what a newer Orbit added`() = runTest {
         val phone = Device(phoneId, "Pixel 8").start()
         val verbs = phone.maps.add("# Spanish verbs\n- Ser\n  - soy\n- Estar\n  - estoy\n")
@@ -356,6 +435,36 @@ class FolderStudyTest {
         assertEquals(card(box = 2, due = today + 3, at = now), phone.records().getValue("$file.json").cards["ser"])
         // The tablet's record is never written by another device.
         assertTrue(folder.study.getValue(tabletId).getValue("$file.json").first.contains("\"streak\":4"))
+    }
+
+    @Test
+    fun `a card a newer Orbit wrote more about in this device's own record keeps it, until it's answered here again`() = runTest {
+        val phone = Device(phoneId, "Pixel 8").start()
+        val verbs = phone.maps.add("# Spanish verbs\n- Ser\n  - soy\n- Estar\n  - estoy\n")
+        val ser = card(box = 1, due = today + 1, at = now - day)
+        val estar = card(box = 0, due = today, at = now - day)
+        phone.maps.saveStudy(verbs, mapOf("ser" to ser, "estar" to estar))
+        phone.sync.syncNow()
+        val file = phone.map("Spanish verbs").metadata.sync!!.file
+
+        // A newer Orbit on this device wrote more about each card in its record, in a format this one still reads.
+        val newer = phone.records().getValue("$file.json").let { record ->
+            record.copy(format = 2, cards = record.cards.mapValues { (_, card) -> card.copy(extras = mapOf("ease" to JsonPrimitive(2.5))) })
+        }
+
+        folder.writeStudyRecord(phoneId, "$file.json", FolderStudy.encode(newer))
+
+        // A sync with no new answer keeps every card's field.
+        phone.sync.syncNow()
+        assertEquals(mapOf("ser" to JsonPrimitive(2.5), "estar" to JsonPrimitive(2.5)), phone.records().getValue("$file.json").cards.mapValues { it.value.extras["ease"] })
+
+        // Ser answered here again starts afresh, as this answer left it; Estar keeps what the newer Orbit wrote.
+        val answered = card(box = 2, due = today + 3, at = now)
+        phone.maps.saveStudy(verbs, mapOf("ser" to answered, "estar" to estar))
+        phone.sync.syncNow()
+        val cards = phone.records().getValue("$file.json").cards
+        assertEquals(answered, cards["ser"])
+        assertEquals(estar.copy(extras = mapOf("ease" to JsonPrimitive(2.5))), cards["estar"])
     }
 
     @Test

@@ -7,8 +7,10 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.Locale
 
@@ -115,6 +117,41 @@ class FolderSyncShorterTest {
         assertEquals("# Trip\n- Lisbon\n- Porto\n- Faro\n", folder.texts[file])
         assertEquals(listOf(trip), phone.maps.maps.value!!.map { it.id })
         assertNull(phone.maps.summary(trip)!!.metadata.sync!!.writing)
+    }
+
+    @Test
+    fun `a private map's first write cut short is written again whole, with no copy`() = runTest {
+        val folder = TestFolder()
+        val phone = Device("phone", folder).start()
+        val trip = phone.maps.add("# Trip\n- Lisbon\n- Porto\n", isPrivate = true)
+        folder.cutNextWrite = true
+        phone.sync.syncNow()
+        assertEquals("# Trip\n- Lis", folder.texts["Trip.md"])
+
+        phone.sync.syncNow()
+
+        assertEquals(mapOf("Trip.md" to "# Trip\n- Lisbon\n- Porto\n"), folder.texts)
+        assertEquals(listOf(trip), phone.maps.maps.value!!.map { it.id })
+        assertTrue(phone.maps.summary(trip)!!.metadata.isPrivate)
+        assertNull(phone.maps.summary(trip)!!.metadata.sync!!.writing)
+    }
+
+    @Test
+    fun `a map whose first write failed before its file was made is written by the next sync, and stays`() = runTest {
+        val folder = TestFolder()
+        val phone = Device("phone", folder).start()
+        val trip = phone.maps.add("# Trip\n- Lisbon\n")
+        folder.failWrites["Trip.md"] = IOException("The folder's app went away")
+        phone.sync.syncNow()
+        assertEquals(emptyMap<String, String>(), folder.texts)
+
+        // Its record names a file that was never there: the map isn't taken for one whose file went.
+        folder.failWrites.clear()
+        phone.sync.syncNow()
+        phone.sync.syncNow()
+
+        assertEquals(mapOf("Trip.md" to "# Trip\n- Lisbon\n"), folder.texts)
+        assertEquals(listOf(trip), phone.maps.maps.value!!.map { it.id })
     }
 
     @Test

@@ -10,6 +10,8 @@
     <string name="map_view_the_picture_in">Ver a imagem de %1$s</string>
     <string name="map_play_the_video_in">Reproduzir o vídeo de %1$s</string>
     <string name="map_more">Mais</string>
+    <string name="map_more_tools">Mais ferramentas</string>
+    <string name="map_more_tools_asking">Mais ferramentas: o assistente tem uma pergunta para você</string>
     <string name="map_presentation_path">Roteiro da apresentação</string>
     <string name="map_rehearse">Ensaiar</string>
     <string name="map_edit_as_text">Editar como texto</string>
@@ -56,6 +58,9 @@
     <!-- Um mapa cujas últimas alterações não couberam no armazenamento do dispositivo -->
     <string name="map_unsaved_title">Suas últimas alterações ainda não foram salvas</string>
     <string name="map_unsaved_body">O armazenamento deste dispositivo está cheio, então elas só estão nesta tela. Libere espaço, e o Orbit vai salvá-las assim que puder.</string>
+    <string name="map_unsaved_aside_title">Uma alteração que você fez ainda não está no histórico</string>
+    <string name="map_unsaved_aside_body">Seu mapa está salvo, mas uma versão que você fez antes de ele mudar em outro lugar só está nesta tela: o armazenamento deste dispositivo está cheio. Libere espaço, e o Orbit vai guardá-la no histórico do mapa assim que puder.</string>
+    <string name="map_unsaved_newer_body">Uma versão mais recente do Orbit guarda agora os mapas deste dispositivo, então isto só está nesta tela. Atualize o Orbit para salvar.</string>
     <string name="map_storage_settings">Configurações de armazenamento</string>
     <string name="map_try_again">Tentar de novo</string>
     <string name="map_saved_after_all">Suas alterações foram salvas.</string>
@@ -67,7 +72,8 @@
     <string name="map_changed_elsewhere">Este mapa mudou em outro lugar enquanto você o editava. Sua versão está no histórico, e Desfazer a traz de volta.</string>
     <string name="map_change_kept_in_history">Este mapa mudou em outro lugar, então sua última alteração está no histórico.</string>
     <string name="map_change_kept_in_trash">Este mapa foi para a lixeira enquanto você o alterava. Sua última alteração está no histórico: restaure o mapa para recuperá-la.</string>
-    <string name="map_change_not_saved">O Orbit não salvou essa alteração porque ela deixaria o mapa vazio. Use Desfazer para revertê-la.</string>
+    <string name="map_change_not_saved">O Orbit não salvou essa alteração porque ela deixaria o mapa vazio. Ele ficou como estava.</string>
+    <string name="map_source_kept_in_history">O Orbit não conseguiu fazer um mapa com esse YAML, então o mapa ficou como estava, e o que você digitou está no histórico.</string>
     <string name="map_deleted_idea">Ideia “%1$s” excluída</string>
     <string name="map_checked_item">Item “%1$s” marcado</string>
     <string name="map_unchecked_item">Item “%1$s” desmarcado</string>
@@ -92,6 +98,7 @@
     <string name="map_moved_the_idea_into_another_idea">A ideia agora está em outra ideia</string>
     <string name="map_picture_unreadable">Não foi possível ler essa imagem.</string>
     <string name="map_live_photo_motion_left_out">O movimento da foto ao vivo era grande demais para guardar, então só a imagem foi adicionada.</string>
+    <string name="map_live_photo_motion_unreadable">Não foi possível copiar o movimento da foto ao vivo, então só a imagem foi adicionada.</string>
     <string name="map_iphone_motion_offer">Veio de um iPhone? Adicione o vídeo gravado junto com ela, e a imagem vira uma foto ao vivo.</string>
     <string name="map_add_its_movie">Adicionar o vídeo</string>
     <string name="map_made_a_live_photo">A imagem agora é uma foto ao vivo</string>
@@ -99,11 +106,20 @@
     <string name="map_picture_idea_gone">A imagem não foi adicionada: a ideia dela não existe mais</string>
     <string name="map_video_idea_gone">O vídeo não foi adicionado: a ideia dele não existe mais</string>
     <string name="map_sound_idea_gone">O áudio não foi adicionado: a ideia dele não existe mais</string>
+    <string name="map_picture_not_added_now">A imagem não foi adicionada: o mapa não pode mudar agora</string>
+    <string name="map_video_not_added_now">O vídeo não foi adicionado: o mapa não pode mudar agora</string>
+    <string name="map_sound_not_added_now">O áudio não foi adicionado: o mapa não pode mudar agora</string>
     <plurals name="map_added_ideas">
         <item quantity="one">%d ideia adicionada</item>
         <item quantity="many">%d ideias adicionadas</item>
         <item quantity="other">%d ideias adicionadas</item>
     </plurals>
+    <plurals name="map_added_ideas_rest_not">
+        <item quantity="one">%d ideia adicionada. O Orbit não conseguiu adicionar o resto do que você ditou.</item>
+        <item quantity="many">%d ideias adicionadas. O Orbit não conseguiu adicionar o resto do que você ditou.</item>
+        <item quantity="other">%d ideias adicionadas. O Orbit não conseguiu adicionar o resto do que você ditou.</item>
+    </plurals>
+    <string name="map_spoken_ideas_not_added">O Orbit não conseguiu adicionar ao mapa o que você ditou.</string>
     <string name="map_path_started_over">O roteiro recomeçou</string>
     <string name="map_picture_not_drawn">O Orbit não conseguiu desenhar essa imagem.</string>
     <!-- O título da página da web do mapa quando o mapa não tem um. -->
@@ -277,6 +293,8 @@
         <item quantity="other">Recolhida, %d ideias</item>
     </plurals>
     <string name="map_fold_its_ideas">Recolher as ideias dela</string>
+    <!-- Quão funda uma ideia está nos tópicos, dito pelos leitores de tela junto ao número quando a linha dela não pode recuar mais: "Nível 24". -->
+    <string name="map_outline_level">Nível %1$d</string>
     <!-- Quantas das tarefas e metas dentro de uma ideia estão concluídas, de quantas. O número de concluídas pode ser 0, que usa a forma "one": por isso "concluídas" em todas. -->
     <plurals name="map_done_of_total">
         <item quantity="one">%1$d/%2$d concluídas</item>
@@ -323,6 +341,9 @@
     <string name="map_history_why_caught">Antes das ideias que você capturou pelo caminho</string>
     <string name="map_history_why_tags">Antes de as etiquetas mudarem</string>
     <string name="map_history_why_renaming">Antes de ser renomeado</string>
+    <string name="map_history_why_linked">Antes de receber um link</string>
+    <string name="map_history_why_assistant">Antes das alterações do assistente</string>
+    <string name="map_history_why_split">Antes de transformar “%1$s” em um mapa próprio</string>
     <!-- O nome de um dispositivo ou de um arquivo. -->
     <string name="map_history_why_from">Antes de uma versão vinda de %1$s</string>
     <string name="map_history_why_from_a_file">Antes de uma versão vinda de um arquivo</string>
@@ -399,6 +420,8 @@
     <string name="map_orbit_reads_it_all">O Orbit lê tudo</string>
     <string name="map_hide">Ocultar</string>
     <string name="map_show">Mostrar</string>
+    <string name="map_source_notes_open">Aberto</string>
+    <string name="map_source_notes_closed">Fechado</string>
     <string name="map_line">Linha %1$d</string>
     <string name="map_source_yaml_rewrites">Editar aqui reescreve todo o markdown do mapa no formato do próprio Orbit: comentários, espaçamentos e o formato das listas e dos títulos não são mantidos.</string>
 
@@ -415,9 +438,9 @@
     <string name="map_drift">Deriva</string>
     <string name="map_drift_description">A órbita gira devagar sozinha</string>
     <plurals name="map_one_turn_every">
-        <item quantity="one">Uma volta a cada %d segundo</item>
-        <item quantity="many">Uma volta a cada %d segundos</item>
-        <item quantity="other">Uma volta a cada %d segundos</item>
+        <item quantity="one">Uma volta a cada %s segundo</item>
+        <item quantity="many">Uma volta a cada %s segundos</item>
+        <item quantity="other">Uma volta a cada %s segundos</item>
     </plurals>
     <string name="map_levels_to_show">Níveis visíveis</string>
     <string name="map_all_levels">Todos</string>

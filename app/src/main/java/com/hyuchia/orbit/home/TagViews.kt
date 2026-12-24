@@ -34,7 +34,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,8 +94,12 @@ fun TagFilter(tags: List<TagCount>, shown: String?, onShow: (String?) -> Unit, o
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManageTagsSheet(tags: List<TagCount>, messages: SnackbarHostState, onRename: (String, String) -> Unit, onRemove: (String) -> Unit, onDismiss: () -> Unit) {
-    var renaming by remember { mutableStateOf<TagCount?>(null) }
-    var removing by remember { mutableStateOf<TagCount?>(null) }
+    // The tag being renamed or taken out, by its name, so its dialog comes back when Android makes Home again: as the tag
+    // is then, if any map still has it.
+    var renamingName by rememberSaveable { mutableStateOf<String?>(null) }
+    var removingName by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun tag(name: String?): TagCount? = name?.let { tags.firstOrNull { tag -> MapTags.key(tag.name) == MapTags.key(it) } }
 
     ModalBottomSheet(
         properties = privateSheetProperties(),
@@ -105,46 +109,46 @@ fun ManageTagsSheet(tags: List<TagCount>, messages: SnackbarHostState, onRename:
         EscapeCloses(onDismiss)
 
         Box {
-            TagRows(tags, onDismiss, onRename = { renaming = it }, onRemove = { removing = it })
+            TagRows(tags, onDismiss, onRename = { renamingName = it.name }, onRemove = { removingName = it.name })
             OrbitSnackbarHost(messages, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
         }
     }
 
-    renaming?.let { tag ->
+    tag(renamingName)?.let { tag ->
         TitleDialog(
             heading = stringResource(R.string.home_rename_tag),
             confirm = stringResource(R.string.common_rename),
             initial = tag.name,
             label = stringResource(R.string.home_tag),
             onConfirm = { name ->
-                renaming = null
+                renamingName = null
 
                 if (name != tag.name) {
                     onRename(tag.name, name)
                 }
             },
-            onDismiss = { renaming = null },
+            onDismiss = { renamingName = null },
         )
     }
 
-    removing?.let { tag ->
+    tag(removingName)?.let { tag ->
         AlertDialog(
-            onDismissRequest = { removing = null },
+            onDismissRequest = { removingName = null },
             title = {
-                EscapeCloses { removing = null }
+                EscapeCloses { removingName = null }
                 Text(pluralStringResource(R.plurals.home_remove_tag_question, tag.count, tag.name, tag.count))
             },
             text = { Text(stringResource(R.string.home_remove_tag_body)) },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        removing = null
+                        removingName = null
                         onRemove(tag.name)
                     },
                 ) { Text(stringResource(R.string.common_remove)) }
             },
             // Enter keeps the tag on its maps.
-            dismissButton = { TextButton(onClick = { removing = null }, modifier = Modifier.focusRequester(rememberDefaultButton())) { Text(stringResource(R.string.common_cancel)) } },
+            dismissButton = { TextButton(onClick = { removingName = null }, modifier = Modifier.focusRequester(rememberDefaultButton())) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 }

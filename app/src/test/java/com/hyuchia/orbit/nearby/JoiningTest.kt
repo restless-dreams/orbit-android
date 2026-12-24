@@ -8,19 +8,25 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
+import java.lang.reflect.Proxy
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.file.Files
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class JoiningTest {
@@ -619,6 +625,85 @@ class JoiningTest {
         joining.replacePin()
         assertEquals(0L, joining.pinLockedOut.value)
         assertEquals(303, join(joining.pin.value!!, "10.0.3.1").status)
+    }
+
+    @Test
+    fun wrongPinsSentAllAtOnceKeepEveryNewDeviceWaitingAsWrongPinsOneAfterAnotherDo() {
+        val joining = Joining("123456", RoomKind.Presentation, JoiningOptions(askNames = false, requirePin = true), template = { asset("join.html") }, words = english)
+        val page: suspend (Member, List<String>) -> Response = { _, _ -> Response.text(200, "in") }
+        val pin = joining.pin.value!!
+        val wrong = if (pin == "0000") "1111" else "0000"
+
+        // Each PIN, as it's compared, waits until the test says: twenty wrong ones from twenty addresses are all being compared at once.
+        val comparing = CountDownLatch(20)
+        val compare = CountDownLatch(1)
+        val field = Joining::class.java.getDeclaredField("currentPin").apply { isAccessible = true }
+        val original = field.get(joining) as MutableStateFlow<*>
+
+        val held = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(MutableStateFlow::class.java)) { _, method, arguments ->
+            if (method.name == "getValue") {
+                comparing.countDown()
+                compare.await()
+            }
+
+            method.invoke(original, *arguments.orEmpty())
+        }
+
+        field.set(joining, held)
+
+        fun join(typed: String, from: String): Int =
+            (runBlocking { joining.serve(post("/123456/join", "pin=$typed", from = from), listOf("join"), page) } as Response.Bytes).status
+
+        val threads = Executors.newFixedThreadPool(21)
+
+        try {
+            val wrongs = (1..20).map { device -> threads.submit<Int> { join(wrong, "10.0.1.$device") } }
+            assertTrue(comparing.await(30, TimeUnit.SECONDS))
+
+            // The right PIN, from a new device, while they're compared: they took every try there was, so it waits too,
+            // never compared.
+            assertEquals(429, threads.submit<Int> { join(pin, "10.0.2.1") }.get(30, TimeUnit.SECONDS))
+
+            compare.countDown()
+            assertEquals(19, wrongs.count { it.get() == 403 })
+            assertEquals(1, wrongs.count { it.get() == 429 })
+            assertEquals(429, join(pin, "10.0.2.1"))
+            assertTrue(joining.members.value.isEmpty())
+        } finally {
+            compare.countDown()
+            threads.shutdownNow()
+        }
+    }
+
+    @Test
+    fun aSharedMapsPageThatCouldNotBeMadeLetsNoOneInSoTryingAgainGetsIn() {
+        // Room for one, and the map's page fails to be made the first time.
+        val joining = Joining("654321", RoomKind.Share, JoiningOptions(askNames = false, limit = 1), template = { asset("join.html") }, words = english)
+        var builds = 0
+
+        val content: suspend (Member, List<String>) -> Response = { _, _ ->
+            builds += 1
+
+            if (builds == 1) {
+                throw IOException("The page could not be written")
+            }
+
+            Response.text(200, "map")
+        }
+
+        assertThrows(IOException::class.java) { runBlocking { joining.serve(get("/654321/"), emptyList(), content) } }
+        assertTrue(joining.members.value.isEmpty())
+
+        // Its page failed: the browser trying again gets in, as the first guest.
+        val page = runBlocking { joining.serve(get("/654321/"), emptyList(), content) } as Response.Bytes
+        assertEquals(200, page.status)
+        assertTrue(page.headers.containsKey("Set-Cookie"))
+        assertEquals(listOf("Guest 1"), joining.members.value.map { it.name })
+
+        // An answer that says it went wrong lets no one in either.
+        val other = Joining("654322", RoomKind.Share, JoiningOptions(askNames = false, limit = 1), template = { asset("join.html") }, words = english)
+        assertEquals(507, runBlocking { other.serve(get("/654322/"), emptyList()) { _, _ -> Response.text(507, "No room") } }.status)
+        assertTrue(other.members.value.isEmpty())
     }
 
     @Test

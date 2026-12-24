@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -118,6 +119,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.map.MapUi
 import com.hyuchia.orbit.map.MapViewModel
+import com.hyuchia.orbit.map.PageProblemNotice
+import com.hyuchia.orbit.map.linkWords
+import com.hyuchia.orbit.map.rememberMapLinkNames
 import com.hyuchia.orbit.media.SoundPlayButton
 import com.hyuchia.orbit.media.of
 import com.hyuchia.orbit.media.soundOf
@@ -274,6 +278,20 @@ fun StudyMode(model: MapViewModel, ui: MapUi, background: Color, map: @Composabl
                         },
                     ),
             )
+
+            // A page that stopped, or didn't load, says so in the map's place, between the bar and the card, with the way to
+            // load it again: the session goes on from the card on screen, its ideas hidden as they were.
+            ui.pageProblem?.let { problem ->
+                val face = with(density) { (if (study.ending == null) cardFaces else summaryFace).toDp() }
+
+                val mapRoom = if (beside) {
+                    PaddingValues(top = aboveMap, bottom = belowPanel, end = PanelBeside + PanelMargin * 2 + besidePanel)
+                } else {
+                    PaddingValues(top = with(density) { topBar.toDp() }, bottom = face + PanelMargin * 2 + belowPanel)
+                }
+
+                PageProblemNotice(problem, onLoadAgain = model::reload, modifier = Modifier.align(Alignment.Center).padding(mapRoom))
+            }
 
             // Answers the storage couldn't take show under the bar until they're written, and the map makes room for them.
             val unsaved = lastOf(ui.answersUnsaved) ?: AnswersUnsaved.Storage
@@ -660,7 +678,13 @@ private fun Back(node: MapNode?, study: Study, model: MapViewModel, short: Boole
                 .semantics { liveRegion = LiveRegionMode.Polite },
         ) {
             Text(node.label(""), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            MarkdownNote(note, plain = node.noteFormat == "plain", onNodeLink = {})
+            MarkdownNote(
+                note,
+                plain = node.noteFormat == "plain",
+                onNodeLink = {},
+                onMapLink = { url -> model.linking.follow(url, node.id, linkWords(note, url)) },
+                mapLinkName = rememberMapLinkNames(model),
+            )
         }
     }
 

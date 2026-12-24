@@ -14,6 +14,7 @@ import com.hyuchia.orbit.data.AppSettings
 import com.hyuchia.orbit.data.LockedCover
 import com.hyuchia.orbit.theme.LocalAppSettings
 import com.hyuchia.orbit.theme.OrbitTheme
+import com.hyuchia.orbit.waitRunningMainUntil
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -64,7 +65,7 @@ class HomePrivateMapsTest {
         compose.setContent {
             CompositionLocalProvider(LocalAppSettings provides AppSettings(dynamicColor = false, storageNoteDismissed = true, hideLockedPrivateMaps = hiding)) {
                 OrbitTheme(dark = false) {
-                    HomeScreen(onOpen = {}, onPresent = {}, onStudy = {}, onNewMap = {}, onImported = {}, onSettings = {}, onTrash = {}, onSend = {})
+                    HomeScreen(onOpen = {}, onPresent = {}, onStudy = {}, onNewMap = {}, onImporting = {}, onSettings = {}, onTrash = {}, onSend = {})
                 }
             }
         }
@@ -112,13 +113,13 @@ class HomePrivateMapsTest {
         compose.waitUntil(timeoutMillis = SLOW_WORK) { shows("Secret journal") }
 
         deleteAsTheyLock("Secret journal")
-        compose.waitUntil(timeoutMillis = SLOW_WORK) { app.container.maps.trash.value.any { it.title == "Secret journal" } }
+        compose.waitRunningMainUntil(timeoutMillis = SLOW_WORK) { app.container.maps.trash.value.any { it.title == "Secret journal" } }
         compose.waitUntil(timeoutMillis = SLOW_WORK) { shows("Deleted a private map") }
         assertFalse(shows("Secret journal"))
 
         // Its Undo still brings it back.
         compose.onNodeWithText("Undo").performClick()
-        compose.waitUntil(timeoutMillis = SLOW_WORK) { app.container.maps.maps.value.orEmpty().any { it.outline.title == "Secret journal" } }
+        compose.waitRunningMainUntil(timeoutMillis = SLOW_WORK) { app.container.maps.maps.value.orEmpty().any { it.outline.title == "Secret journal" } }
     }
 
     @Test
@@ -133,7 +134,7 @@ class HomePrivateMapsTest {
         assertFalse(shows("Secret journal"))
 
         compose.onNodeWithText("Undo").performClick()
-        compose.waitUntil(timeoutMillis = SLOW_WORK) { app.container.maps.maps.value.orEmpty().any { it.outline.title == "Secret journal" } }
+        compose.waitRunningMainUntil(timeoutMillis = SLOW_WORK) { app.container.maps.maps.value.orEmpty().any { it.outline.title == "Secret journal" } }
     }
 
     @Test
@@ -155,7 +156,7 @@ class HomePrivateMapsTest {
         compose.waitUntil(timeoutMillis = SLOW_WORK) { shows("Secret journal") }
 
         deleteAsTheyLock("Secret journal")
-        compose.waitUntil(timeoutMillis = SLOW_WORK) { app.container.maps.trash.value.any { it.title == "Secret journal" } }
+        compose.waitRunningMainUntil(timeoutMillis = SLOW_WORK) { app.container.maps.trash.value.any { it.title == "Secret journal" } }
         compose.waitUntil(timeoutMillis = SLOW_WORK) { shows("Deleted “📓 Journal”") }
         assertFalse(shows("Secret journal"))
     }
@@ -168,7 +169,7 @@ class HomePrivateMapsTest {
         compose.waitUntil(timeoutMillis = SLOW_WORK) { shows("Secret journal") }
 
         deleteAsTheyLock("Secret journal")
-        compose.waitUntil(timeoutMillis = SLOW_WORK) { app.container.maps.trash.value.any { it.title == "Secret journal" } }
+        compose.waitRunningMainUntil(timeoutMillis = SLOW_WORK) { app.container.maps.trash.value.any { it.title == "Secret journal" } }
         compose.waitForIdle()
         assertFalse(shows("Deleted"))
         assertFalse(shows("Secret journal"))

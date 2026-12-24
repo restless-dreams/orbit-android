@@ -33,4 +33,24 @@ class ListeningTest {
         assertEquals(emptyList<String>(), ideasFrom("  ", Locale.ENGLISH))
         assertEquals(emptyList<String>(), ideasFrom(" . ", Locale.ENGLISH))
     }
+
+    @Test
+    fun anAbbreviationEndsNoIdeaAndKeepsItsFullStop() {
+        assertEquals(listOf("Call Dr. Smith tomorrow", "Confirm Friday"), ideasFrom("Call Dr. Smith tomorrow. Confirm Friday", Locale.ENGLISH))
+        assertEquals(listOf("Lunch with Mrs. Lee at 1 p.m."), ideasFrom("lunch with Mrs. Lee at 1 p.m.", Locale.ENGLISH))
+        assertEquals(listOf("Book the U.S. trip", "Pack"), ideasFrom("book the U.S. trip. pack.", Locale.ENGLISH))
+        assertEquals(listOf("Ver a la Dra. Pérez", "Llamar a la Sra. Ruiz"), ideasFrom("ver a la Dra. Pérez. llamar a la Sra. Ruiz", Locale.forLanguageTag("es-MX")))
+        assertEquals(listOf("Passar na Av. Paulista", "Falar com o Sr."), ideasFrom("passar na Av. Paulista. falar com o Sr.", Locale.forLanguageTag("pt-BR")))
+    }
+
+    @Test
+    fun aWordThatOnlyLooksLikeAnAbbreviationStillEndsItsIdea() {
+        assertEquals(listOf("Comprar pan", "Llamar a Ana"), ideasFrom("comprar pan. llamar a Ana", Locale.forLanguageTag("es")))
+        assertEquals(listOf("Say no", "Go home"), ideasFrom("Say no. Go home.", Locale.ENGLISH))
+    }
+
+    @Test
+    fun aNewLineAlwaysEndsAnIdea() {
+        assertEquals(listOf("Call Dr.", "Smith"), ideasFrom("Call Dr.\nSmith", Locale.ENGLISH))
+    }
 }

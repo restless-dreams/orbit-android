@@ -15,6 +15,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hyuchia.orbit.OrbitApplication
 import com.hyuchia.orbit.map.PanelFrame
 import com.hyuchia.orbit.media.FullScreenWindow
+import com.hyuchia.orbit.waitRunningMainUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -80,7 +81,7 @@ class ShortcutsOverWindowsTest {
             }
         }
 
-        compose.waitUntil(timeoutMillis = 10_000) { window != null }
+        compose.waitRunningMainUntil(timeoutMillis = 10_000) { window != null }
         compose.waitForIdle()
     }
 

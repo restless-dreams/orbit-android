@@ -12,6 +12,7 @@ import java.io.IOException
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.nio.file.Files
+import java.util.concurrent.Executor
 
 class CrashLogTest {
     private val folder: File = Files.createTempDirectory("orbit-crashes").toFile()
@@ -41,6 +42,31 @@ class CrashLogTest {
         assertFalse(report.contains("Lisbon"))
         assertFalse(report.contains("lisbon"))
         assertFalse(report.contains("Beach"))
+    }
+
+    @Test
+    fun `troubles that weren't crashes are kept, the latest twenty, and each report carries them`() {
+        val log = CrashLog(folder, about, hidden = { listOf("Trip to Lisbon") }, clock = { now }, writing = Executor(Runnable::run))
+
+        repeat(25) { count ->
+            now += 1_000
+            log.note("Job mapTool got no answer after $count s")
+        }
+
+        // A line quoting what it shouldn't is masked as a crash's message is, and only its first line kept.
+        log.note("Job snapshot of 'Trip to Lisbon' at /data/user/0/maps/trip/map.md\n- Beach day")
+        val notes = log.notes()
+
+        assertEquals(20, notes.size)
+        assertEquals("2025-10-09T08:53:27Z Job mapTool got no answer after 6 s", notes.first())
+        assertEquals("2025-10-09T08:53:45Z Job snapshot of \"…\" at …", notes.last())
+        assertTrue(notes.none { it.contains("Lisbon") || it.contains("Beach") })
+
+        // A note isn't a crash: nothing is offered, until one comes, and its report carries the notes.
+        assertNull(log.unseen())
+        val report = log.record("main", IllegalStateException("broken")).readText()
+        assertTrue(report.endsWith("\nRecent troubles:\n${notes.joinToString("\n")}\n"))
+        assertEquals(1, log.reports().size)
     }
 
     @Test

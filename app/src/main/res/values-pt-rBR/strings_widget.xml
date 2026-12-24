@@ -18,4 +18,5 @@
     <string name="widget_shown_now">Exibido agora</string>
     <string name="widget_show_map">Mostrar %1$s</string>
     <string name="widget_open_orbit">Abrir o Orbit</string>
+    <string name="widget_map_not_kept">O Orbit não conseguiu salvar qual mapa este widget mostra. O armazenamento deste dispositivo está cheio?</string>
 </resources>

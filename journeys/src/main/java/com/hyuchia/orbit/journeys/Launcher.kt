@@ -3,21 +3,27 @@ package com.hyuchia.orbit.journeys
 import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
+import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.Direction
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiObject2
 import com.hyuchia.orbit.journeys.Phone.device
 import com.hyuchia.orbit.journeys.Phone.eventually
 import com.hyuchia.orbit.journeys.Phone.fling
+import com.hyuchia.orbit.journeys.Phone.gone
 import com.hyuchia.orbit.journeys.Phone.hideKeyboard
 import com.hyuchia.orbit.journeys.Phone.keyboardShows
 import com.hyuchia.orbit.journeys.Phone.longPress
+import com.hyuchia.orbit.journeys.Phone.onThePage
 import com.hyuchia.orbit.journeys.Phone.shell
 import com.hyuchia.orbit.journeys.Phone.shows
+import com.hyuchia.orbit.journeys.Phone.tap
+import com.hyuchia.orbit.journeys.Phone.whereItStays
 import java.util.regex.Pattern
 
 /**
@@ -39,10 +45,76 @@ object Launcher {
     /** A widget's size in the list, such as "3 × 2", beside its name. */
     private val size = Pattern.compile("\\d+ × \\d+")
 
-    /** Goes to the home screen, and waits for it. */
+    /** The launcher's home screen: its pages of icons and widgets. */
+    private fun workspace(): BySelector = By.res(Pattern.compile(".*:id/workspace")).pkg(name)
+
+    /** The launcher's list of every app. */
+    private fun appList(): BySelector = By.res(Pattern.compile(".*:id/apps_view")).pkg(name)
+
+    /**
+     * Whether the launcher's list of apps is up. Pixel's launcher leaves it out of the screen while it's down;
+     * Launcher3 keeps it under the home screen, with only its top showing at the bottom.
+     */
+    private fun appListUp(): Boolean = try {
+        device.findObject(appList())?.visibleBounds?.let { it.top < device.displayHeight / 2 } == true
+    } catch (_: StaleObjectException) {
+        // Laid out anew as it was read: read again.
+        appListUp()
+    }
+
+    /** What TalkBack is offered on the home screen to open the list of apps, where the launcher offers it (Pixel's). */
+    private val appsListAction = Pattern.compile("apps list", Pattern.CASE_INSENSITIVE)
+
+    /**
+     * Goes to the home screen, and waits for it. The launcher comes back as it was left: with its list of apps up, as
+     * a journey before left it, Home brings that back, and only the next Home goes on to the home screen.
+     */
     fun home() {
         device.pressHome()
-        shows(By.pkg(name), "the home screen")
+
+        eventually("the launcher, back in front") {
+            declineAppSuggestions()
+            device.hasObject(workspace()) || appListUp()
+        }
+
+        if (appListUp()) {
+            device.pressHome()
+        }
+
+        eventually("the launcher's home screen") { device.hasObject(workspace()) && !appListUp() }
+    }
+
+    /**
+     * Declines the app suggestions Pixel's launcher offers over the home screen once a few apps were opened from it,
+     * "Get app suggestions on the bottom row of your Home screen", as people turn them down: No thanks. Until then,
+     * the home screen is under it.
+     */
+    private fun declineAppSuggestions() {
+        if (!device.hasObject(By.textStartsWith("Get app suggestions on the bottom row").pkg(name))) {
+            return
+        }
+
+        device.findObject(By.text("No thanks").pkg(name))?.click()
+        Log.w("Journeys", "Declined the launcher's app suggestions")
+    }
+
+    /**
+     * Opens the launcher's list of apps from the home screen: as TalkBack is offered it there, "Apps list", where the
+     * launcher offers it (Pixel's), and else as people do, a swipe up (Launcher3 on Android 10). A busy launcher can
+     * take a swipe for a long press, when its moves reach it late after the finger went down, and open the home
+     * screen's menu instead.
+     */
+    fun openAppList() {
+        home()
+        val offered = withAction(appsListAction) { true }
+
+        if (offered != null) {
+            offered.performAction(offered.actionList.first { appsListAction.matcher(it.label ?: "").matches() }.id)
+        } else {
+            fling(device.displayWidth / 2, device.displayHeight * 4 / 5, device.displayWidth / 2, device.displayHeight / 5)
+        }
+
+        eventually("the launcher's list of apps") { appListUp() }
     }
 
     /**
@@ -103,21 +175,40 @@ object Launcher {
     }
 
     /**
-     * Shows Orbit's shortcuts as people bring them up: a long press on Orbit's icon among the launcher's apps, a swipe
-     * up from the home screen away, found with the search both launchers have atop them, wherever Orbit's icon is in
-     * the list.
+     * Shows Orbit's shortcuts as people bring them up: a long press on Orbit's icon among the launcher's apps
+     * ([openAppList]), found with the search both launchers have atop them, wherever Orbit's icon is in the list. The
+     * results move as they settle, so it's pressed once it stays where it is, as a finger waits for it to.
      */
     fun openOrbitShortcuts() {
-        home()
-        fling(device.displayWidth / 2, device.displayHeight * 4 / 5, device.displayWidth / 2, device.displayHeight / 5)
+        openAppList()
         shows(By.clazz("android.widget.EditText").pkg(name), "the search atop the launcher's apps").click()
         Orbit.type("Orbit")
-        val icon = shows(By.clazz("android.widget.TextView").text("Orbit").pkg(name), "Orbit among the launcher's apps").visibleCenter
-        longPress(icon.x, icon.y, "Orbit's shortcuts") { device.hasObject(By.text(newMap).pkg(name)) }
+        val icon = whereItStays(By.clazz("android.widget.TextView").text("Orbit").pkg(name), "Orbit among the launcher's apps")
+        longPress(icon.centerX(), icon.centerY(), "Orbit's shortcuts") { device.hasObject(By.text(newMap).pkg(name)) }
     }
 
     /** Orbit's own shortcut for a new map, by its long label, or its short one where the long one doesn't fit. */
     private val newMap = Pattern.compile("Start a new map|New map")
+
+    /** Pixel's launcher's lesson on a tablet's taskbar, which it shows over the first app opened from it. */
+    private val taskbarLesson: BySelector get() = By.text("Slow-swipe up to show the Taskbar").pkg(name)
+
+    /**
+     * Waits until the map Orbit opened from the launcher has drawn `idea` in its middle. On a fresh tablet, Pixel's
+     * launcher shows the first app opened from it with a lesson on its taskbar over it, which nothing under it can be
+     * read through until something outside it is touched: it's put away as people do, with a tap above it.
+     */
+    fun mapOpened(idea: String) {
+        eventually("the map drawn, or the launcher's lesson over it") { device.hasObject(taskbarLesson) || onThePage("${Orbit.ADD_TO} $idea") != null }
+
+        if (device.hasObject(taskbarLesson)) {
+            // The lesson rises from the taskbar: above it, in the middle of the map's top bar, a tap does nothing else.
+            tap(device.displayWidth / 2, device.displayHeight / 10)
+            gone(taskbarLesson, "the launcher's lesson on its taskbar")
+        }
+
+        Orbit.drawn(idea)
+    }
 
     /**
      * A part of the home screen with nothing on it, well clear of its icons and widgets, as the launcher lays them

@@ -100,4 +100,6 @@
     <string name="ui_color_darker">Darker</string>
     <string name="ui_color_hex_code">Hex code</string>
     <string name="ui_color_hex_code_help">6 digits, 0 to 9 and A to F</string>
+    <!-- A picture an AI's answer names, shown as a link to it rather than loaded, when it has no words of its own. -->
+    <string name="ui_picture">Picture</string>
 </resources>

@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hyuchia.orbit.data.CrashLog
 import com.hyuchia.orbit.data.CrashReport
 import com.hyuchia.orbit.theme.OrbitTheme
+import com.hyuchia.orbit.waitRunningMainUntil
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,7 +65,7 @@ class CrashCardTest {
         show(report)
 
         compose.onNodeWithText("Delete").performClick()
-        compose.waitUntil(WAIT_MILLISECONDS) { done }
+        compose.waitRunningMainUntil(WAIT_MILLISECONDS) { done }
 
         assertFalse(report.file.exists())
         assertNull(crashes.unseen())
@@ -77,7 +78,7 @@ class CrashCardTest {
         show(report)
 
         compose.onNodeWithText("Delete").performClick()
-        compose.waitUntil(WAIT_MILLISECONDS) { said.isNotEmpty() }
+        compose.waitRunningMainUntil(WAIT_MILLISECONDS) { said.isNotEmpty() }
 
         assertEquals(listOf("Orbit couldn’t delete the crash report. It’s still on this device."), said)
         assertFalse(done)
@@ -90,7 +91,7 @@ class CrashCardTest {
         show(undeletable())
 
         compose.onNodeWithText("Eliminar").performClick()
-        compose.waitUntil(WAIT_MILLISECONDS) { said.isNotEmpty() }
+        compose.waitRunningMainUntil(WAIT_MILLISECONDS) { said.isNotEmpty() }
 
         assertEquals(listOf("Orbit no pudo eliminar el informe del fallo. Sigue en este dispositivo."), said)
     }

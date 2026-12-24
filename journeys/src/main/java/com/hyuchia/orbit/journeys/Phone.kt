@@ -1,14 +1,18 @@
 package com.hyuchia.orbit.journeys
 
 import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
+import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.StaleObjectException
@@ -19,6 +23,7 @@ import org.junit.rules.TestRule
 import org.junit.runner.Description
 import org.junit.runners.model.Statement
 import java.io.File
+import java.util.regex.Pattern
 
 /** Orbit's application id, the same in both builds. */
 const val ORBIT = "com.hyuchia.orbit"
@@ -38,10 +43,40 @@ object Phone {
     /** How long a screen that has drawn nothing new has stopped moving. */
     private const val STILL_MILLISECONDS = 500L
 
+    /** How long each look for something lasts before the journeys look at what else is on screen. */
+    private const val LOOK_MILLISECONDS = 2_000L
+
+    /** Android's own dialogs, such as the one for an app that isn't responding. */
+    private const val ANDROID = "android"
+
+    private const val LOG_TAG = "Journeys"
+
+    /** The tutorial Pixel's launcher shows on a tablet over the first app opened from it. */
+    private val TASKBAR_TUTORIAL = Pattern.compile("Slow-swipe up to show the Taskbar")
+
+    /** The title of Android's dialog for an app that stopped responding: "System UI isn't responding". */
+    private val NOT_RESPONDING = Pattern.compile(".+ isn.t responding")
+
+    /**
+     * What `dumpsys input_method` says of the keyboard: Android's input method service, whether it has asked the
+     * keyboard app to come up (its first "mInputShown"); the keyboard app, whether it's bringing its keys up and
+     * whether its window shows; and on Android 14 and later, how many requests to show or hide it are on their way.
+     */
+    private val INPUT_SHOWN = Regex("""\bmInputShown=(true|false)""")
+
+    private val SHOW_INPUT_REQUESTED = Regex("""\bmShowInputRequested=(true|false)""")
+
+    private val DECOR_VIEW_VISIBLE = Regex("""\bmDecorViewVisible=(true|false)""")
+
+    private val LIVE_REQUESTS = Regex("""\bmLiveEntries: (\d+) elements""")
+
     /** A fling's moves, and the time between them (ms): a tenth of a second in all. */
     private const val FLING_STEPS = 10
 
     private const val FLING_STEP = 10L
+
+    /** How long a finger rests where a drag took it before it lifts: long past when a list takes it for stopped. */
+    private const val REST_MILLISECONDS = 300L
 
     val device: UiDevice by lazy {
         // Orbit's map moves now and then, and the screen is never idle for long: the journeys wait for what they
@@ -56,26 +91,73 @@ object Phone {
     fun shell(command: String): String = device.executeShellCommand(command)
 
     /** Waits until something matching `selector` shows, and returns it; fails saying what didn't come. */
-    fun shows(selector: BySelector, what: String = selector.toString(), timeout: Long = PATIENCE): UiObject2 =
-        device.wait(Until.findObject(selector), timeout) ?: throw AssertionError("Waited ${timeout / 1_000} seconds for $what")
+    fun shows(selector: BySelector, what: String = selector.toString(), timeout: Long = PATIENCE): UiObject2 {
+        var found: UiObject2? = null
+
+        eventually(what, timeout) {
+            found = device.wait(Until.findObject(selector), LOOK_MILLISECONDS)
+            found != null
+        }
+
+        return found!!
+    }
 
     /** Waits until nothing matching `selector` shows. */
     fun gone(selector: BySelector, what: String = selector.toString(), timeout: Long = PATIENCE) {
-        if (device.wait(Until.gone(selector), timeout) != true) {
-            throw AssertionError("Waited ${timeout / 1_000} seconds for $what to go")
-        }
+        eventually("$what to go", timeout) { device.wait(Until.gone(selector), LOOK_MILLISECONDS) == true }
     }
 
-    /** Waits until `condition` holds, checking a few times a second. */
+    /**
+     * Waits until `condition` holds, checking a few times a second. A look the phone itself cuts short counts as not
+     * yet: Android 10 can throw from its own code as it hands UiAutomator the screen's windows while the launcher
+     * pins a widget, say. So does another app's "isn't responding" dialog, closed on the way ([closeAppsNotResponding]).
+     */
     fun eventually(what: String, timeout: Long = PATIENCE, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeout
+        var cutShort: RuntimeException? = null
 
-        while (!condition()) {
+        while (true) {
+            val holds = try {
+                closeAppsNotResponding()
+                closeTaskbarTutorial()
+                condition()
+            } catch (exception: RuntimeException) {
+                cutShort = exception
+                false
+            }
+
+            if (holds) {
+                return
+            }
+
             if (System.currentTimeMillis() > deadline) {
-                throw AssertionError("Waited ${timeout / 1_000} seconds for $what")
+                throw AssertionError("Waited ${timeout / 1_000} seconds for $what", cutShort)
             }
 
             Thread.sleep(250)
+        }
+    }
+
+    /**
+     * Answers the dialog Android shows when another app stops responding, as people do, and says which app in the
+     * log: on a busy emulator, System UI or the launcher can hang for a while, and their dialog stands over Orbit.
+     * System UI is waited for, since closing it would take the shade and Quick Settings away mid-journey, and any
+     * other app is closed. Orbit not responding fails the journey.
+     */
+    fun closeAppsNotResponding() {
+        val dialog = device.findObject(By.text(NOT_RESPONDING).pkg(ANDROID)) ?: return
+        val title = dialog.text ?: return
+
+        if (title.startsWith("Orbit ")) {
+            throw AssertionError(title)
+        }
+
+        if (title.startsWith("System UI ")) {
+            Log.w(LOG_TAG, "Waited for another app: $title")
+            device.findObject(By.res("android:id/aerr_wait"))?.click()
+        } else {
+            Log.w(LOG_TAG, "Closed another app: $title")
+            device.findObject(By.res("android:id/aerr_close"))?.click()
         }
     }
 
@@ -87,14 +169,14 @@ object Phone {
      * afresh from the WebView: UiAutomator's cache of a WebView's nodes can stay as they were before the page drew,
      * for good, once the WebView is laid out again (the phone turned) or made anew (Orbit's process started again).
      * A screen reader is told of every change; a test isn't. A field isn't looked in: the words typed in a planet
-     * are there before anything holds them.
+     * are there before anything holds them. Only a node whose place on screen is `where` counts.
      */
-    fun onThePage(text: String): Rect? {
+    fun onThePage(text: String, where: (Rect) -> Boolean = { true }): Rect? {
         val automation = InstrumentationRegistry.getInstrumentation().getUiAutomation(Configurator.getInstance().uiAutomationFlags)
-        return automation.windows.mapNotNull { it.root }.firstNotNullOfOrNull { root -> findInWebViews(root, text, inWebView = false) }
+        return automation.windows.mapNotNull { it.root }.firstNotNullOfOrNull { root -> findInWebViews(root, text, where, inWebView = false) }
     }
 
-    private fun findInWebViews(node: AccessibilityNodeInfo, text: String, inWebView: Boolean): Rect? {
+    private fun findInWebViews(node: AccessibilityNodeInfo, text: String, where: (Rect) -> Boolean, inWebView: Boolean): Rect? {
         val within = inWebView || (node.className?.toString() == "android.webkit.WebView" && node.packageName?.toString() == ORBIT)
 
         // Inside the WebView, each node is asked for again rather than taken from the cache.
@@ -104,32 +186,69 @@ object Phone {
 
         // An idea off the map's orbit is still in its outline for screen readers, with no place on screen.
         if (within && node.text?.toString() == text) {
-            return Rect().also(node::getBoundsInScreen)
+            Rect().also(node::getBoundsInScreen).takeIf(where)?.let { return it }
         }
 
-        return (0 until node.childCount).firstNotNullOfOrNull { index -> node.getChild(index)?.let { findInWebViews(it, text, within) } }
+        return (0 until node.childCount).firstNotNullOfOrNull { index -> node.getChild(index)?.let { findInWebViews(it, text, where, within) } }
     }
 
-    /** Waits until the map's page shows something with exactly this text, and returns where it is. */
-    fun showsOnThePage(text: String, what: String = "\"$text\" on the map's page", timeout: Long = PATIENCE): Rect {
-        val deadline = System.currentTimeMillis() + timeout
-
-        while (System.currentTimeMillis() < deadline) {
-            onThePage(text)?.let { return it }
-            Thread.sleep(250)
-        }
-
-        return onThePage(text) ?: throw AssertionError("Waited ${timeout / 1_000} seconds for $what")
+    /** Words read on screen: what they say, the app whose window they're in, and whether they're on a web page there. */
+    class Seen(val words: String, val app: String?, val onAPage: Boolean) {
+        override fun toString() = "\"$words\" ($app${if (onAPage) ", on a page" else ""})"
     }
 
     /**
-     * Taps what `selector` finds once two readings a moment apart find it in the same place: a keyboard coming up
-     * moves a sheet's buttons, and a tap aimed before it moved would land elsewhere. Each reading finds it afresh,
-     * and one Orbit has made again since it was found (a list beside the map on a tablet starts afresh once the
-     * panes stop moving) is found again on the screen as it is now (see [forgetWhatWasSeen]); it's tapped once,
-     * where it stayed.
+     * Every word on screen now, in every window Android lets accessibility services read, Orbit's and Android's
+     * alike: each node's text, description, hint, pane title and state, read afresh from its app ([onThePage] says
+     * why), the map's page and the fields in it included. What a screen reader could read anywhere on the screen. A
+     * window that something of Android's covers whole, as the screen lock's prompt covers Orbit's, isn't among them.
+     */
+    fun everythingOnScreen(): List<Seen> {
+        val automation = InstrumentationRegistry.getInstrumentation().getUiAutomation(Configurator.getInstance().uiAutomationFlags)
+        val seen = mutableListOf<Seen>()
+        automation.windows.mapNotNull { it.root }.forEach { root -> wordsIn(root, root.packageName?.toString(), onAPage = false, seen) }
+        return seen
+    }
+
+    private fun wordsIn(node: AccessibilityNodeInfo, app: String?, onAPage: Boolean, seen: MutableList<Seen>) {
+        // A node gone since it was found has nothing more to read, and neither have the nodes it held.
+        if (!node.refresh()) {
+            return
+        }
+
+        val page = onAPage || node.className?.toString() == "android.webkit.WebView"
+
+        listOfNotNull(node.text, node.contentDescription, node.hintText, node.paneTitle, node.tooltipText, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) node.stateDescription else null)
+            .map { it.toString() }
+            .filter { it.isNotBlank() }
+            .mapTo(seen) { Seen(it, app, page) }
+
+        (0 until node.childCount).forEach { index -> node.getChild(index)?.let { wordsIn(it, app, page, seen) } }
+    }
+
+    /** Waits until the map's page shows something with exactly this text, where `where` says, and returns where it is. */
+    fun showsOnThePage(text: String, what: String = "\"$text\" on the map's page", timeout: Long = PATIENCE, where: (Rect) -> Boolean = { true }): Rect {
+        var found: Rect? = null
+        eventually(what, timeout) { onThePage(text, where).also { found = it } != null }
+        return found!!
+    }
+
+    /**
+     * Taps what `selector` finds once it stays where it is ([whereItStays]): a keyboard coming up moves a sheet's
+     * buttons, and a tap aimed before it moved would land elsewhere. It's tapped once, where it stayed.
      */
     fun tapWhenStill(selector: BySelector, what: String = selector.toString()) {
+        val stayed = whereItStays(selector, what)
+        tap(stayed.centerX(), stayed.centerY())
+    }
+
+    /**
+     * Where what `selector` finds is once two readings a moment apart find it in the same place, as a finger waits
+     * for what it aims at to stop moving. Each reading finds it afresh, and one an app has made again since it was
+     * found (a list beside the map on a tablet starts afresh once the panes stop moving, a launcher's search results
+     * as they settle) is found again on the screen as it is now (see [forgetWhatWasSeen]).
+     */
+    fun whereItStays(selector: BySelector, what: String = selector.toString()): Rect {
         var before: Rect? = null
 
         eventually("$what to stay where it is") {
@@ -145,7 +264,91 @@ object Phone {
             (now != null && now == before).also { before = now }
         }
 
-        before?.let { tap(it.centerX(), it.centerY()) }
+        return before!!
+    }
+
+    /**
+     * Closes the tutorial Pixel's launcher shows on a tablet over the first app opened from it, "Slow-swipe up to show
+     * the Taskbar", as people close it: a tap beside it, above its box, which it takes for itself. It shows once per
+     * launcher, whenever a journey first leaves the launcher for Orbit, over everything Orbit shows.
+     */
+    fun closeTaskbarTutorial() {
+        val tutorial = device.findObject(By.text(TASKBAR_TUTORIAL)) ?: return
+        val above = tutorial.visibleBounds.top / 2
+        Log.w(LOG_TAG, "Closed the launcher's tutorial: ${tutorial.text}")
+        tap(device.displayWidth / 2, above)
+
+        if (device.wait(Until.gone(By.text(TASKBAR_TUTORIAL)), PATIENCE) != true) {
+            throw AssertionError("A tap beside it didn't close the launcher's tutorial \"${tutorial.text}\"")
+        }
+    }
+
+    /**
+     * Where what `selector` finds is on screen, found and read in one look: an app that redraws it between the two has
+     * it found again, on the screen as it is now ([forgetWhatWasSeen]). What may still be moving, as a launcher's search
+     * results are as they settle, is found where it stays instead ([whereItStays]).
+     */
+    fun centerOf(selector: BySelector, what: String = selector.toString()): Point {
+        var center: Point? = null
+
+        eventually(what) {
+            center = try {
+                device.findObject(selector)?.visibleCenter
+            } catch (_: StaleObjectException) {
+                forgetWhatWasSeen()
+                null
+            }
+
+            center != null
+        }
+
+        return center!!
+    }
+
+    /**
+     * Scrolls `list` down a finger's drag at a time ([drag]), until what `selector` finds shows whole above the
+     * phone's bars, and returns it; fails saying what didn't come once a drag moves nothing, at the list's end. Each
+     * drag starts and stops where the list shows above the bars: Android 10's navigation bar, with its three buttons,
+     * lies over the foot of a sheet Orbit draws edge to edge, and a drag started there, as UiAutomator's own scroll
+     * starts one, moves the bar instead; something found under the bar would be tapped through it. Each drag goes
+     * three quarters of the way across what shows, so nothing taller than the last quarter goes by unseen, and the
+     * screen is read afresh after it ([forgetWhatWasSeen]): Orbit doesn't tell UiAutomator what scrolled into view.
+     */
+    fun scrollDownTo(list: UiObject2, selector: BySelector, what: String): UiObject2 {
+        val bars = aboveTheBars()
+        var before: List<Pair<String?, Rect>>? = null
+
+        while (true) {
+            forgetWhatWasSeen()
+            device.findObject(selector)?.takeIf { it.visibleBounds.bottom <= bars }?.let { return it }
+            // What the list shows, and where, to tell a drag that moved it from one that met its end.
+            val now = list.findObjects(By.text(Pattern.compile(".+"))).map { it.text to it.visibleBounds }
+
+            if (now == before) {
+                throw AssertionError("Scrolled to the end without $what above the phone's bars")
+            }
+
+            before = now
+            val bounds = list.visibleBounds
+            val middle = (bounds.top + minOf(bounds.bottom, bars)) / 2
+            val reach = (minOf(bounds.bottom, bars) - bounds.top) * 3 / 8
+            drag(bounds.centerX(), middle + reach, bounds.centerX(), middle - reach)
+        }
+    }
+
+    /**
+     * Where the phone's own windows at the bottom of the screen start, over Orbit's: its navigation bar (three
+     * buttons, a gesture's handle or a tablet's taskbar) and the keyboard. The screen's bottom when there are none.
+     */
+    private fun aboveTheBars(): Int {
+        val automation = InstrumentationRegistry.getInstrumentation().getUiAutomation(Configurator.getInstance().uiAutomationFlags)
+        val bottom = maxOf(device.displayHeight, automation.windows.maxOfOrNull { window -> Rect().also(window::getBoundsInScreen).bottom } ?: 0)
+
+        return automation.windows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_SYSTEM || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            .map { Rect().also(it::getBoundsInScreen) }
+            .filter { it.bottom >= bottom && it.top > bottom / 2 }
+            .minOfOrNull { it.top } ?: bottom
     }
 
     /**
@@ -228,6 +431,25 @@ object Phone {
     }
 
     /**
+     * Drags a finger from (fromX, fromY) to (toX, toY) as a fling does ([fling]), and rests it there a moment before
+     * it lifts: what it moves goes as far as the finger took it and no further, a list without flying on, a sheet to
+     * where it's let go, and then to whichever of its stops is nearer (a sheet partway up, taken less than halfway to
+     * the top, goes back down).
+     */
+    fun drag(fromX: Int, fromY: Int, toX: Int, toY: Int) {
+        val down = SystemClock.uptimeMillis()
+        touch(MotionEvent.ACTION_DOWN, down, down, fromX, fromY)
+
+        for (step in 1..FLING_STEPS) {
+            touch(MotionEvent.ACTION_MOVE, down, down + step * FLING_STEP, fromX + (toX - fromX) * step / FLING_STEPS, fromY + (toY - fromY) * step / FLING_STEPS)
+        }
+
+        // The rest before it lifts, as a finger that has stopped: nothing between the moves and the lift waits on Orbit.
+        SystemClock.sleep(REST_MILLISECONDS)
+        touch(MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis(), toX, toY)
+    }
+
+    /**
      * Sends a finger's event on the touch screen to whichever app is there, without waiting for it to take it: a
      * finger, as UiAutomator's own taps say, which a page sees as a pointer of type "touch".
      */
@@ -257,19 +479,89 @@ object Phone {
         }
     }
 
-    /** Whether the keyboard is on screen. */
+    /**
+     * Whether the keyboard is on screen, as Android tells UiAutomator of the windows there: half a second or more
+     * after the keyboard is up on a busy emulator, and a while after it's gone. It says a keyboard waited for is there
+     * to type on, never what a key pressed now goes to: [keyboardUp] does.
+     */
     fun keyboardShows(): Boolean {
         val automation = InstrumentationRegistry.getInstrumentation().getUiAutomation(Configurator.getInstance().uiAutomationFlags)
         return automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
     }
 
-    /** Puts the keyboard away with Back, as people do, when it's on screen; Back does nothing else then. */
+    /**
+     * Whether the keyboard is up, once it has finished coming up or going ([Keyboard.settled]), which this waits
+     * for: what decides whether a Back pressed now puts the keyboard away or goes to the app under it. A keyboard
+     * still coming up can take a Back meant for the field it came up for.
+     */
+    fun keyboardUp(): Boolean {
+        var up = false
+
+        eventually("the keyboard to finish coming up or going") {
+            val now = keyboard()
+            up = now?.up == true
+            now?.settled == true
+        }
+
+        return up
+    }
+
+    /** Whether the keyboard has gone, or never came, and isn't on its way. */
+    fun keyboardGone(): Boolean = keyboard()?.let { it.settled && !it.up } == true
+
+    /** Puts the keyboard away with Back, as people do, when it's up ([keyboardUp]); Back does nothing else then. */
     fun hideKeyboard() {
-        if (keyboardShows()) {
+        if (keyboardUp()) {
             device.pressBack()
-            eventually("the keyboard to go") { !keyboardShows() }
+            eventually("the keyboard to go") { keyboardGone() }
         }
     }
+
+    /**
+     * The keyboard as Android and the keyboard app say it is, read from Android's input method service (`dumpsys
+     * input_method`), or null while they don't say (the keyboard app answers once it has done what it's doing: on a
+     * busy emulator, it can take longer than Android waits).
+     */
+    fun keyboard(): Keyboard? {
+        val said = shell("dumpsys input_method")
+        val asked = INPUT_SHOWN.find(said)?.groupValues?.get(1)?.toBoolean() ?: return null
+        val requested = SHOW_INPUT_REQUESTED.find(said)?.groupValues?.get(1)?.toBoolean() ?: return null
+        val visible = DECOR_VIEW_VISIBLE.find(said)?.groupValues?.get(1)?.toBoolean() ?: return null
+        val up = requested || visible
+        val onTheirWay = LIVE_REQUESTS.find(said)?.groupValues?.get(1)?.toInt()
+
+        val settled = when {
+            // The keyboard app has its keys up without Android asking for them: Android has told it to go, and it
+            // hasn't yet, or it was read a moment after Android, as it came up.
+            up && !asked -> false
+
+            // Android 14 and later follow each request to show or hide the keyboard to its end: shown, hidden, or
+            // turned down.
+            onTheirWay != null -> onTheirWay == 0
+
+            // Earlier ones don't: Android has asked the keyboard app to come up, and it has, or, on a phone with keys
+            // of its own, it doesn't.
+            else -> up == asked || hasKeysOfItsOwn()
+        }
+
+        Log.i(LOG_TAG, "The keyboard: asked for $asked, up $up, requests on their way ${onTheirWay ?: "untold"}")
+        return Keyboard(asked, up, settled)
+    }
+
+    /** The keyboard, as [keyboard] reads it. */
+    class Keyboard(
+        /** Whether Android has asked the keyboard app to come up for an app's field, and not to go since. */
+        val asked: Boolean,
+
+        /** Whether the keyboard app has its keys up, or is bringing them up: a Back that reaches it puts them away. */
+        val up: Boolean,
+
+        /** Whether it has finished coming up or going: no request to show or hide it is still on its way. */
+        val settled: Boolean,
+    )
+
+    /** Whether the phone has keys of its own, built in or plugged in: its keyboard app doesn't come up for a field then. */
+    fun hasKeysOfItsOwn(): Boolean = context.resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
 
     /**
      * Forgets the nodes the journeys have read, so the next search reads the screen as it is. Compose tells of its

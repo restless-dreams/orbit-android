@@ -42,7 +42,7 @@ class ExportPanelTest {
 
         // The page has room for the small sound alone, beside a memo that goes clean, and for no motion: the big
         // sound and the motion stay on this device with the others past its room, and the page's row counts them there.
-        val named = uncleaned.named(Format.WebPage, chosen, sounds = setOf("sound-small.wav", "memo-clean.mp4"), motions = emptySet())
+        val named = uncleaned.named(Format.WebPage, chosen, PageInside(pictures = setOf("picture-1.jpg"), sounds = setOf("sound-small.wav", "memo-clean.mp4")))
         assertEquals(Uncleaned(pictures = setOf("picture-1.jpg"), sounds = setOf("sound-small.wav")), named)
         assertEquals(
             listOf("A picture and a sound go as they are, with where they were taken or recorded."),
@@ -50,7 +50,7 @@ class ExportPanelTest {
         )
 
         // Not chosen, they stay for what can't be taken out of them, as in every way out.
-        val unchosen = uncleaned.named(Format.WebPage, emptySet(), sounds = emptySet(), motions = emptySet())
+        val unchosen = uncleaned.named(Format.WebPage, emptySet(), PageInside())
         assertEquals(uncleaned.inPage, unchosen)
         assertEquals(
             listOf("A live photo and 2 sounds stay on this device: Orbit can't take out where they were taken or recorded."),
@@ -58,7 +58,23 @@ class ExportPanelTest {
         )
 
         // A zip has room for all of them, and a drawing or paper carries only pictures.
-        assertEquals(uncleaned, uncleaned.named(Format.Zip, chosen, emptySet(), emptySet()))
-        assertEquals(Uncleaned(pictures = setOf("picture-1.jpg")), uncleaned.named(Format.Pdf, chosen, emptySet(), emptySet()))
+        assertEquals(uncleaned, uncleaned.named(Format.Zip, chosen, PageInside()))
+        assertEquals(Uncleaned(pictures = setOf("picture-1.jpg")), uncleaned.named(Format.Pdf, chosen, PageInside(pictures = setOf("picture-1.jpg"))))
+    }
+
+    @Test
+    fun `a picture chosen to go as it is but past a page's room isn't named as going, on the page nor on paper, nor is its motion`() {
+        val uncleaned = Uncleaned(pictures = setOf("picture-1.jpg", "picture-2.jpg"), motions = setOf("picture-1-motion.mp4"))
+        val chosen = uncleaned.names
+        // The page plans room for the second picture only: the first, a live photo, stays out with its motion.
+        val page = PageInside(pictures = setOf("picture-2.jpg"))
+
+        val named = uncleaned.named(Format.WebPage, chosen, page)
+        assertEquals(Uncleaned(pictures = setOf("picture-2.jpg")), named)
+        assertEquals(listOf("A picture goes as it is, with where it was taken."), uncleanedLines(named, chosen, words, Icons.Outlined.PhoneAndroid).map { it.text })
+        assertEquals(Uncleaned(pictures = setOf("picture-2.jpg")), uncleaned.named(Format.Pdf, chosen, page))
+
+        // A zip takes both, as it takes every file.
+        assertEquals(uncleaned, uncleaned.named(Format.Zip, chosen, page))
     }
 }

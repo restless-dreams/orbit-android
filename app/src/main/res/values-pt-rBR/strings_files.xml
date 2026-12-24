@@ -18,6 +18,11 @@
         <item quantity="many">%d arquivos não foram adicionados: a ideia deles não existe mais</item>
         <item quantity="other">%d arquivos não foram adicionados: a ideia deles não existe mais</item>
     </plurals>
+    <plurals name="files_not_added_now">
+        <item quantity="one">%d arquivo não foi adicionado: o mapa não pode mudar agora</item>
+        <item quantity="many">%d arquivos não foram adicionados: o mapa não pode mudar agora</item>
+        <item quantity="other">%d arquivos não foram adicionados: o mapa não pode mudar agora</item>
+    </plurals>
     <string name="files_copying">Copiando %1$s…</string>
     <!-- Never 0: only while more files follow. -->
     <plurals name="files_left">

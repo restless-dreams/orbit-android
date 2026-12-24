@@ -9,7 +9,9 @@
 #     its commit, whose short form can be longer in another clone, so its Orbit version and map format too.
 #
 # Another Bun bundles the same source differently, Orbit's or the pages': pages built with one fail CI's check, and a
-# check made with one says pages built right don't match.
+# check made with one says pages built right don't match. Each build runs its scripts with further Buns (bun run
+# build runs bun run build:js, say), found on PATH, where `mise exec` puts its Bun behind any the shell's PATH has ahead
+# of mise's own (~/.bun/bin, say): so each build has its Bun first on PATH, and checks that Buns it starts are that one.
 #
 #   scripts/check-pages.sh [commit] [orbit]
 #   scripts/check-pages.sh                      # HEAD, with Orbit from GitHub
@@ -87,6 +89,32 @@ bun_of() {
     echo "$version"
 }
 
+# Runs a command with the Bun of this version (1.4.3, say) first on PATH, for the command and every Bun it starts,
+# once that Bun says it's that version, and that the Bun it starts is too. mise installs it when it isn't yet.
+with_bun() {
+    local version=$1 bin
+    shift
+    quietly mise install "bun@$version"
+    bin=$(mise where "bun@$version")/bin
+
+    local found
+    found=$(PATH="$bin:$PATH" bun --version)
+
+    if [ "$found" != "$version" ]; then
+        echo "Bun $version from mise says it's $found." >&2
+        return 1
+    fi
+
+    found=$(PATH="$bin:$PATH" bun -e 'console.log(Bun.spawnSync(["bun", "--version"]).stdout.toString().trim())')
+
+    if [ "$found" != "$version" ]; then
+        echo "Bun $version, first on PATH, starts Bun $found for the commands it runs." >&2
+        return 1
+    fi
+
+    PATH="$bin:$PATH" "$@"
+}
+
 git -C "$repository" worktree add --quiet --detach "$work/app" "$checked"
 app=$work/app
 pages_bun=$(bun_of "$app/web/package.json")
@@ -117,10 +145,10 @@ GIT_LFS_SKIP_SMUDGE=1 git -C "$work/orbit" -c advice.detachedHead=false checkout
 orbit_bun=$(bun_of "$work/orbit/package.json")
 
 echo "Building Orbit $orbit_commit with Bun $orbit_bun, from $orbit"
-(cd "$work/orbit" && quietly mise exec "bun@$orbit_bun" -- bun install --frozen-lockfile && quietly mise exec "bun@$orbit_bun" -- bun run build)
+(cd "$work/orbit" && with_bun "$orbit_bun" quietly bun install --frozen-lockfile && with_bun "$orbit_bun" quietly bun run build)
 
 echo "Building the pages of $short with Bun $pages_bun"
-(cd "$app/web" && quietly mise exec "bun@$pages_bun" -- bun install --frozen-lockfile && ORBIT_PATH="$work/orbit" quietly mise exec "bun@$pages_bun" -- bun run build)
+(cd "$app/web" && with_bun "$pages_bun" quietly bun install --frozen-lockfile && ORBIT_PATH="$work/orbit" with_bun "$pages_bun" quietly bun run build)
 
 # This checkout's comparison, which an older commit may not have.
 if ! "$scripts/compare-pages.sh" "$app"; then

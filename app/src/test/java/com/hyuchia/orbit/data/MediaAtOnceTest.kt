@@ -297,7 +297,8 @@ class MediaAtOnceTest {
         )
 
         assertKept(listOf(first, second), added)
-        assertFalse(firstTake.exists() || secondTake.exists())
+        // Each take stays, its only copy until its idea has the memo: the one who recorded it lets it go then.
+        assertTrue(firstTake.isFile && secondTake.isFile)
     }
 
     @Test

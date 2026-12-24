@@ -9,6 +9,7 @@ const SCRIPT = join(import.meta.dir, '../scripts/compare-pages.sh');
 const ORBIT_JSON = 'app/src/main/assets/map/orbit.json';
 const BRIDGE = 'app/src/main/assets/map/bridge.js';
 const PROTOCOL = 'app/src/test/resources/page-protocol.json';
+const MAP_TOOLS = 'app/src/main/assets/map/map-tools.json';
 
 /** What web/build.ts writes into orbit.json: the Orbit the pages are built with, and the newest map format it reads. */
 interface OrbitBuild {
@@ -51,6 +52,7 @@ const committed = (): string => {
   writeOrbitJson(checkout, BUILT);
   write(checkout, BRIDGE, 'export const bridge = 1;\n');
   write(checkout, PROTOCOL, '[]\n');
+  write(checkout, MAP_TOOLS, '{"definitions":[]}\n');
   git(checkout, 'init', '--quiet');
   git(checkout, 'add', '.');
   git(checkout, 'commit', '--quiet', '--message', 'The pages');
@@ -87,6 +89,21 @@ describe('comparing the pages a build wrote with the commit\'s', () => {
 
     expect(same).toBe(false);
     expect(said).toContain(PROTOCOL);
+  });
+
+  test('map tools written differently differ, and ones the commit doesn\'t have yet', () => {
+    const changed = committed();
+    write(changed, MAP_TOOLS, '{"definitions":[{"name":"read_map"}]}\n');
+    const unknown = committed();
+    git(unknown, 'rm', '--quiet', '--cached', MAP_TOOLS);
+    git(unknown, 'commit', '--quiet', '--message', 'Without the map tools');
+
+    for (const checkout of [changed, unknown]) {
+      const { same, said } = compare(checkout);
+
+      expect(same).toBe(false);
+      expect(said).toContain(MAP_TOOLS);
+    }
   });
 
   test('an Orbit version other than the commit\'s differs', () => {

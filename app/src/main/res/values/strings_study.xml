@@ -3,6 +3,7 @@
 <resources>
     <!-- Starting a session, in a map's menu, on its card on Home, and in the keyboard shortcuts. -->
     <string name="study_study">Study</string>
+    <string name="study_map_in_trash">This map is in the trash. Restore it to study it.</string>
 
     <!-- The bar at the top: where the session is (%1$d of %2$d cards), and what TalkBack says of it. -->
     <string name="study_position">%1$d of %2$d</string>

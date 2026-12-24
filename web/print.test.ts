@@ -136,4 +136,32 @@ describe('withoutPicturesLeftOut', () => {
       pageAt('http://localhost');
     }
   });
+
+  test('keeps a picture from the web whose address runs through a media folder where the page is', () => {
+    // The page on a site, beside a folder of that site's own pictures, which a map can show by their whole address.
+    pageAt('https://maps.example/guides/trip.html');
+
+    try {
+      const layout = document.createElement('div');
+      layout.innerHTML = [
+        '<figure class="orbit-print__media"><img class="orbit-print__image" src="https://maps.example/guides/media/present.jpg" alt=""><figcaption>Present</figcaption></figure>',
+        '<figure class="orbit-print__media"><img class="orbit-print__image" src="//maps.example/guides/media/elsewhere.jpg" alt=""><figcaption>Elsewhere</figcaption></figure>',
+        '<figure class="orbit-print__media"><img class="orbit-print__image" src="/guides/media/rooted.jpg" alt=""><figcaption>Rooted</figcaption></figure>',
+        '<figure class="orbit-print__media"><img class="orbit-print__image" src="media/street.heic" alt=""><figcaption>The street</figcaption></figure>',
+        '<figure class="orbit-print__media"><img class="orbit-print__image" src="./media/river.jpg" alt=""><figcaption>The river</figcaption></figure>',
+      ].join('');
+
+      withoutPicturesLeftOut(layout);
+
+      // Only the map's own pictures that stayed on the phone, still where its folder put them, are left out.
+      expect(Array.from(layout.querySelectorAll('img')).map((image) => image.getAttribute('src'))).toEqual([
+        'https://maps.example/guides/media/present.jpg',
+        '//maps.example/guides/media/elsewhere.jpg',
+        '/guides/media/rooted.jpg',
+      ]);
+      expect(layout.textContent).toBe('PresentElsewhereRooted');
+    } finally {
+      pageAt('http://localhost');
+    }
+  });
 });

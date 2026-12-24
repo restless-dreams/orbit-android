@@ -10,16 +10,21 @@ import com.hyuchia.orbit.data.StarterMap
 import com.hyuchia.orbit.data.StarterMaps
 import com.hyuchia.orbit.data.TestMedia
 import com.hyuchia.orbit.page.AppTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -106,5 +111,29 @@ class SharedMapPageTest {
         assertTrue(entries(zip).getValue("map.md").decodeToString().startsWith("# Trip"))
         assertEquals(200, browser.get("/${share.code}/").status)
         assertEquals(listOf("Guest 1"), share.joining.members.value.map { it.name })
+    }
+
+    @Test
+    fun `what an earlier launch left goes before a new share makes anything, so nothing the share makes goes with it`() = runBlocking<Unit> {
+        // Orbit starts again: what the last launch left is still going as a computer asks for a share's page.
+        host.stop()
+        val pages = File(context.cacheDir, "shared-pages").apply { mkdirs() }
+        val left = File(pages, "earlier.html").apply { writeText("a page the last launch made") }
+        val tidying = CompletableDeferred<Unit>()
+        host = NearbyHost(context, maps, scope, anyone, english, listenOn = { null }, tidying = { tidying.await() })
+        host.start(accepting = false)
+        val id = maps.add("# Trip\n\n- Lisbon\n")
+        val share = host.share(id, AppTheme(dark = false, tokens = emptyMap()))
+        val page = async(Dispatchers.IO) { Browser(host.port).get("/${share.code}/") }
+
+        // The page waits for them to go: nothing is made beside them meanwhile.
+        assertNull(withTimeoutOrNull(2_000) { page.await() })
+        assertEquals(listOf(left.name), pages.list().orEmpty().toList())
+
+        tidying.complete(Unit)
+        assertEquals(200, page.await().status)
+        assertFalse(left.exists())
+        assertEquals(1, pages.list().orEmpty().size)
+        assertEquals(200, Browser(host.port).get("/${share.code}/").status)
     }
 }

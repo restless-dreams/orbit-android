@@ -62,6 +62,8 @@
 
     <!-- Showing the presentation in browsers on the local network. -->
     <string name="present_connect_to_the_wifi">Connect this device to the room\'s Wi-Fi, or turn on its hotspot and connect the laptop to it, then come back here.</string>
+    <!-- On a network that gives this device no address to type, as a Wi-Fi with IPv6 alone. -->
+    <string name="present_no_address_here">On this network, this device has no address others can type, as on a Wi-Fi with IPv6 alone. Turn on its hotspot and connect the laptop to it, then come back here.</string>
     <string name="present_open_in_a_browser">On a laptop, a TV\'s browser or the phones in the room, on the same Wi-Fi, open:</string>
     <!-- What TalkBack hears for the QR code under the address, here and in Open on a computer. -->
     <string name="present_qr_code_for_address">QR code for this address</string>

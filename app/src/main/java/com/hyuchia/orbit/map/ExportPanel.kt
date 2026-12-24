@@ -1,6 +1,8 @@
 package com.hyuchia.orbit.map
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -71,21 +73,30 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyuchia.orbit.Logs
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.Words
 import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.AsTheyAreFiles
+import com.hyuchia.orbit.data.DocumentNotKept
+import com.hyuchia.orbit.data.DocumentNotPutBack
+import com.hyuchia.orbit.data.DocumentOpener
 import com.hyuchia.orbit.data.FileChanged
+import com.hyuchia.orbit.data.KeptCopies
+import com.hyuchia.orbit.data.MapSummary
 import com.hyuchia.orbit.data.MediaSummary
+import com.hyuchia.orbit.data.OutOfPage
 import com.hyuchia.orbit.data.OutgoingMedia
 import com.hyuchia.orbit.data.OutputFailed
 import com.hyuchia.orbit.data.Uncleaned
+import com.hyuchia.orbit.data.saveIntoDocument
 import com.hyuchia.orbit.page.MapPrinter
 import com.hyuchia.orbit.page.PictureRequest
 import com.hyuchia.orbit.page.PrintRequest
 import com.hyuchia.orbit.page.ViewMode
 import com.hyuchia.orbit.page.findActivity
+import com.hyuchia.orbit.privacy.PrivateView
 import com.hyuchia.orbit.rememberWords
 import com.hyuchia.orbit.theme.LocalAppSettings
 import com.hyuchia.orbit.theme.mapTheme
@@ -102,11 +113,14 @@ import com.hyuchia.orbit.ui.shareMapFile
 import com.hyuchia.orbit.ui.thisDeviceIcon
 import com.hyuchia.orbit.ui.uncleanedLines
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The system's save screen, with the type Android knows for the name's
@@ -151,10 +165,12 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
     val scope = rememberCoroutineScope()
     var framing by rememberSaveable { mutableStateOf(Framing.View) }
     var background by rememberSaveable { mutableStateOf(true) }
-    var working by remember { mutableStateOf<Format?>(null) }
-    // A file made to save while the save screen is open, in the cache: its format, and where it is. Kept as the window
-    // is made again, as it is when the phone turns while the save screen is open.
-    var saving by rememberSaveable { mutableStateOf<Pair<Format, String>?>(null) }
+    // One way out at a time, from making its file to saving it where the person chose.
+    val work = rememberSaveable(saver = ExportWork.Saver) { ExportWork() }
+    val keptCopies = context.container.keptCopies
+    // A file saved into the document the person chose goes on as Export or the map closes; it's said here while Export is open.
+    val exportSaves = context.container.exportSaves
+    val savingNow by exportSaves.saving.collectAsStateWithLifecycle()
     // Why the last file in a format couldn't be made, saved or copied, said in its row until the next try.
     var problem by rememberSaveable { mutableStateOf<Pair<Format, Int>?>(null) }
     // The format last copied, said in its row before Android 13, which says so itself from then on.
@@ -199,13 +215,11 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
     val chosen = answers.chosenIn(uncleaned)
     val media by produceState(MediaSummary(), ui.revision, uncleaned, chosen) { value = model.mediaSummary(leavingOut = uncleaned.names - chosen) }
     val clean by produceState(MediaSummary(), ui.revision, uncleaned) { value = model.mediaSummary(leavingOut = uncleaned.names) }
-    // The sounds and live photos' motions a web page of the map carries inside, with those of `chosen`: the rest stay here.
-    val soundsInPage by produceState(emptySet<String>(), ui.revision, answers) { value = model.soundsInPage(answers) }
-    val motionsInPage by produceState(emptySet<String>(), ui.revision, answers) { value = model.motionsInPage(answers) }
+    // The pictures, sounds and live photos' motions a web page of the map carries inside, with those of `chosen`, planned
+    // as the page is: up to 100 MiB of pictures as they go, and 25 MiB each of sounds and motions. The rest stay here.
+    val page by produceState(PageInside(), ui.revision, uncleaned, answers) { value = model.pageInside(context, answers, leavingOut = uncleaned.names - chosen) }
     // A zip past what older versions of Orbit open says to update Orbit wherever it's opened.
-    val pastOlderZips by produceState(false, ui.revision) { value = model.pastOlderZips() }
-    // A web page carries up to 100 MiB of the map's pictures: the rest stay here, as its sounds and motions past theirs do.
-    val picturesOutOfPage by produceState(0, ui.revision) { value = model.picturesOutOfPage() }
+    val pastOlderZips by produceState(false, ui.revision, uncleaned, chosen) { value = model.pastOlderZips(leavingOut = uncleaned.names - chosen) }
     // A YAML map's own text is its YAML, and its markdown is Orbit's writing of it.
     val yaml by produceState(false, ui.revision) { value = model.isYaml() }
 
@@ -291,24 +305,49 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
     }
 
     val saver = rememberLauncherForActivityResult(SaveDocument()) { uri: Uri? ->
-        val (format, path) = saving ?: return@rememberLauncherForActivityResult
-        saving = null
+        val (format, path) = work.saveAnswered() ?: return@rememberLauncherForActivityResult
         val file = File(path)
 
-        scope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                try {
-                    uri == null || save(context, uri, file)
-                } finally {
-                    forgetExport(file)
-                }
-            }
+        if (uri == null) {
+            forgetExport(file)
+            work.done()
+            return@rememberLauncherForActivityResult
+        }
 
-            if (!saved) {
-                problem = format to R.string.export_could_not_save
+        // Its row says it's at work while what's there is copied aside and the file goes in, which can take a while on a cloud drive.
+        val resolver = context.contentResolver
+        val map = model.id
+        val isPrivate = model.isPrivate()
+
+        // The save screen stays open as private maps lock: a private map that locked meanwhile saves nothing.
+        val privateMaps = context.container.privateMaps
+        val maps = context.container.maps
+        val hides = { hidesAsItSaves(maps.summary(map), privateMaps.view.value, map, isPrivate) }
+
+        val started = exportSaves.start(ExportSaves.Saving(map, format)) {
+            try {
+                save(resolver, uri, file, keptCopies, map, isPrivate, hides = hides)
+            } finally {
+                forgetExport(file)
             }
         }
+
+        work.done()
+
+        if (!started) {
+            forgetExport(file)
+            problem = format to R.string.export_could_not_save
+        }
     }
+
+    // How a save ended, said in its row while Export is open; over the map once it's closed.
+    DisposableEffect(exportSaves, model.id) {
+        val stop = exportSaves.listen(model.id) { ended -> ended.problem?.let { problem = ended.format to it } }
+        onDispose { stop() }
+    }
+
+    /** Whether `format`'s way out can start: none other is under way here, nor saving. */
+    fun begin(format: Format): Boolean = exportSaves.saving.value == null && work.start(format)
 
     /**
      * Makes the map in `format` and shares or saves it, with the files of
@@ -317,15 +356,18 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
      * and started again: once, after which it says it couldn't be made.
      */
     fun go(format: Format, share: Boolean, files: AsTheyAreFiles, again: Boolean) {
+        if (!begin(format)) {
+            return
+        }
+
         scope.launch {
             problem = null
             copied = null
-            working = format
 
             val file = try {
                 made(format, files)
             } catch (changed: FileChanged) {
-                working = null
+                work.done()
 
                 if (again) {
                     problem = format to R.string.export_could_not_make
@@ -336,10 +378,14 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
                 return@launch
             }
 
-            working = null
-            file ?: return@launch
+            if (file == null) {
+                work.done()
+                return@launch
+            }
 
             if (share) {
+                work.done()
+
                 // A private map that locked while its file was made opens nothing, and its file goes.
                 try {
                     shareMapFile(context, model.id, file, format.mimeType, title)
@@ -350,10 +396,20 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
                 }
             } else if (!context.container.privateMaps.hidesNow(model.id)) {
                 // The save screen shows the file's name, the map's: not for a private map that locked while its file was made.
-                saving = format to file.path
-                saver.launch(file.name)
+                work.awaitSave(format, file.path)
+
+                try {
+                    saver.launch(file.name)
+                } catch (missing: ActivityNotFoundException) {
+                    Logs.warn("OrbitExport", "No save screen to save the ${format.extension} with", missing)
+                    work.saveAnswered()
+                    forgetExport(file)
+                    work.done()
+                    problem = format to R.string.export_could_not_save
+                }
             } else {
                 forgetExport(file)
+                work.done()
             }
         }
     }
@@ -366,13 +422,15 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
      * person answered about it is asked about again, once, as [go] does.
      */
     fun startPrinting(activity: Activity, request: PrintRequest, files: AsTheyAreFiles, again: Boolean = false) {
-        scope.launch {
-            working = Format.Pdf
+        if (!begin(Format.Pdf)) {
+            return
+        }
 
+        scope.launch {
             val page = try {
                 model.printPage(context, printTheme, request, files)
             } catch (changed: FileChanged) {
-                working = null
+                work.done()
 
                 if (again) {
                     model.printFailed()
@@ -384,7 +442,7 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
             }
 
             if (page == null) {
-                working = null
+                work.done()
                 model.printFailed()
                 return@launch
             }
@@ -394,12 +452,12 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
 
             if (!goes()) {
                 page.delete()
-                working = null
+                work.done()
                 return@launch
             }
 
             MapPrinter.print(activity, model.pageTitle(context), page, goes) { printing, missing ->
-                working = null
+                work.done()
 
                 if (!printing && goes()) {
                     model.printFailed()
@@ -421,21 +479,24 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
         // A private map that locks while its text is made puts nothing on the clipboard, however quickly it's unlocked again.
         val locks = model.locks()
 
+        if (!begin(format)) {
+            return
+        }
+
         scope.launch {
             problem = null
             copied = null
-            working = format
 
             val copying = try {
                 text(format)
             } catch (failed: IOException) {
                 Logs.warn("OrbitExport", "Couldn't make the map's ${format.extension} to copy", failed)
-                working = null
+                work.done()
                 problem = format to R.string.export_could_not_make
                 return@launch
             }
 
-            working = null
+            work.done()
 
             if (copying == null) {
                 problem = format to couldNotMake(format, ui.readOnly, yaml)
@@ -485,18 +546,20 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
                 val label = stringResource(format.label)
                 val named = stringResource(format.named)
                 val failure = problem?.takeIf { it.first == format }?.second
-                val busy = working == format
+                // Every way waits while one is under way, which shows in its own row.
+                val busy = work.working != null || work.saving != null || savingNow != null
+                val atWork = work.working == format || savingNow == ExportSaves.Saving(model.id, format)
                 ListRow(
                     headline = { Text(label) },
                     supporting = {
                         Column {
                             Text(stringResource(format.description))
 
-                            carries(format, media, !uncleaned.isEmpty, PageCarries(soundsInPage.size, motionsInPage.size, picturesOutOfPage, files = clean.files + uncleaned.files.size), words, device, pastOlderZips).forEach { line ->
+                            carries(format, media, !uncleaned.isEmpty, PageCarries(page, files = clean.files + uncleaned.files.size), words, device, pastOlderZips).forEach { line ->
                                 WhatGoes(line.text, line.icon, line.goes, Modifier.padding(top = 4.dp))
                             }
 
-                            uncleanedLines(uncleaned.named(format, chosen, soundsInPage, motionsInPage), chosen, words, device).forEach { line ->
+                            uncleanedLines(uncleaned.named(format, chosen, page), chosen, words, device).forEach { line ->
                                 WhatGoes(line.text, line.icon, line.goes, Modifier.padding(top = 4.dp))
                             }
 
@@ -532,7 +595,7 @@ fun ExportPanel(model: MapViewModel, ui: MapUi) {
                                         ExportButton(R.string.export_share, Icons.Outlined.Share.takeIf { icons }, stringResource(R.string.export_share_format, named), enabled = !busy) { run(format, share = true) }
                                     }
 
-                                    if (busy) {
+                                    if (atWork) {
                                         LoadingIndicator(Modifier.size(32.dp))
                                     }
                                 }
@@ -620,24 +683,33 @@ private fun Uncleaned.carried(format: Format): Uncleaned = when (format) {
 
 /**
  * The files that can't go clean that a way out's row names ([uncleanedLines]):
- * those it would carry ([carried]), but a sound or a live photo's motion
- * that was chosen to go as it is (`chosen`) and is past a page's room. A page
- * carries `sounds` and `motions`, those that fit, so one past its room goes
- * no more than the map's other sounds and motions past it: it's counted with
- * what stays on this device rather than named as going.
+ * those it would carry ([carried]), but one chosen to go as it is (`chosen`)
+ * that a web page or a print leaves out, as `page` plans it: a picture past
+ * its room, a sound or a live photo's motion past theirs, or a motion whose
+ * picture stays out. It goes no more than the map's other files past the
+ * page's room, so it's counted with what stays on this device rather than
+ * named as going.
  */
-internal fun Uncleaned.named(format: Format, chosen: Set<String>, sounds: Set<String>, motions: Set<String>): Uncleaned {
+internal fun Uncleaned.named(format: Format, chosen: Set<String>, page: PageInside): Uncleaned {
     val carried = carried(format)
 
-    if (format != Format.WebPage) {
-        return carried
+    return when (format) {
+        Format.WebPage -> carried.copy(
+            pictures = carried.pictures.filterTo(HashSet()) { it !in chosen || it in page.pictures },
+            sounds = carried.sounds.filterTo(HashSet()) { it !in chosen || it in page.sounds },
+            motions = carried.motions.filterTo(HashSet()) { it !in chosen || it in page.motions },
+        )
+        Format.Pdf -> carried.copy(pictures = carried.pictures.filterTo(HashSet()) { it !in chosen || it in page.pictures })
+        else -> carried
     }
-
-    return carried.copy(
-        sounds = carried.sounds.filterTo(HashSet()) { it !in chosen || it in sounds },
-        motions = carried.motions.filterTo(HashSet()) { it !in chosen || it in motions },
-    )
 }
+
+/**
+ * What a web page of the map carries inside it, by name, and what of the
+ * rest that goes stays out of it (`out`), as the page plans it
+ * ([MapViewModel.pageInside]); a print carries its pictures.
+ */
+data class PageInside(val pictures: Set<String> = emptySet(), val sounds: Set<String> = emptySet(), val motions: Set<String> = emptySet(), val out: OutOfPage = OutOfPage())
 
 /**
  * The view a picture of the map shows for `framing`, beyond this view, which
@@ -664,18 +736,18 @@ internal fun printRequest(framing: Framing, mode: String, focus: String?, opensI
 /**
  * What goes with the map in `format`, beyond its description, when it has
  * pictures, videos or audio of its own: all of it in a zip; in a page, the
- * pictures, with the live photos' motions (`motionsInPage`) and the sounds
- * (`soundsInPage`) that fit; the pictures in a print; and only the text in
+ * pictures, live photos' motions and sounds that fit (`page`); the pictures
+ * that fit in a print; and only the text in
  * markdown, YAML and OPML. `media` counts what goes clean or as it is; the
  * map's other files (`uncleaned`) have lines of their own.
  */
 /**
- * What a web page of the map carries of what goes with it: how many of its
- * sounds and motions go inside, and how many of its pictures stay out. Its
- * ideas' `files` all stay out, as they do of a print: the page and the
- * paper name them, without them.
+ * What a web page of the map carries of what goes with it, as it plans it
+ * (`inside`): its sounds and motions inside, and its pictures and motions
+ * that stay out, its pictures on paper too. Its ideas' `files` all stay
+ * out, as they do of a print: the page and the paper name them, without them.
  */
-private class PageCarries(val sounds: Int, val motions: Int, val picturesOut: Int, val files: Int = 0)
+private class PageCarries(val inside: PageInside, val files: Int = 0)
 
 private fun carries(format: Format, media: MediaSummary, uncleaned: Boolean, page: PageCarries, words: Words, device: ImageVector, pastOlderZips: Boolean): List<Carried> {
     if (media.isEmpty && !uncleaned) {
@@ -688,19 +760,25 @@ private fun carries(format: Format, media: MediaSummary, uncleaned: Boolean, pag
             Carried(words.string(R.string.sharing_zip_past_older_orbits), goes = false, Icons.Outlined.SystemUpdate).takeIf { pastOlderZips },
         )
         Format.WebPage -> {
-            val picturesOut = page.picturesOut.coerceIn(0, media.pictures)
-            // A live photo whose picture stays out takes its motion with it: the motions left are among the pictures that go.
-            val motions = page.motions.coerceAtMost(media.motions)
+            val picturesOut = page.inside.out.pictures.coerceIn(0, media.pictures)
+            // A live photo whose picture stays out takes its motion with it: the motions that go, and stay, are of pictures that go.
+            val motions = page.inside.motions.size.coerceAtMost(media.motions)
+            val sounds = page.inside.sounds.size.coerceAtMost(media.audio)
 
             listOfNotNull(
-                MediaWords.inside(media.copy(pictures = media.pictures - picturesOut, videos = 0, audio = page.sounds, motions = motions), words)?.let { Carried(it, goes = true, Icons.Outlined.AttachFile) },
-                MediaWords.staysHere(media.copy(pictures = picturesOut, motions = 0, audio = media.audio - page.sounds, files = page.files), words, motions = (media.motions - motions).coerceAtLeast(0))?.let { Carried(it, goes = false, device) },
+                MediaWords.inside(media.copy(pictures = media.pictures - picturesOut, videos = 0, audio = sounds, motions = motions), words)?.let { Carried(it, goes = true, Icons.Outlined.AttachFile) },
+                MediaWords.staysHere(media.copy(pictures = picturesOut, motions = 0, audio = media.audio - sounds, files = page.files), words, motions = page.inside.out.motions)?.let { Carried(it, goes = false, device) },
             )
         }
-        Format.Pdf -> listOfNotNull(
-            MediaWords.printed(media, words)?.let { Carried(it, goes = true, Icons.Outlined.AttachFile) },
-            MediaWords.staysHere(MediaSummary(files = page.files), words)?.let { Carried(it, goes = false, device) },
-        )
+        Format.Pdf -> {
+            // Paper carries the pictures a page does, and the rest stay here.
+            val picturesOut = page.inside.out.pictures.coerceIn(0, media.pictures)
+
+            listOfNotNull(
+                MediaWords.printed(media.copy(pictures = media.pictures - picturesOut), words)?.let { Carried(it, goes = true, Icons.Outlined.AttachFile) },
+                MediaWords.staysHere(MediaSummary(pictures = picturesOut, files = page.files), words)?.let { Carried(it, goes = false, device) },
+            )
+        }
         Format.Markdown, Format.Yaml, Format.Opml -> listOf(Carried(words.string(R.string.sharing_just_the_text), goes = false, Icons.AutoMirrored.Outlined.Notes))
         Format.Png, Format.Svg -> emptyList()
     }
@@ -725,13 +803,76 @@ private fun couldNotMake(format: Format, readOnly: ReadOnly?, yaml: Boolean): In
     }
 }
 
-/** Copies `file` where the person chose to save it; false when it couldn't go there (a card that's full or gone, a place Orbit may not write to). */
-private fun save(context: Context, uri: Uri, file: File): Boolean = try {
-    context.contentResolver.openOutputStream(uri)?.use { output -> file.inputStream().use { it.copyTo(output) } } != null
-} catch (failed: IOException) {
+/**
+ * Saves `file` into the document at `uri`, where the person chose to save
+ * it ([saveIntoDocument]): what was there is put back if it can't go in
+ * whole, and kept on this device to save elsewhere when that can't be
+ * either, as `map`'s, `private` or not; it isn't touched when it can't be
+ * copied aside first. Nothing is saved when the map `hides` as the save
+ * starts: a private map that locked while the save screen was open, which
+ * Orbit can't close as it does its share sheet, and the new document the
+ * save screen made for it goes. Null once it's there, else why it isn't, to
+ * say in its row: a card that's full or gone, a place Orbit may not write
+ * to, an app that stopped: a string's resource.
+ */
+internal suspend fun save(
+    resolver: ContentResolver,
+    uri: Uri,
+    file: File,
+    kept: KeptCopies,
+    map: String,
+    private: Boolean,
+    opener: DocumentOpener = DocumentOpener.Descriptors,
+    hides: () -> Boolean = { false },
+): Int? = try {
+    val locked = { if (hides()) throw LockedBeforeSaving() }
+    saveIntoDocument(resolver, uri, kept, map, private, opener, before = locked) { output -> copyStopping(file, output) }
+    null
+} catch (stopped: CancellationException) {
+    throw stopped
+} catch (locked: LockedBeforeSaving) {
+    R.string.export_locked_before_saving
+} catch (lost: DocumentNotPutBack) {
+    Logs.warn("OrbitExport", "Couldn't save an export, nor put back what was there", lost)
+
+    // What was there is offered to save elsewhere, unless even that couldn't be kept.
+    if (lost.kept != null) R.string.export_could_not_put_back else R.string.export_could_not_put_back_or_keep
+} catch (untouched: DocumentNotKept) {
+    Logs.warn("OrbitExport", "Couldn't keep a copy of what an export was to replace", untouched)
+    R.string.export_could_not_keep
+} catch (failed: Exception) {
+    // An IOException, a SecurityException, or whatever else the app that keeps the document throws back.
     Logs.warn("OrbitExport", "Couldn't save an export", failed)
-    false
-} catch (refused: SecurityException) {
-    Logs.warn("OrbitExport", "Not allowed to save an export there", refused)
-    false
+    R.string.export_could_not_save
+}
+
+/**
+ * Whether the map `id` shows locked as its save goes in, for a save that
+ * waited on the save screen: as its details and the lock are now, `summary`
+ * and `view`. One deleted meanwhile counts as it was when the save screen
+ * opened, `private` or not: a public one still saves, as the person chose,
+ * and a private one only while the lock is off, so the message that private
+ * maps locked is always true.
+ */
+internal fun hidesAsItSaves(summary: MapSummary?, view: PrivateView, id: String, private: Boolean): Boolean = summary?.let(view::hides) ?: (private && view.hides(id))
+
+/** A private map locked before its file was saved into the document the person chose: nothing of it goes there. */
+private class LockedBeforeSaving : IOException("Private maps locked before the save")
+
+/** Copies `file` into `output` a piece at a time, stopping between pieces once the save is stopped. */
+private suspend fun copyStopping(file: File, output: OutputStream) {
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 8)
+
+    file.inputStream().use { input ->
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val read = input.read(buffer)
+
+            if (read < 0) {
+                break
+            }
+
+            output.write(buffer, 0, read)
+        }
+    }
 }

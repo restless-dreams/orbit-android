@@ -35,12 +35,16 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,9 +59,9 @@ import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.Preferences
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.getAppWidgetState
-import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.hyuchia.orbit.Logs
 import com.hyuchia.orbit.MainActivity
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.container
@@ -79,6 +83,8 @@ import com.hyuchia.orbit.theme.ThemedWindowBackground
 import com.hyuchia.orbit.theme.appIsDark
 import com.hyuchia.orbit.ui.Hint
 import com.hyuchia.orbit.ui.OrbitGlyph
+import com.hyuchia.orbit.ui.OrbitSnackbarHost
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -86,6 +92,9 @@ import kotlinx.coroutines.launch
 /** Which map a widget shows: asked as it's placed on the home screen, and again from the widget's settings. */
 class MapWidgetConfigureActivity : ComponentActivity() {
     private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+
+    /** Why the map chosen last isn't on the widget, until another is chosen. */
+    private var problem by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -115,9 +124,17 @@ class MapWidgetConfigureActivity : ComponentActivity() {
             }
         }
 
+        // A store that can't be read only leaves the list without its check mark.
         lifecycleScope.launch {
-            val glanceId = GlanceAppWidgetManager(this@MapWidgetConfigureActivity).getGlanceIdBy(appWidgetId)
-            shown = MapWidget().getAppWidgetState<Preferences>(this@MapWidgetConfigureActivity, glanceId)[WidgetMapKey]
+            shown = try {
+                val glanceId = GlanceAppWidgetManager(this@MapWidgetConfigureActivity).getGlanceIdBy(appWidgetId)
+                MapWidget().getAppWidgetState<Preferences>(this@MapWidgetConfigureActivity, glanceId)[WidgetMapKey]
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failed: Exception) {
+                Logs.warn("Widgets", "Couldn't read which map a widget shows", failed)
+                null
+            }
         }
 
         setContent {
@@ -132,7 +149,7 @@ class MapWidgetConfigureActivity : ComponentActivity() {
 
                     OrbitTheme(dark = dark) {
                         ThemedWindowBackground()
-                        ChooseMap(maps, shown, onChoose = ::choose, onClose = ::finish)
+                        ChooseMap(maps, shown, problem, onChoose = ::choose, onClose = ::finish)
                     }
                 }
             }
@@ -141,11 +158,19 @@ class MapWidgetConfigureActivity : ComponentActivity() {
 
     private fun result(): Intent = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
 
+    /**
+     * Gives the widget `map` and closes, saying it was set up ([showOnWidget]). When it can't keep it, the list stays,
+     * saying so, to try again or close: the widget then stays as it was, or never goes on the home screen.
+     */
     private fun choose(map: MapSummary) {
+        problem = null
+
         lifecycleScope.launch {
-            val glanceId = GlanceAppWidgetManager(this@MapWidgetConfigureActivity).getGlanceIdBy(appWidgetId)
-            updateAppWidgetState(this@MapWidgetConfigureActivity, glanceId) { it[WidgetMapKey] = map.id }
-            MapWidget().update(this@MapWidgetConfigureActivity, glanceId)
+            if (showOnWidget(this@MapWidgetConfigureActivity, appWidgetId, map.id) == WidgetGiven.NotKept) {
+                problem = getString(R.string.widget_map_not_kept)
+                return@launch
+            }
+
             setResult(Activity.RESULT_OK, result())
             finish()
         }
@@ -168,11 +193,11 @@ internal fun widgetNamesPrivateMaps(listed: List<MapSummary>, privacy: PrivateVi
 /**
  * The widget's list of maps to choose from, `maps` while they're read (null
  * until then, with Material's loading indicator), and a way into Orbit when
- * there are none yet.
+ * there are none yet; with why the map chosen isn't on the widget (`problem`).
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ChooseMap(maps: List<MapSummary>?, shown: String?, onChoose: (MapSummary) -> Unit, onClose: () -> Unit) {
+private fun ChooseMap(maps: List<MapSummary>?, shown: String?, problem: String?, onChoose: (MapSummary) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val resources = LocalResources.current
     // While private maps are locked, they're listed last, without their names, or left out while they hide (see widgetChoices).
@@ -181,8 +206,16 @@ private fun ChooseMap(maps: List<MapSummary>?, shown: String?, onChoose: (MapSum
     val ordered = widgetChoices(maps.orEmpty(), privacy, hiding)
     PrivateOnScreen(widgetNamesPrivateMaps(ordered, privacy))
     val unlocking = rememberUnlocking()
+    val snackbars = remember { SnackbarHostState() }
+
+    // Why the map chosen isn't on the widget: said until it's put away, or another is chosen.
+    LaunchedEffect(problem) {
+        snackbars.currentSnackbarData?.dismiss()
+        problem?.let { snackbars.showSnackbar(it, withDismissAction = true, duration = SnackbarDuration.Long) }
+    }
 
     Scaffold(
+        snackbarHost = { OrbitSnackbarHost(snackbars) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.widget_choose_map)) },

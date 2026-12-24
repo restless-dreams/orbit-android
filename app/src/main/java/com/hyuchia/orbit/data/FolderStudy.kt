@@ -89,6 +89,26 @@ internal object FolderStudy {
     fun record(file: String, cards: Map<String, StudyCard>, renamedFrom: String?, remembered: List<String>): StudyRecord =
         StudyRecord(map = file, was = (listOfNotNull(renamedFrom) + remembered).filter { it != file }.distinct().take(NAMES_KEPT), cards = cards)
 
+    /**
+     * This device's answers, `cards`, as its record `before` had them: a
+     * card still as that record has it keeps what a newer Orbit wrote about
+     * it there ([StudyCard.extras]), and one answered here since goes as
+     * this answer left it, without them.
+     */
+    fun keepingNewer(cards: Map<String, StudyCard>, before: StudyRecord?): Map<String, StudyCard> {
+        val kept = before?.cards ?: return cards
+
+        return cards.mapValues { (idea, card) ->
+            val earlier = kept[idea]
+
+            if (earlier != null && earlier.extras.isNotEmpty() && earlier.copy(extras = card.extras) == card) {
+                card.copy(extras = earlier.extras + card.extras)
+            } else {
+                card
+            }
+        }
+    }
+
     /** What a record's text is: a record this version reads, one a newer version says it would misread, or none it can make out. */
     fun read(text: String): StudyRead {
         val record = runCatching { studyJson.decodeFromString(StudyRecord.serializer(), text) }.getOrNull() ?: return StudyRead.Garbled

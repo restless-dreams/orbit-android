@@ -126,6 +126,29 @@ describe('a map the app prints', () => {
     await eventually(() => told.length > 1);
     expect(told).toEqual(['laid-out', 'ready']);
   });
+
+  test('leaves out a picture left out on purpose from a map whose pictures are found from a folder of its own, written beside the page', async () => {
+    told.length = 0;
+    reading.length = 0;
+    // `baseUrl: ./` in the map's front matter: Orbit lays its pictures out with the whole address that makes.
+    showWebPage({ view: 'all' }, `---\nbaseUrl: ./\n---\n${MARKDOWN}\n## Home\n![The street](media/street.heic)\n\n## The tram\n![Tram 28](https://example.com/tram.jpg)\n`);
+    await import('./web-page.ts?relative-base');
+    const printed = document.getElementById('print')!;
+
+    expect(Array.from(printed.querySelectorAll('img')).map((image) => image.getAttribute('src'))).not.toContainEqual(expect.stringContaining('street'));
+    expect(printed.querySelectorAll('img').length).toBe(2);
+    expect(printed.textContent).toContain('Home');
+    expect(printed.textContent).not.toContain('The street');
+
+    await eventually(() => reading.length === 2);
+
+    for (const picture of reading) {
+      picture.resolve();
+    }
+
+    await eventually(() => told.length > 1);
+    expect(told).toEqual(['laid-out', 'ready']);
+  });
 });
 
 describe('a map\'s web page in a browser', () => {

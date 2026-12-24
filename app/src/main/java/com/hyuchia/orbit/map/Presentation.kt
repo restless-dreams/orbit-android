@@ -120,7 +120,6 @@ import com.hyuchia.orbit.media.MediaViewer
 import com.hyuchia.orbit.media.VideoScreen
 import com.hyuchia.orbit.page.MapInsets
 import com.hyuchia.orbit.page.MapNode
-import com.hyuchia.orbit.present.Audience
 import com.hyuchia.orbit.present.BrowserAddressSheet
 import com.hyuchia.orbit.present.CastButton
 import com.hyuchia.orbit.present.browserPresenting
@@ -190,24 +189,19 @@ fun PresentationMode(model: MapViewModel, ui: MapUi, background: Color, map: @Co
     // they are: a choice the map keeps while the presentation lasts, as it keeps the room in browsers. A question still
     // open goes with this screen, and what its answer would start here: a screen made again asks afresh.
     val asTheyAre = rememberAsTheyAre(model.presentingAsTheyAre)
-    val uncleaned by produceState(Uncleaned(), ui.revision) { value = model.uncleaned() }
-    // The TV that last joined: it gets the map once the presenter has answered for its pictures, if it's still there.
-    val joiningTv = remember { mutableStateOf<Audience?>(null) }
+    // Null until the map's files have been checked: a TV there as the presentation begins waits for them to be asked about.
+    val checked by produceState<Uncleaned?>(null, ui.revision) { value = model.uncleaned() }
+    val uncleaned = checked ?: Uncleaned()
+    // A TV gets the map once the presenter has answered for its pictures, if it's still there; until then, and when they
+    // dismiss the question, the presentation stays on this screen, as no one watches elsewhere. There's one for the screen,
+    // as each screen that arrives is told once, and it asks, as a TV goes by, with the presentation's answers as they are now.
+    val currentAsTheyAre by rememberUpdatedState(asTheyAre)
+    val joining = remember { AudienceJoining({ currentAsTheyAre }, model::setAudience) }
+    LaunchedEffect(joining, checked) { checked?.let(joining::checked) }
 
     // A TV can't be asked: a picture that changes while it watches stays on this phone, unless it goes clean.
-    val audience = rememberAudience(model.folder(), asTheyAre = { asTheyAre.chosen.lasting() }) { made ->
-        joiningTv.value = made
-
-        if (made != null && made.carriesPictures) {
-            asTheyAre.then(uncleaned.inPictures) {
-                if (joiningTv.value === made) {
-                    model.setAudience(made)
-                }
-            }
-        } else {
-            model.setAudience(made)
-        }
-    }
+    rememberAudience(model.folder(), asTheyAre = { currentAsTheyAre.chosen.lasting() }, onAudience = joining::arrived)
+    val audience = joining.watching
 
     var showAddress by remember { mutableStateOf(false) }
     val browsers by model.browserRoom.presenting.collectAsStateWithLifecycle()
@@ -368,10 +362,10 @@ internal fun PresentationKeys(keys: (ComposeKeyEvent) -> Boolean, modifier: Modi
 }
 
 /**
- * Keys that step through a presentation: arrows, page keys, volume keys,
- * clickers, and Escape to stop. While the audience sees a picture or video,
- * Escape takes them back to the map first, and the media key plays and
- * pauses the video.
+ * Keys that step through a presentation: the arrows (down and right on,
+ * up and left back), page keys, volume keys, clickers, and Escape to
+ * stop. While the audience sees a picture or video, Escape takes them back
+ * to the map first, and the media key plays and pauses the video.
  */
 private fun stepKeys(event: ComposeKeyEvent, model: MapViewModel, presentation: Presentation, seconds: Int): Boolean {
     if (event.type != KeyEventType.KeyDown) {
@@ -391,8 +385,8 @@ private fun stepKeys(event: ComposeKeyEvent, model: MapViewModel, presentation: 
     }
 
     return when (event.key) {
-        Key.DirectionRight, Key.PageDown, Key.Spacebar, Key.Enter, Key.VolumeDown -> once { model.step(1, seconds) }
-        Key.DirectionLeft, Key.PageUp, Key.VolumeUp -> once { model.step(-1, seconds) }
+        Key.DirectionRight, Key.DirectionDown, Key.PageDown, Key.Spacebar, Key.Enter, Key.VolumeDown -> once { model.step(1, seconds) }
+        Key.DirectionLeft, Key.DirectionUp, Key.PageUp, Key.VolumeUp -> once { model.step(-1, seconds) }
         Key.Escape -> once {
             if (media != null) {
                 model.closeMedia()
@@ -678,7 +672,14 @@ private fun OnThisScreen(
                 .onSizeChanged { captions = it },
         ) {
             if (captioned) {
-                Caption(node, rightToLeft = besideAtLeft, onStep = { by -> model.step(by, pace) }, onNodeLink = { id -> model.focus(id) })
+                Caption(
+                    node,
+                    rightToLeft = besideAtLeft,
+                    onStep = { by -> model.step(by, pace) },
+                    onNodeLink = { id -> model.focus(id) },
+                    onMapLink = { url -> model.linking.follow(url, node?.id, linkWords(node?.note, url)) },
+                    mapLinkName = rememberMapLinkNames(model),
+                )
             }
 
             // As tall as the controls have been, larger type and the pace under the count included.
@@ -702,10 +703,18 @@ private fun OnThisScreen(
  * map without a note needs none. It's over the presentation, and a swipe
  * across it steps as one across the map does (`onStep`), in the direction
  * `rightToLeft` reading turns pages; a long note scrolls, and its links go
- * to their ideas (`onNodeLink`).
+ * to their ideas (`onNodeLink`), and to other maps' through `onMapLink`,
+ * which keeps the presentation where it is.
  */
 @Composable
-internal fun Caption(node: MapNode?, rightToLeft: Boolean, onStep: (Int) -> Unit, onNodeLink: (String) -> Unit) {
+internal fun Caption(
+    node: MapNode?,
+    rightToLeft: Boolean,
+    onStep: (Int) -> Unit,
+    onNodeLink: (String) -> Unit,
+    onMapLink: ((String) -> Unit)? = null,
+    mapLinkName: ((String) -> String)? = null,
+) {
     AnimatedContent(
         targetState = node,
         transitionSpec = { fadeIn(tween(320, delayMillis = 180)) togetherWith fadeOut(tween(160)) },
@@ -724,7 +733,7 @@ internal fun Caption(node: MapNode?, rightToLeft: Boolean, onStep: (Int) -> Unit
 
                     current.note?.takeIf { it.isNotBlank() }?.let { note ->
                         Box(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
-                            MarkdownNote(note, plain = current.noteFormat == "plain", onNodeLink = onNodeLink)
+                            MarkdownNote(note, plain = current.noteFormat == "plain", onNodeLink = onNodeLink, onMapLink = onMapLink, mapLinkName = mapLinkName)
                         }
                     }
                 }

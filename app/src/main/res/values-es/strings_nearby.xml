@@ -60,6 +60,7 @@
     <string name="nearby_arrival_update_yours_with">Ya tienes este mapa. ¿Actualizar el tuyo con esta versión, que trae %1$s? Tu versión actual queda en su historial.</string>
     <string name="nearby_arrival_title">“%1$s”.</string>
     <string name="nearby_arrival_title_with">“%1$s” con %2$s.</string>
+    <string name="nearby_arrival_comes_with">Viene con %1$s.</string>
     <string name="nearby_arrival_sent_from_address">Enviado desde %1$s en esta red.</string>
     <string name="nearby_arrival_position">%1$d de %2$d</string>
     <string name="nearby_check_code">Código de verificación %1$s</string>
@@ -73,6 +74,8 @@
 
     <!-- Un mapa abierto en el navegador de una computadora -->
     <string name="nearby_connect_to_the_computer_wifi">Conecta este dispositivo a la misma red Wi-Fi que la computadora y luego vuelve aquí.</string>
+    <!-- On a network that gives this device no address to type, as a Wi-Fi with IPv6 alone. -->
+    <string name="nearby_no_address_for_the_computer">En esta red, este dispositivo no tiene una dirección que puedas escribir en la computadora, como en una red Wi-Fi solo con IPv6. Activa su hotspot y conecta la computadora a él; luego vuelve aquí.</string>
     <string name="nearby_open_in_the_computer_browser">En el navegador de la computadora, en la misma red Wi-Fi, abre:</string>
     <string name="nearby_shared_map_stays_while_this_is_open">Seguirá ahí mientras esto esté abierto. En la página, Descargar para Orbit importa el mapa a Orbit en la computadora.</string>
     <string name="nearby_lockout_stop_sharing">Un dispositivo escribió demasiados códigos incorrectos, así que debe esperar antes de volver a intentarlo. Si no fue nadie de aquí, cierra esto para dejar de compartir el mapa.</string>
@@ -131,6 +134,8 @@
         <item quantity="many">Demasiados códigos incorrectos. Vuelve a intentarlo en %1$d minutos con el código que aparece en el teléfono.</item>
         <item quantity="other">Demasiados códigos incorrectos. Vuelve a intentarlo en %1$d minutos con el código que aparece en el teléfono.</item>
     </plurals>
+    <!-- A device turned away while as many of its codes, or everyone's, are still being checked: there's nothing to wait out. -->
+    <string name="nearby_tries_being_checked">Ahora mismo se están revisando muchos intentos. Vuelve a intentarlo.</string>
     <string name="nearby_join_the_presentation">Unirse a la presentación</string>
     <string name="nearby_join">Unirse</string>
     <string name="nearby_pin_on_the_presenter_phone">El PIN que aparece en el teléfono de quien presenta</string>

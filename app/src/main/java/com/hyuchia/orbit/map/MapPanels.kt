@@ -1,6 +1,7 @@
 package com.hyuchia.orbit.map
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -47,10 +49,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusEventModifierNode
 import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -66,6 +72,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -114,11 +123,31 @@ fun rememberSheetTop(over: Boolean): MutableState<Float?> {
 val LocalSheetRaise = staticCompositionLocalOf<() -> Unit> { {} }
 
 /**
+ * Lowers a sheet that can stop partway back to there, from its full height:
+ * once a question is sent, so the map shows above it again as the answer
+ * changes it. Beside the map, there's nothing to lower.
+ */
+val LocalSheetLower = staticCompositionLocalOf<() -> Unit> { {} }
+
+/**
  * The map's messages, while a sheet is over the map: the map's own place for
  * them is under the sheet, out of sight and out of reach, so the sheet shows
  * them over itself (see [SheetMessages]).
  */
 val LocalSheetMessages = staticCompositionLocalOf<SnackbarHostState?> { null }
+
+/**
+ * How far above a panel's foot its messages come up, in pixels: clear of a
+ * field that stands there, as the assistant's does, which says how tall it
+ * is. Undo's message never covers the field it's typed in.
+ */
+@Stable
+class MessagesClearance {
+    var height by mutableIntStateOf(0)
+}
+
+/** The clearance of the messages over a panel ([MessagesClearance]); none where the panel shows no messages of its own. */
+val LocalMessagesClearance = staticCompositionLocalOf<MessagesClearance?> { null }
 
 /**
  * The field a panel beside the map keeps above the keyboard while it's in
@@ -136,6 +165,14 @@ class KeptField {
     var bottom by mutableFloatStateOf(0f)
         internal set
 
+    /**
+     * The field stands at the panel's foot, as the assistant's does: the
+     * panel moves up for it without growing, since a taller panel would carry
+     * the field further down with it.
+     */
+    var atFoot by mutableStateOf(false)
+        internal set
+
     /** The panel's own place, which the field's is measured from. */
     internal var panel: LayoutCoordinates? = null
 }
@@ -148,26 +185,29 @@ val LocalKeptField = staticCompositionLocalOf<KeptField?> { null }
  * use, `kept` ([LocalKeptField]): beside the map, the panel rises over the
  * top bar for it ([PanelBeside]).
  */
-fun Modifier.keptAboveKeyboard(kept: KeptField?): Modifier = if (kept == null) this else this then KeptFieldElement(kept)
+fun Modifier.keptAboveKeyboard(kept: KeptField?, atFoot: Boolean = false): Modifier = if (kept == null) this else this then KeptFieldElement(kept, atFoot)
 
-private data class KeptFieldElement(val kept: KeptField) : ModifierNodeElement<KeptFieldNode>() {
-    override fun create() = KeptFieldNode(kept)
+private data class KeptFieldElement(val kept: KeptField, val atFoot: Boolean) : ModifierNodeElement<KeptFieldNode>() {
+    override fun create() = KeptFieldNode(kept, atFoot)
 
     override fun update(node: KeptFieldNode) {
         if (node.kept !== kept) {
             node.kept.focused = false
             node.kept = kept
         }
+
+        node.atFoot = atFoot
     }
 }
 
 /** Says where the field is in the panel, and whether it has the focus: no longer once it's gone, as when another panel takes its place. */
-private class KeptFieldNode(var kept: KeptField) :
+private class KeptFieldNode(var kept: KeptField, var atFoot: Boolean) :
     Modifier.Node(),
     FocusEventModifierNode,
     GlobalPositionAwareModifierNode {
     override fun onFocusEvent(focusState: FocusState) {
         kept.focused = focusState.hasFocus
+        kept.atFoot = atFoot
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
@@ -192,6 +232,8 @@ private val KeyboardGap = 4.dp
  * phone on its side, the panel rises over the top bar, `topBar` tall under
  * the status bar, as far as the field needs ([panelRise]), gliding up with
  * the keyboard and back down as it goes, as a search covers the top bar.
+ * Nothing of it shows under the status bar: what rises past the top bar,
+ * as the title of a panel whose field is at its foot, is cut off there.
  * `onRise` hears whether it's risen, so what holds it draws it over the top
  * bar; the map stays as it is under it.
  */
@@ -215,6 +257,13 @@ fun PanelBeside(topBar: Dp, onRise: (Boolean) -> Unit, modifier: Modifier = Modi
                 val root = coordinates.findRootCoordinates()
                 below = (root.size.height - (coordinates.positionInRoot().y + coordinates.size.height)).roundToInt().coerceAtLeast(0)
             }
+            // Risen, it never shows under the status bar's icons: what would reach above the top bar is cut off there, as the
+            // title of a panel whose field is at its foot, which gives way to the field and what's just above it.
+            .drawWithContent {
+                clipRect(top = -topBar.toPx()) {
+                    this@drawWithContent.drawContent()
+                }
+            }
             .layout { measurable, constraints ->
                 val height = constraints.maxHeight
                 val covered = (keyboard.getBottom(this) - below).coerceAtLeast(0)
@@ -226,7 +275,9 @@ fun PanelBeside(topBar: Dp, onRise: (Boolean) -> Unit, modifier: Modifier = Modi
                 }
 
                 onRiseNow(rise > 0)
-                val placeable = measurable.measure(if (rise > 0) constraints.copy(minHeight = height + rise, maxHeight = height + rise) else constraints)
+                // A field at the panel's foot would go further down in a taller panel: it moves up as it is.
+                val grows = rise > 0 && !kept.atFoot
+                val placeable = measurable.measure(if (grows) constraints.copy(minHeight = height + rise, maxHeight = height + rise) else constraints)
                 layout(placeable.width, if (rise > 0) height else placeable.height) { placeable.place(0, -rise) }
             },
     ) {
@@ -251,7 +302,8 @@ private data class SheetSpace(val sheet: Float, val height: Float, val top: Floa
  * say, with its Undo. They're in the sheet's own window, after its content,
  * so a keyboard's Tab reaches their buttons and TalkBack reads them with the
  * sheet; on a sheet stopped partway, whose foot is below the screen's, they
- * rise to the screen's, above the navigation bar and the keyboard.
+ * rise to the screen's, above the navigation bar and the keyboard, and above
+ * a field at the sheet's foot ([MessagesClearance]).
  */
 @Composable
 private fun WithSheetMessages(messages: SnackbarHostState, content: @Composable () -> Unit) {
@@ -260,6 +312,7 @@ private fun WithSheetMessages(messages: SnackbarHostState, content: @Composable 
     val below = WindowInsets.navigationBars.union(WindowInsets.ime).getBottom(density)
     // How far the content reaches below the screen's foot, in pixels, for the messages to rise by.
     var underneath by remember { mutableIntStateOf(0) }
+    val clearance = remember { MessagesClearance() }
 
     Box(
         Modifier.onGloballyPositioned { coordinates ->
@@ -267,8 +320,11 @@ private fun WithSheetMessages(messages: SnackbarHostState, content: @Composable 
             underneath = (bottom - (window - below)).roundToInt().coerceAtLeast(0)
         },
     ) {
-        content()
-        OrbitSnackbarHost(messages, Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -underneath) })
+        CompositionLocalProvider(LocalMessagesClearance provides clearance) {
+            content()
+        }
+
+        OrbitSnackbarHost(messages, Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -underneath - clearance.height) })
     }
 }
 
@@ -288,6 +344,7 @@ fun MapPanels(
     onPickIcon: (String) -> Unit,
     onPickColor: (String) -> Unit,
     onPickDate: (DatePick) -> Unit,
+    assistant: AssistantPlace? = null,
 ) {
     when (val panel = ui.panel) {
         is Panel.Editor -> ui.nodes[panel.id]?.let { node -> NodeEditor(model, ui, node, panel.opened, sheet, onPickIcon, onPickColor, onPickDate, afterSketch = panel.afterSketch) }
@@ -297,6 +354,7 @@ fun MapPanels(
         Panel.Style -> StylePanel(model, ui, sheet)
         Panel.Export -> ExportPanel(model, ui)
         Panel.History -> HistoryPanel(model, ui, sheet)
+        is Panel.Assistant -> assistant?.let { AssistantPanel(model, ui, panel, it, sheet) }
         is Panel.Menu, null -> Unit
     }
 }
@@ -307,7 +365,9 @@ fun MapPanels(
  * map stays in view; `scrim` false keeps the map fully visible behind it.
  * Either way, screen readers hear the title as the panel opens, and as one
  * takes another's place, and find it among the headings, as on a sheet's
- * page ([com.hyuchia.orbit.ui.SheetPage]).
+ * page ([com.hyuchia.orbit.ui.SheetPage]). With `actionsLeast`, the title
+ * stays whole and the actions give way instead, down to that width, as the
+ * assistant's model chip does beside the map ([wholeTitle]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -317,6 +377,7 @@ fun PanelFrame(
     onDismiss: () -> Unit,
     partial: Boolean = false,
     scrim: Boolean = true,
+    actionsLeast: Dp? = null,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -358,6 +419,16 @@ fun PanelFrame(
             }
         }
 
+        val lower = remember(state, partial) {
+            {
+                if (partial && state.currentValue == SheetValue.Expanded) {
+                    scope.launch { state.partialExpand() }
+                }
+
+                Unit
+            }
+        }
+
         ModalBottomSheet(
             properties = privateSheetProperties(),
             onDismissRequest = onDismiss,
@@ -373,9 +444,9 @@ fun PanelFrame(
 
             val sheetContent = @Composable {
                 Column(Modifier.fillMaxWidth().semantics { paneTitle = title }) {
-                    PanelHeader(title, onClose = null, actions)
+                    PanelHeader(title, onClose = null, actionsLeast, actions)
 
-                    CompositionLocalProvider(LocalSheetRaise provides raise) {
+                    CompositionLocalProvider(LocalSheetRaise provides raise, LocalSheetLower provides lower) {
                         content()
                     }
                 }
@@ -400,29 +471,20 @@ fun PanelFrame(
         BackHandler(onBack = dismiss)
 
         Column(Modifier.fillMaxSize().semantics { paneTitle = title }) {
-            PanelHeader(title, onClose = dismiss, actions)
+            PanelHeader(title, onClose = dismiss, actionsLeast, actions)
             content()
         }
     }
 }
 
 @Composable
-private fun PanelHeader(title: String, onClose: (() -> Unit)?, actions: @Composable RowScope.() -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 24.dp, end = 8.dp, top = if (onClose != null) 12.dp else 0.dp, bottom = 4.dp),
-    ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).semantics { heading() },
-        )
-        actions()
+private fun PanelHeader(title: String, onClose: (() -> Unit)?, actionsLeast: Dp?, actions: @Composable RowScope.() -> Unit) {
+    // As its Text has it, so the title's measure is the Text's own.
+    val style = LocalTextStyle.current.merge(MaterialTheme.typography.titleLarge)
+    val padding = Modifier.fillMaxWidth().padding(start = 24.dp, end = 8.dp, top = if (onClose != null) 12.dp else 0.dp, bottom = 4.dp)
 
+    @Composable
+    fun close() {
         if (onClose != null) {
             val close = stringResource(R.string.common_close)
 
@@ -430,5 +492,53 @@ private fun PanelHeader(title: String, onClose: (() -> Unit)?, actions: @Composa
                 IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = close) }
             }
         }
+    }
+
+    if (actionsLeast != null) {
+        val measurer = rememberTextMeasurer()
+
+        Layout(
+            content = {
+                Text(title, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+                // Ending where the close button starts, however much room they're given.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) { actions() }
+                close()
+            },
+            measurePolicy = remember(title, style, measurer, actionsLeast) { wholeTitle(title, style, measurer, actionsLeast, gap = 8.dp) },
+            modifier = padding,
+        )
+
+        return
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = padding) {
+        Text(title, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).semantics { heading() })
+        actions()
+        close()
+    }
+}
+
+/**
+ * A header whose title, `title` in `style`, stays whole: it's measured
+ * first, as `measurer` measures its Text (never by asking for baselines,
+ * which a lookahead pass beside the map on a tablet can't give), then the
+ * close button, and the actions get the room left, `gap` from the title,
+ * ending where the close button starts. They give way down to
+ * `actionsLeast`, past which the title ends with an ellipsis instead.
+ */
+internal fun wholeTitle(title: String, style: TextStyle, measurer: TextMeasurer, actionsLeast: Dp, gap: Dp) = MeasurePolicy { measurables, constraints ->
+    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+    val close = measurables.getOrNull(2)?.measure(loose)
+    val room = (constraints.maxWidth - (close?.width ?: 0)).coerceAtLeast(0)
+    val whole = measurer.measure(title, style, maxLines = 1, softWrap = false).size.width
+    val titleRoom = whole.coerceAtMost((room - gap.roundToPx() - actionsLeast.roundToPx()).coerceAtLeast(0))
+    val heading = measurables[0].measure(loose.copy(maxWidth = titleRoom))
+    val actions = measurables[1].measure(loose.copy(maxWidth = (room - heading.width - gap.roundToPx()).coerceAtLeast(0)))
+    val height = maxOf(heading.height, actions.height, close?.height ?: 0).coerceIn(constraints.minHeight, constraints.maxHeight)
+
+    layout(constraints.maxWidth, height) {
+        heading.placeRelative(0, (height - heading.height) / 2)
+        actions.placeRelative(room - actions.width, (height - actions.height) / 2)
+        close?.placeRelative(room, (height - close.height) / 2)
     }
 }

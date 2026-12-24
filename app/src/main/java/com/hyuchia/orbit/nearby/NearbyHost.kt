@@ -12,6 +12,8 @@ import com.hyuchia.orbit.ResourceWords
 import com.hyuchia.orbit.Words
 import com.hyuchia.orbit.data.AsTheyAreFiles
 import com.hyuchia.orbit.data.BUNDLE_SIZE
+import com.hyuchia.orbit.data.ChangedSinceAnsweredException
+import com.hyuchia.orbit.data.FileStamp
 import com.hyuchia.orbit.data.MAP_FORMAT
 import com.hyuchia.orbit.data.MEDIA_DIRECTORY
 import com.hyuchia.orbit.data.MapBundle
@@ -22,10 +24,12 @@ import com.hyuchia.orbit.data.RefusedZipException
 import com.hyuchia.orbit.data.VersionReason
 import com.hyuchia.orbit.data.carriedMediaTypes
 import com.hyuchia.orbit.data.requireRoom
+import com.hyuchia.orbit.data.textHash
 import com.hyuchia.orbit.page.AppTheme
 import com.hyuchia.orbit.page.WebPage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -76,6 +80,8 @@ private const val OFFERS_WAITING = 3
 const val SENDER_NAME_LENGTH = 40
 /** The longest name an advertisement carries: a DNS label, in bytes. */
 private const val SERVICE_NAME_BYTES = 63
+/** How long telling the network about this device waits before it's tried again, each time it fails in a row: then it waits for the next change. */
+private val ADVERTISING_RETRIES = listOf(5_000L, 30_000L, 2 * 60 * 1000L)
 /** The most any request but a map's sends: an offer's hello, a shared map's join form, with a name and a PIN, or a sender's half of a check code. */
 private const val FORM_LIMIT = 4L * 1024
 /** Shares that ended, kept so their browsers hear it ended rather than that the code is wrong. */
@@ -126,7 +132,15 @@ class Offer internal constructor(
     val existing: String?,
     val check: String,
     internal val session: OfferSession,
-)
+) {
+    /** The hash of `existing`'s text when it was asked about: Update writes over that text alone. */
+    @Volatile
+    internal var base: String? = null
+
+    /** Whether its time to be answered ran out: asked again after, it's declined instead. */
+    @Volatile
+    internal var timeUp = false
+}
 
 /**
  * A map on its way from another device, which says it's `from` and is at
@@ -160,6 +174,9 @@ sealed interface Accepted {
 
     /** Another answer came first, or the map's time to be answered ran out: nothing more was done. */
     data object AnsweredAlready : Accepted
+
+    /** The map here changed since it was asked about, so Update wrote nothing: the same question is asked again, about it as it is now. */
+    data object AskedAgain : Accepted
 }
 
 /** A map's upload whose offer was declined or cancelled as it arrived. */
@@ -199,6 +216,19 @@ enum class OfferState {
 
     /** Whether it's answered: opened or declined, and over. */
     val settled: Boolean get() = this == Opened || this == Declined
+}
+
+/** Tells the network this device is here, and stops: network service discovery's [NsdManager] on a phone ([NsdAdvertiser]). */
+internal interface Advertiser {
+    fun register(info: NsdServiceInfo, listener: NsdManager.RegistrationListener)
+
+    fun unregister(listener: NsdManager.RegistrationListener)
+}
+
+private class NsdAdvertiser(private val manager: NsdManager) : Advertiser {
+    override fun register(info: NsdServiceInfo, listener: NsdManager.RegistrationListener) = manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+
+    override fun unregister(listener: NsdManager.RegistrationListener) = manager.unregisterService(listener)
 }
 
 /** How long each stage of an offer lasts here, in milliseconds. */
@@ -303,10 +333,16 @@ internal data class SharedPage(val version: String, val file: File, val scripts:
 /**
  * Which version of a map a computer's page is made from: its text, and its
  * files as they are now, so a picture that reaches the folder late, from a
- * sync app, makes a new page too.
+ * sync app, makes a new page too; and so does one put in another's place
+ * under its name, at its size and time, which is another file on its
+ * storage ([FileStamp]).
  */
 internal fun pageVersion(summary: MapSummary?, folder: File): String {
-    val files = File(folder, MEDIA_DIRECTORY).listFiles().orEmpty().sortedBy { it.name }.joinToString("|") { "${it.name}:${it.length()}:${it.lastModified()}" }
+    val files = File(folder, MEDIA_DIRECTORY).listFiles().orEmpty().sortedBy { it.name }.joinToString("|") { file ->
+        val stamp = FileStamp.of(file)
+        "${file.name}:${stamp?.size ?: file.length()}:${stamp?.modified ?: file.lastModified()}:${stamp?.changed}:${stamp?.identity}"
+    }
+
     return "${summary?.contentKey}:${summary?.modified}:$files"
 }
 
@@ -419,7 +455,12 @@ private fun roomIn(folder: File): Long = folder.usableSpace
  * unless a test says when it's over; `room` says how much room is left
  * where offers and shared maps' zips are made, and `mapLimit` is the largest
  * map it takes, sealed, as it tells senders. `asset` reads one of the app's
- * map assets by name: the join page, for one.
+ * map assets by name: the join page, for one. `advertiser` tells the
+ * network it's here, network service discovery unless a test says
+ * otherwise, tried again after `advertisingRetries` when that fails;
+ * `tidying` runs before what an earlier launch left in its folders goes,
+ * and `takingIn` as an answered offer starts to be taken in, for tests to
+ * say when.
  */
 class NearbyHost internal constructor(
     private val context: Context,
@@ -434,6 +475,10 @@ class NearbyHost internal constructor(
     private val mapLimit: Long = OFFER_LIMIT,
     private val answerTime: suspend () -> Unit = { delay(times.waiting) },
     private val asset: (String) -> String = { name -> context.assets.open("map/$name").bufferedReader().use { it.readText() } },
+    private val advertiser: Advertiser? = null,
+    private val advertisingRetries: List<Long> = ADVERTISING_RETRIES,
+    tidying: suspend () -> Unit = {},
+    private val takingIn: suspend () -> Unit = {},
 ) {
     constructor(context: Context, maps: MapRepository, scope: CoroutineScope) :
         this(context, maps, scope, RoomNetworks(), ResourceWords(context), ::roomAddresses)
@@ -508,6 +553,12 @@ class NearbyHost internal constructor(
     }
     private var advertisement: NsdManager.RegistrationListener? = null
     private var advertisedPort = 0
+
+    /** How many times in a row telling the network about this device failed: it's tried again a few times, then on the next change. */
+    private var advertisingFailures = 0
+
+    private var retrying: Job? = null
+    private val canBeFound = MutableStateFlow(true)
     private var onScreen = false
     private var accepting = false
 
@@ -525,6 +576,9 @@ class NearbyHost internal constructor(
 
     /** Whether other devices can reach this one now, at [address]. */
     val listening: StateFlow<Boolean> = server.listening
+
+    /** False while telling the network about this device failed, when it takes maps: nearby devices reach it only by its address then. */
+    val findable: StateFlow<Boolean> = canBeFound.asStateFlow()
 
     /**
      * An offer's hello, opened whole, until the sender's half of its check
@@ -544,18 +598,22 @@ class NearbyHost internal constructor(
         var refused = false
     }
 
-    init {
-        scope.launch(Dispatchers.IO) {
-            // Offers that waited when Orbit last stopped, shared maps it was sending, and the lasting id earlier versions kept.
-            offersFolder.listFiles().orEmpty().forEach { it.delete() }
-            sharedFolder.listFiles().orEmpty().forEach { it.delete() }
-            sharedPages.listFiles().orEmpty().forEach { it.delete() }
-            File(context.filesDir, "nearby-id").delete()
-        }
+    /**
+     * What an earlier launch left: offers that waited when Orbit last stopped, shared maps it was sending, and the
+     * lasting id earlier versions kept. Gone before any request is answered ([answer]), so nothing this launch makes
+     * in those folders goes with them.
+     */
+    private val tidied = scope.launch(Dispatchers.IO) {
+        tidying()
+        offersFolder.listFiles().orEmpty().forEach { it.delete() }
+        sharedFolder.listFiles().orEmpty().forEach { it.delete() }
+        sharedPages.listFiles().orEmpty().forEach { it.delete() }
+        File(context.filesDir, "nearby-id").delete()
     }
 
     /** Orbit is on screen: `accepting` advertises this device and takes offers. Calling it again changes only that. */
     fun start(accepting: Boolean) {
+        synchronized(this) { advertisingFailures = 0 }
         onScreen = true
         this.accepting = accepting
         // Private maps shown to computers that locked while Orbit was away aren't served again as it comes back.
@@ -613,8 +671,10 @@ class NearbyHost internal constructor(
      * copy, or keeps both. An offer takes one answer: a second one, a tap
      * on Decline while it's taken in, or its time running out, does nothing.
      * It's taken in on the host's own scope, so a screen made again meanwhile
-     * never leaves it half answered. If it couldn't be taken in, the sender
-     * hears it was declined.
+     * never leaves it half answered. Update writes only over the text this
+     * device's copy had when it was asked about: changed since, the offer
+     * waits for an answer again, about the text it has now, while it has
+     * time. If it couldn't be taken in, the sender hears it was declined.
      */
     suspend fun accept(offer: Offer, keepBoth: Boolean): Accepted {
         if (!claim(offer)) {
@@ -622,9 +682,14 @@ class NearbyHost internal constructor(
         }
 
         return scope.async {
+            takingIn()
+            val replacing = if (keepBoth) null else offer.existing
+
             val id = try {
                 // Its pictures, videos and sounds are in their files already: they move into the map.
-                maps.receive(offer.bundle, replacing = if (keepBoth) null else offer.existing, reason = VersionReason.FromDevice(offer.from))
+                maps.receive(offer.bundle, replacing, reason = VersionReason.FromDevice(offer.from), base = offer.base.takeIf { replacing != null })
+            } catch (changed: ChangedSinceAnsweredException) {
+                return@async askAgain(offer)
             } catch (failed: IOException) {
                 Logs.warn(TAG, "Couldn't take in an offered map", failed)
                 null
@@ -633,6 +698,37 @@ class NearbyHost internal constructor(
             settle(offer, if (id != null) OfferState.Opened else OfferState.Declined)
             id?.let(Accepted::Opened) ?: Accepted.NotKept
         }.await()
+    }
+
+    /**
+     * Asks about `offer` again, as Update found its map changed since it was:
+     * about the text it has now, unless its time ran out meanwhile, when
+     * it's declined, as it would have been then.
+     */
+    private suspend fun askAgain(offer: Offer): Accepted {
+        offer.base = offer.existing?.let { textNow(it) }
+
+        val again = synchronized(opening) {
+            if (!offer.timeUp) {
+                waiting.update { it + offer }
+            }
+
+            !offer.timeUp
+        }
+
+        if (!again) {
+            settle(offer, OfferState.Declined)
+            return Accepted.AnsweredAlready
+        }
+
+        return Accepted.AskedAgain
+    }
+
+    /** The hash of map `id`'s text as it is now, or null when it can't be read: then nothing stops Update but the map itself. */
+    private suspend fun textNow(id: String): String? = try {
+        textHash(maps.read(id))
+    } catch (unreadable: IOException) {
+        null
     }
 
     /** Declines an offered map, unless it was answered already. */
@@ -734,6 +830,7 @@ class NearbyHost internal constructor(
     }
 
     private suspend fun answer(request: Request): Response {
+        tidied.join()
         val parts = offerPath(request.path)
 
         return when {
@@ -951,8 +1048,10 @@ class NearbyHost internal constructor(
                 return Response.text(507, "There's no room for the map here")
             }
 
-            // The map here it would update, found before the lock: finding it may read the maps' details on disk.
+            // The map here it would update, and its text as it's asked about, found before the lock: finding it may read
+            // the maps' details on disk.
             val here = bundle?.uuid?.let { uuid -> withContext(Dispatchers.IO) { maps.findByIdentity(uuid) } }
+            val base = here?.let { textNow(it) }
 
             val offer = synchronized(opening) {
                 val still = announced.value.any { it === incoming }
@@ -964,6 +1063,7 @@ class NearbyHost internal constructor(
                 announced.update { list -> list.filterNot { it === incoming } }
 
                 Offer(id, incoming.from, incoming.address, bundle, here, incoming.check, incoming.session).also { offer ->
+                    offer.base = base
                     states.set(id, OfferState.Waiting, incoming.session)
                     waiting.update { it + offer }
                     offered = true
@@ -973,8 +1073,13 @@ class NearbyHost internal constructor(
             scope.launch {
                 answerTime()
 
-                // Unless it was answered meanwhile, or is being taken in.
-                if (claim(offer)) {
+                // Unless it was answered meanwhile, or is being taken in: one asked again after that is declined then.
+                val unanswered = synchronized(opening) {
+                    offer.timeUp = true
+                    claim(offer)
+                }
+
+                if (unanswered) {
                     settle(offer, OfferState.Declined)
                 }
             }
@@ -1127,33 +1232,29 @@ class NearbyHost internal constructor(
         }
 
         if (share == null) {
-            if (looksLikeCode(first) && guard.waitFor(request.from) > 0) {
-                return joinPage(429, guard.waitingMessage(request.from, words))
-            }
-
-            val ended = first?.let { synchronized(endedShares) { endedShares[it] } }
-
-            if (ended != null) {
-                // A share that ended says so, rather than counting as a wrong code.
-                return ended.serve(request, parts.drop(1)) { _, _ -> Response.notFound() }
-            }
-
             if (!looksLikeCode(first)) {
                 return if (request.method == "GET") joinPage(200, "") else Response.text(405, "Not here")
             }
 
-            return unknownRoom(request, parts.drop(1), guard, words, R.string.nearby_code_is_not_on_the_other_device) { status, problem ->
+            // Checked as one try, whatever else is checked meanwhile: codes sent all at once get no more tries.
+            val attempt = guard.attempt(request.from) ?: return joinPage(429, guard.waitingMessage(request.from, words))
+            val ended = synchronized(endedShares) { endedShares[first] }
+
+            if (ended != null) {
+                // A share that ended says so, rather than counting as a wrong code.
+                attempt.drop()
+                return ended.serve(request, parts.drop(1)) { _, _ -> Response.notFound() }
+            }
+
+            return unknownRoom(request, parts.drop(1), guard, attempt, words, R.string.nearby_code_is_not_on_the_other_device) { status, problem ->
                 joinPage(status, problem)
             }
         }
 
         // Someone already in is never kept out by wrong codes, theirs or anyone else's.
         if (share.joining.member(request) == null) {
-            if (guard.waitFor(request.from) > 0) {
-                return joinPage(429, guard.waitingMessage(request.from, words))
-            }
-
-            guard.right(request.from)
+            val attempt = guard.attempt(request.from) ?: return joinPage(429, guard.waitingMessage(request.from, words))
+            attempt.right()
         }
 
         folderRedirect(request.path)?.let { return Response.redirect(it) }
@@ -1264,7 +1365,7 @@ class NearbyHost internal constructor(
         advertisedPort = server.port
 
         // By name, where unit tests' stand-in context can say there's no such service.
-        val manager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        val advertiser = advertiser ?: (context.getSystemService(Context.NSD_SERVICE) as? NsdManager)?.let(::NsdAdvertiser) ?: return
 
         val info = NsdServiceInfo().apply {
             serviceName = serviceName(name)
@@ -1276,11 +1377,18 @@ class NearbyHost internal constructor(
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
                 Logs.note(TAG, "Nearby devices can find this one")
+
+                synchronized(this@NearbyHost) {
+                    if (advertisement === this) {
+                        advertisingFailures = 0
+                        canBeFound.value = true
+                    }
+                }
             }
 
             override fun onRegistrationFailed(info: NsdServiceInfo, error: Int) {
                 Logs.warn(TAG, "Couldn't tell nearby devices about this one ($error)")
-                advertisement = null
+                notAdvertised(this)
             }
 
             override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
@@ -1288,14 +1396,43 @@ class NearbyHost internal constructor(
         }
 
         advertisement = listener
-        runCatching { manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener) }
-            .onFailure { failure -> Logs.warn(TAG, "Network service discovery isn't available", failure) }
+
+        runCatching { advertiser.register(info, listener) }.onFailure { failure ->
+            Logs.warn(TAG, "Network service discovery isn't available", failure)
+            notAdvertised(listener)
+        }
+    }
+
+    /**
+     * Telling the network about this device through `listener` failed: unless
+     * a newer advertisement took its place, nearby devices can't find this one
+     * now, and it's tried again a few times, later each time.
+     */
+    private fun notAdvertised(listener: NsdManager.RegistrationListener) {
+        synchronized(this) {
+            if (advertisement !== listener) {
+                return
+            }
+
+            advertisement = null
+            canBeFound.value = false
+            val wait = advertisingRetries.getOrNull(advertisingFailures++) ?: return
+            retrying?.cancel()
+
+            retrying = scope.launch {
+                delay(wait)
+                refresh()
+            }
+        }
     }
 
     private fun unadvertise() {
+        retrying?.cancel()
+        // Not taking maps, it's not to be found: nothing to say about it.
+        canBeFound.value = true
         val listener = advertisement ?: return
         advertisement = null
-        runCatching { context.getSystemService(NsdManager::class.java)?.unregisterService(listener) }
+        runCatching { (advertiser ?: context.getSystemService(NsdManager::class.java)?.let(::NsdAdvertiser))?.unregister(listener) }
     }
 
     private companion object {

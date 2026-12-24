@@ -10,6 +10,7 @@ import com.hyuchia.orbit.data.OutgoingMedia
 import com.hyuchia.orbit.data.StarterMap
 import com.hyuchia.orbit.data.StarterMaps
 import com.hyuchia.orbit.data.TestMedia
+import com.hyuchia.orbit.data.VersionReason
 import com.hyuchia.orbit.data.carriedMediaTypes
 import com.hyuchia.orbit.page.AppTheme
 import kotlinx.coroutines.CompletableDeferred
@@ -44,6 +45,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -51,11 +53,13 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.file.Files
 import java.util.Locale
 import java.util.Random
@@ -109,8 +113,9 @@ class SendingTest {
 
     /**
      * A device taking maps, listening on the loopback, with its offers'
-     * `times`, its `clock`, a map's `answerTime` and the `room` it says it
-     * has as a test needs them.
+     * `times`, its `clock`, a map's `answerTime`, the `room` it says it
+     * has, and what it does as it starts `takingIn` an answered map, as a
+     * test needs them.
      */
     private suspend fun newHost(
         times: OfferTimes = OfferTimes(),
@@ -118,8 +123,24 @@ class SendingTest {
         room: () -> Long = { files.usableSpace },
         mapLimit: Long = OFFER_LIMIT,
         answerTime: suspend () -> Unit = { delay(times.waiting) },
+        takingIn: suspend () -> Unit = {},
     ): NearbyHost {
-        val made = NearbyHost(context, maps, scope, anyone, english, listenOn = { null }, times = times, clock = clock, room = room, mapLimit = mapLimit, answerTime = answerTime, asset = { name -> File("src/main/assets/map/$name").readText() })
+        val made = NearbyHost(
+            context,
+            maps,
+            scope,
+            anyone,
+            english,
+            listenOn = { null },
+            times = times,
+            clock = clock,
+            room = room,
+            mapLimit = mapLimit,
+            answerTime = answerTime,
+            asset = { name -> File("src/main/assets/map/$name").readText() },
+            takingIn = takingIn,
+        )
+
         // It clears what an earlier launch left in its folder as it starts: that's done before anything arrives.
         scope.coroutineContext.job.children.toList().joinAll()
         made.start(accepting = true)
@@ -133,9 +154,10 @@ class SendingTest {
         room: () -> Long = { files.usableSpace },
         mapLimit: Long = OFFER_LIMIT,
         answerTime: suspend () -> Unit = { delay(times.waiting) },
+        takingIn: suspend () -> Unit = {},
     ) = runBlocking {
         host.stop()
-        host = newHost(times, clock, room, mapLimit, answerTime)
+        host = newHost(times, clock, room, mapLimit, answerTime, takingIn)
     }
 
     @After
@@ -185,9 +207,10 @@ class SendingTest {
         from: String = "Ana's Pixel",
         to: String = address,
         checker: Checker = Checker(),
+        times: SendTimes = SendTimes(),
     ): Pair<Job, CopyOnWriteArrayList<SendState>> {
         val states = CopyOnWriteArrayList<SendState>()
-        val job = launch(Dispatchers.IO) { sendMap(to, key, version, from, bundle, checker::check) { states += it } }
+        val job = launch(Dispatchers.IO) { sendMap(to, key, version, from, bundle, checker::check, times) { states += it } }
         return job to states
     }
 
@@ -704,7 +727,13 @@ class SendingTest {
             threads.execute {
                 while (true) {
                     val socket = runCatching { server.accept() }.getOrNull() ?: break
-                    threads.execute { runCatching { pass(socket) } }
+
+                    // Closed as it accepted, the pool takes no more: the connection closes with it, rather than end the tests'
+                    // process (under Robolectric, the app's crash log ends a plain JVM at an exception no one caught).
+                    if (runCatching { threads.execute { runCatching { pass(socket) } } }.isFailure) {
+                        socket.close()
+                        break
+                    }
                 }
             }
         }
@@ -1216,6 +1245,17 @@ class SendingTest {
         assertEquals(listOf(SendState.Sending, SendState.Failed(R.string.nearby_send_could_not_reach)), states.toList())
     }
 
+    @Test
+    fun `a map sent to an IPv6 address, in brackets as the other device shows it, arrives`() = runBlocking<Unit> {
+        assumeTrue(runCatching { ServerSocket(0, 1, InetAddress.getByName("::1")).close() }.isSuccess)
+        assertEquals("[::1]:${host.port}", typedAddress("[::1]:${host.port}"))
+
+        val (_, states) = send(host.key.text, bundle("# Plan\n- Islands\n"), to = "[::1]:${host.port}")
+        val opened = host.accept(arrived(), keepBoth = false) as Accepted.Opened
+        assertEquals(SendState.Opened, waitFor(states) { it == SendState.Opened || it is SendState.Failed })
+        assertTrue(maps.read(opened.id).contains("Islands"))
+    }
+
     /** A shared map's zip as `browser` downloads it from the share at `code`: the answer's head, and the zip. */
     private fun download(browser: Browser, code: String): Pair<String, ByteArray> = Socket("127.0.0.1", host.port).use { socket ->
         val cookies = browser.cookieHeaders.joinToString("; ")
@@ -1696,6 +1736,139 @@ class SendingTest {
 
         now.addAndGet(10 * 60_000)
         assertEquals("confirming", state(id))
+    }
+
+    /** A zip of this device's map with `markdown`, as another device sends its version of it: then the map here is `here`. */
+    private suspend fun otherVersion(markdown: String, here: String): Pair<String, File> {
+        val id = maps.add(markdown)
+        val zip = File(files, "${UUID.randomUUID()}.zip")
+        zip.outputStream().use { maps.writeZip(id, it) }
+        maps.write(id, here, base = maps.read(id))
+        return id to zip
+    }
+
+    @Test
+    fun `Update writes over the map only as it was when asked about, and changed since, the question comes again, about it as it is now`() = runBlocking<Unit> {
+        val (id, zip) = otherVersion("# Trip\n- From Ana\n", here = "# Trip\n- Original\n")
+        val (_, states) = send(host.key.text, zip)
+        val offer = arrived()
+        assertEquals(id, offer.existing)
+
+        // The map is edited here while the question is up: the page saves an edit, or the folder brings one.
+        maps.write(id, "# Trip\n- Edited here meanwhile\n", base = maps.read(id))
+
+        assertEquals(Accepted.AskedAgain, host.accept(offer, keepBoth = false))
+        assertEquals("# Trip\n- Edited here meanwhile\n", maps.read(id))
+        assertEquals(listOf(offer), host.offers.value)
+        assertEquals("waiting", state(offer.id))
+
+        // Answered again, about the map as it is now, it's updated, and the edit is kept in its history.
+        assertEquals(Accepted.Opened(id), host.accept(offer, keepBoth = false))
+        assertTrue(maps.read(id).contains("From Ana"))
+        assertEquals(SendState.Opened, waitFor(states) { it == SendState.Opened || it == SendState.Declined })
+        assertTrue(maps.versions(id).any { it.reason == VersionReason.FromDevice("Ana's Pixel") })
+    }
+
+    @Test
+    fun `an Update asked again once the map's time to be answered ran out is declined, never left waiting`() = runBlocking<Unit> {
+        val timeUp = CompletableDeferred<Unit>()
+        val takingIn = CompletableDeferred<Unit>()
+        restart(answerTime = { timeUp.await() }, takingIn = { takingIn.await() })
+
+        val (id, zip) = otherVersion("# Trip\n- From Ana\n", here = "# Trip\n- Original\n")
+        val (_, states) = send(host.key.text, zip)
+        val offer = arrived()
+        maps.write(id, "# Trip\n- Edited here meanwhile\n", base = maps.read(id))
+
+        // Update is tapped, and the map's time runs out while it's being taken in: the edit there stops it.
+        val accepting = async { host.accept(offer, keepBoth = false) }
+        withTimeout(15_000) { host.offers.first { it.isEmpty() } }
+        timeUp.complete(Unit)
+
+        withTimeout(15_000) {
+            while (!offer.timeUp) {
+                delay(5)
+            }
+        }
+
+        takingIn.complete(Unit)
+
+        assertEquals(Accepted.AnsweredAlready, accepting.await())
+        assertTrue(host.offers.value.isEmpty())
+        assertEquals("declined", state(offer.id))
+        assertEquals(SendState.Declined, waitFor(states) { it == SendState.Declined || it == SendState.Opened })
+        assertEquals("# Trip\n- Edited here meanwhile\n", maps.read(id))
+    }
+
+    @Test
+    fun `once all of a map went, an answer that trickles in without end stops at its deadline, and the map doesn't wait there`() = runBlocking<Unit> {
+        // A device in between answers the map a little at a time, for ever, and never passes it on.
+        val trickling = CopyOnWriteArrayList<EventStream>()
+        val relay = between(instead = { request -> if (request.path.endsWith("/map")) Response.Events(EventStream().also { trickling += it }) else null })
+        relay.start(0)
+
+        val drip = launch(Dispatchers.IO) {
+            while (true) {
+                trickling.forEach { it.send("") }
+                delay(20)
+            }
+        }
+
+        try {
+            val (_, states) = send(host.key.text, bundle("# Plan\n"), to = "127.0.0.1:${relay.port}", times = SendTimes(delivered = 300))
+            val ended = waitFor(states) { it is SendState.Failed || it is SendState.Waiting || it == SendState.Declined }
+            assertEquals(SendState.Failed(R.string.nearby_send_could_not_reach), ended)
+            assertTrue(trickling.isNotEmpty())
+        } finally {
+            drip.cancel()
+            relay.stop()
+        }
+    }
+
+    @Test
+    fun `an answer read by a deadline ends there, however each read keeps it going`() {
+        var now = 0L
+        val waits = mutableListOf<Int>()
+
+        // A byte at a time, each a little before a read would give up waiting.
+        val trickle = object : InputStream() {
+            override fun read(): Int {
+                now += 25
+                return ' '.code
+            }
+
+            override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                now += 25
+                bytes[offset] = ' '.code.toByte()
+                return 1
+            }
+        }
+
+        assertThrows(SocketTimeoutException::class.java) { trickle.readAnswer(until = 1_000, clock = { now }) { waits += it } }
+        // Each read waits no longer than what's left.
+        assertEquals(40, waits.size)
+        assertEquals(1_000, waits.first())
+        assertEquals(25, waits.last())
+        // Without a deadline, an answer is read to its end.
+        assertEquals("{}", "{}".byteInputStream().readAnswer().decodeToString())
+    }
+
+    @Test
+    fun `a map whose answer is held past its deadline is still waited on there, as the device says it has it`() = runBlocking<Unit> {
+        // The map reaches the device, but the answer to it is held open, as by a device in between.
+        val relay = between(change = { request, _ -> if (request.path.endsWith("/map")) Response.Events(EventStream()) else null })
+        relay.start(0)
+
+        try {
+            val (_, states) = send(host.key.text, bundle("# Plan\n- Islands\n"), to = "127.0.0.1:${relay.port}", times = SendTimes(delivered = 300))
+            assertTrue(waitFor(states) { it is SendState.Waiting || it is SendState.Failed || it == SendState.Declined } is SendState.Waiting)
+
+            val opened = host.accept(arrived(), keepBoth = false) as Accepted.Opened
+            assertEquals(SendState.Opened, waitFor(states) { it == SendState.Opened || it is SendState.Failed })
+            assertTrue(maps.read(opened.id).contains("Islands"))
+        } finally {
+            relay.stop()
+        }
     }
 
     private companion object {

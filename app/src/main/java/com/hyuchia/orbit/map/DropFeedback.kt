@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyuchia.orbit.R
+import com.hyuchia.orbit.page.MapInsets
 import com.hyuchia.orbit.privacy.CountsOverTheMap
 import com.hyuchia.orbit.ui.Hint
 import kotlinx.coroutines.delay
@@ -81,13 +83,15 @@ private sealed interface Feedback {
  * Over the map while something from another app is dragged onto it: a pill
  * that says what letting go does there ("Add to Flights"), following the idea
  * that lights up under the finger. It stands at the map's top, `top` dp down,
- * and moves to its bottom, `bottom` dp up, while the finger is high on the
- * map, so it never covers what it points at. While pictures, videos and
- * sounds from a drop are copied in, it says how far along they are, with a
- * way to stop.
+ * and moves to its bottom, a little above the room `insets` keep there, while
+ * the finger is high on the map, so it never covers what it points at, and
+ * keeps clear of the room they keep at its sides, as the map's views do
+ * (the rail, the small player, the bars). While pictures, videos
+ * and sounds from a drop are copied in, it says how far along they are, with
+ * a way to stop.
  */
 @Composable
-fun DropFeedback(drops: MapDrops, ui: MapUi, top: Dp, bottom: Dp, modifier: Modifier = Modifier) {
+fun DropFeedback(drops: MapDrops, ui: MapUi, top: Dp, insets: MapInsets, modifier: Modifier = Modifier) {
     val hint by drops.hint.collectAsStateWithLifecycle()
     val copy by drops.copying.collectAsStateWithLifecycle()
     var copyShown by remember { mutableStateOf(false) }
@@ -121,7 +125,7 @@ fun DropFeedback(drops: MapDrops, ui: MapUi, top: Dp, bottom: Dp, modifier: Modi
 
     offer?.let { LiveOfferDialog(it, onAnswer = drops::answerLiveOffer) }
 
-    Box(modifier.fillMaxSize().padding(top = top, bottom = bottom)) {
+    Box(modifier.fillMaxSize().padding(PaddingValues.Absolute(left = insets.left.dp + 16.dp, top = top, right = insets.right.dp + 16.dp, bottom = insets.bottom.dp + 8.dp))) {
         AnimatedVisibility(
             visible = feedback != null,
             enter = fadeIn(tween(140)) + scaleIn(spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.82f),

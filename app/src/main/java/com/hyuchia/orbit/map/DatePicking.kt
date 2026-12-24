@@ -2,7 +2,6 @@ package com.hyuchia.orbit.map
 
 import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,12 +37,14 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -51,21 +52,27 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.hyuchia.orbit.OrbitApplication
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.IdeaDate
 import com.hyuchia.orbit.page.MapNode
 import com.hyuchia.orbit.privacy.CountsOverTheMap
+import com.hyuchia.orbit.reminders.notificationsPermitted
+import com.hyuchia.orbit.reminders.remindersChannelOff
 import com.hyuchia.orbit.theme.LocalAppSettings
 import com.hyuchia.orbit.ui.Hint
 import com.hyuchia.orbit.ui.TimeWords
 import com.hyuchia.orbit.ui.rememberTimeWords
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -76,7 +83,15 @@ import java.time.ZoneOffset
 enum class DatePart { Day, Time }
 
 /** An idea whose date is being picked, and which part of it. */
-data class DatePick(val nodeId: String, val part: DatePart)
+data class DatePick(val nodeId: String, val part: DatePart) {
+    companion object {
+        /** Keeps a pick, or none, as its idea and part, through a screen made again. */
+        val Saver: Saver<DatePick?, Any> = Saver(
+            save = { pick -> pick?.let { arrayListOf(it.nodeId, it.part.name) } },
+            restore = { saved -> (saved as List<*>).let { DatePick(it[0] as String, DatePart.valueOf(it[1] as String)) } },
+        )
+    }
+}
 
 /** The day Material's date picker holds a date as: its midnight in UTC, in milliseconds. */
 private fun pickerMillis(day: LocalDate): Long = day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
@@ -151,24 +166,33 @@ internal fun IdeaTimePicker(date: IdeaDate, onPick: (IdeaDate) -> Unit, onDismis
     }
 }
 
-/** Whether Orbit may post notifications now: on Android 13 and later, once allowed, and with its notifications on. */
-internal fun notificationsAllowed(context: Context): Boolean {
-    val permitted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    return permitted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+/**
+ * Whether Orbit's reminders can show now: on Android 13 and later, once
+ * notifications are allowed, with Orbit's notifications on, and its
+ * reminders' own too.
+ */
+internal fun notificationsAllowed(context: Context): Boolean = notificationsState(context) == NotificationsState.Allowed
+
+/** Whether Orbit's reminders can show: allowed, Orbit's notifications off (or not allowed yet), or only its reminders' own off. */
+internal enum class NotificationsState { Allowed, Off, RemindersOff }
+
+internal fun notificationsState(context: Context): NotificationsState = when {
+    !notificationsPermitted(context) -> NotificationsState.Off
+    remindersChannelOff(context) -> NotificationsState.RemindersOff
+    else -> NotificationsState.Allowed
 }
 
-/** [notificationsAllowed], read again each time the screen comes back, as from the phone's settings. */
+/** [notificationsState], read again each time the screen comes back, as from the phone's settings. */
 @Composable
-internal fun rememberNotificationsAllowed(): Boolean {
+internal fun rememberNotificationsState(): NotificationsState {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var allowed by remember { mutableStateOf(notificationsAllowed(context)) }
+    var allowed by remember { mutableStateOf(notificationsState(context)) }
 
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                allowed = notificationsAllowed(context)
+                allowed = notificationsState(context)
             }
         }
 
@@ -185,7 +209,16 @@ internal fun rememberNotificationsAllowed(): Boolean {
  * Settings offers it again.
  */
 internal fun asksForNotifications(context: Context, reminders: Boolean, asked: Boolean): Boolean =
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && reminders && !asked && !notificationsAllowed(context)
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && reminders && !asked && !notificationsPermitted(context)
+
+/**
+ * Keeps that Orbit has asked for notifications, as a choice the settings keep
+ * whatever becomes of the screen: the dialog or screen that asked is gone as
+ * it closes, before the settings are written.
+ */
+internal fun keepNotificationsAsked(context: Context) {
+    context.container.settings.choose { it.copy(notificationsAsked = true) }
+}
 
 /**
  * Says why Orbit would post notifications, as the first date is set, and
@@ -194,14 +227,20 @@ internal fun asksForNotifications(context: Context, reminders: Boolean, asked: B
 @Composable
 internal fun NotificationsAsk(onDone: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     fun asked() {
-        scope.launch { context.container.settings.update { it.copy(notificationsAsked = true) } }
+        keepNotificationsAsked(context)
         onDone()
     }
 
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { asked() }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        // Allowed from the prompt, which leaves Orbit on screen: the reminders that waited for it show now.
+        if (granted) {
+            (context.applicationContext as OrbitApplication).showWaitingReminders()
+        }
+
+        asked()
+    }
 
     AlertDialog(
         onDismissRequest = ::asked,
@@ -236,6 +275,67 @@ internal fun shownDate(node: MapNode, words: TimeWords, now: Instant = Instant.n
     return ShownDate(words.ideaDate(date, now.atZone(zone).toLocalDate()), date.isOverdue(node.status, now, zone))
 }
 
+/** The clock the dates on screen are told against: the phone's, or a test's. */
+internal val LocalClock = staticCompositionLocalOf<Clock> { Clock.systemUTC() }
+
+/**
+ * The next moment after `now` that what `nodes`' dates say changes, in
+ * `zone`: one's reminder comes, or one is past. The next midnight at the
+ * latest, when a day ends and the year may change.
+ */
+internal fun nextDateChange(nodes: Collection<MapNode>, now: Instant, zone: ZoneId): Instant {
+    var next = now.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
+
+    for (node in nodes) {
+        val date = node.date ?: continue
+
+        for (moment in arrayOf(date.remindAt(zone), date.end(zone))) {
+            if (moment.isAfter(now) && moment.isBefore(next)) {
+                next = moment
+            }
+        }
+    }
+
+    return next
+}
+
+/**
+ * The time now, to tell `nodes`' dates against in `zone`, moved on as what
+ * they say changes ([nextDateChange]) while the screen is started, and at
+ * once as it comes back after such a moment: an open panel says "Overdue"
+ * as an idea comes due, and its dates are this year's as the next one starts.
+ */
+@Composable
+internal fun rememberDatesNow(nodes: Collection<MapNode>, zone: ZoneId): Instant {
+    val clock = LocalClock.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var now by remember(clock) { mutableStateOf(clock.instant()) }
+    val change = remember(nodes, now, zone) { nextDateChange(nodes, now, zone) }
+
+    LaunchedEffect(clock, lifecycle, change) {
+        lifecycle.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) }.distinctUntilChanged().collectLatest { started ->
+            if (!started) {
+                return@collectLatest
+            }
+
+            // Waited out again if woken early, as by a clock set back meanwhile.
+            while (true) {
+                val left = Duration.between(clock.instant(), change).toMillis()
+
+                if (left <= 0) {
+                    break
+                }
+
+                delay(left)
+            }
+
+            now = clock.instant()
+        }
+    }
+
+    return now
+}
+
 /**
  * The editor's date: a chip for its day and one for its time, which open
  * Material's pickers, a button that takes it off, and a line on what it does:
@@ -246,7 +346,8 @@ internal fun shownDate(node: MapNode, words: TimeWords, now: Instant = Instant.n
 internal fun DateEditor(node: MapNode, onPick: (DatePart) -> Unit, onClear: () -> Unit) {
     val words = rememberTimeWords()
     val date = node.date
-    val shown = shownDate(node, words)
+    val now = rememberDatesNow(listOf(node), words.zone)
+    val shown = shownDate(node, words, now)
 
     if (date == null || shown == null) {
         AssistChip(
@@ -259,10 +360,10 @@ internal fun DateEditor(node: MapNode, onPick: (DatePart) -> Unit, onClear: () -
     }
 
     val reminders = LocalAppSettings.current.reminders
-    val allowed = rememberNotificationsAllowed()
+    val notifications = rememberNotificationsState()
     val error = MaterialTheme.colorScheme.error
     // The day alone: its time has a chip of its own.
-    val dayText = words.ideaDate(IdeaDate(date.day), LocalDate.now(words.zone))
+    val dayText = words.ideaDate(IdeaDate(date.day), now.atZone(words.zone).toLocalDate())
     val dayLabel = stringResource(if (shown.overdue) R.string.map_date_overdue_label else R.string.map_date_label, dayText)
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -300,9 +401,10 @@ internal fun DateEditor(node: MapNode, onPick: (DatePart) -> Unit, onClear: () -
         val note = when {
             shown.overdue -> stringResource(R.string.map_date_overdue)
             // Done, or its reminder's moment gone by today: nothing more will come of it.
-            IdeaDate.isDone(node.status) || !date.remindAt(words.zone).isAfter(Instant.now()) -> null
+            IdeaDate.isDone(node.status) || !date.remindAt(words.zone).isAfter(now) -> null
             !reminders -> stringResource(R.string.map_date_reminders_off)
-            !allowed -> stringResource(R.string.map_date_notifications_off)
+            notifications == NotificationsState.Off -> stringResource(R.string.map_date_notifications_off)
+            notifications == NotificationsState.RemindersOff -> stringResource(R.string.map_date_reminder_notifications_off)
             date.time == null -> stringResource(R.string.map_date_reminds_at, words.clock(IdeaDate.REMINDER_TIME))
             else -> stringResource(R.string.map_date_reminds_then)
         }

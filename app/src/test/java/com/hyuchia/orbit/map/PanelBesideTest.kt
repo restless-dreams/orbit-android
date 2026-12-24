@@ -8,14 +8,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -30,11 +35,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hyuchia.orbit.theme.OrbitTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * The search's field beside the map, with the keyboard up for it: on a phone
@@ -44,6 +51,7 @@ import org.robolectric.annotation.Config
  * it, as far as it needs, and settles back as the keyboard goes.
  */
 @RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PanelBesideTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
@@ -76,6 +84,41 @@ class PanelBesideTest {
                                     }
                                 } else {
                                     PanelFrame(title = "Outline", sheet = false, onDismiss = {}) { Text("Trip to Japan") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** The panel's own color. */
+    private var panelColor = Color.Unspecified
+
+    /** The middle of the panel, across, in dp from the window's start. */
+    private val panelMiddle: Int get() = (compose.onRoot().fetchSemanticsNode().boundsInRoot.right / density).toInt() - SidePanelWidth.value.toInt() / 2
+
+    /** The color drawn at `x` and `y` dp in the window. */
+    private fun colorAt(x: Int, y: Int): Color = compose.onRoot().captureToImage().toPixelMap()[(x * density).toInt(), (y * density).toInt()]
+
+    /** A panel beside the map with its field at its foot, as the assistant's is, under a top bar `topBar` dp tall. */
+    private fun fieldAtFoot(statusBar: Int, topBar: Int) {
+        compose.setContent {
+            OrbitTheme(dark = false) {
+                panelColor = MaterialTheme.colorScheme.surfaceContainerLow
+
+                Box(Modifier.fillMaxSize()) {
+                    Text("The top bar", Modifier.fillMaxWidth().padding(top = statusBar.dp).height(topBar.dp))
+
+                    Row(Modifier.fillMaxSize().padding(top = (statusBar + topBar).dp).zIndex(if (risen) 1f else 0f)) {
+                        Box(Modifier.weight(1f))
+
+                        PanelBeside(topBar = topBar.dp, onRise = { risen = it }) {
+                            PanelFrame(title = "Assistant", sheet = false, onDismiss = {}) {
+                                Box(Modifier.weight(1f).fillMaxWidth()) {
+                                    var question by remember { mutableStateOf("") }
+                                    TextField(question, { question = it }, Modifier.align(Alignment.BottomCenter).fillMaxWidth().keptAboveKeyboard(LocalKeptField.current, atFoot = true))
                                 }
                             }
                         }
@@ -208,5 +251,37 @@ class PanelBesideTest {
         beside = false
         compose.waitForIdle()
         assertFalse(risen)
+    }
+
+    @Test
+    @Config(qualifiers = "w891dp-h411dp-land")
+    fun `a field at the panel's foot rises above the keyboard with the panel, which doesn't grow under it, nor show under the status bar`() {
+        fieldAtFoot(statusBar = 24, topBar = 68)
+        insets(statusBar = 24, keyboard = 0)
+        val settled = field
+
+        compose.onNode(hasSetTextAction()).performClick()
+        insets(statusBar = 24, keyboard = 261)
+        fieldAboveTheKeyboard(statusBar = 24, keyboard = 261)
+        assertTrue(risen)
+        // Nothing of it shows under the status bar: its title, risen past the top bar, is cut off there.
+        assertNotEquals(panelColor, colorAt(x = panelMiddle, y = 12))
+        assertEquals(panelColor, colorAt(x = panelMiddle, y = 30))
+
+        insets(statusBar = 24, keyboard = 0)
+        assertEquals(settled, field)
+        assertFalse(risen)
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp-land")
+    fun `on a smaller phone on its side, a field at the panel's foot stays above the keyboard, and the panel under the status bar`() {
+        fieldAtFoot(statusBar = 24, topBar = 64)
+        insets(statusBar = 24, keyboard = 0)
+
+        compose.onNode(hasSetTextAction()).performClick()
+        insets(statusBar = 24, keyboard = 220)
+        fieldAboveTheKeyboard(statusBar = 24, keyboard = 220)
+        assertNotEquals(panelColor, colorAt(x = panelMiddle, y = 12))
     }
 }

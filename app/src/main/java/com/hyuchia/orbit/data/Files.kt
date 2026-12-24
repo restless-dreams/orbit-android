@@ -74,8 +74,40 @@ private fun place(partial: File, file: File, replace: Boolean) {
 }
 
 /** Puts a folder's entries on the disk, as a rename in it left them; where the system doesn't allow it, it's left to the system. */
-private fun syncDirectory(directory: File) {
+internal fun syncDirectory(directory: File) {
     runCatching { FileChannel.open(directory.toPath(), StandardOpenOption.READ).use { it.force(true) } }
+    directorySynced?.invoke(directory)
+}
+
+/** Hears each folder [syncDirectory] puts on the disk: for tests that check a step reaches it before the next one. */
+@Volatile
+internal var directorySynced: ((File) -> Unit)? = null
+
+/**
+ * Puts the folders that hold `files` on the disk as a rename or a deletion
+ * between them left them ([syncDirectory]): a map's folder given its name,
+ * moved to the trash or back, or deleted for good, stays so after a power
+ * cut, before what follows it is written.
+ */
+internal fun syncParents(vararg files: File) {
+    files.mapNotNull { it.absoluteFile.parentFile }.distinct().forEach(::syncDirectory)
+}
+
+/** Makes `directory` and the folders above it that aren't there yet, each then put on the disk in the folder that holds it ([syncParents]). */
+internal fun makeDirectoriesDurably(directory: File) {
+    val missing = generateSequence(directory.absoluteFile) { it.parentFile }.takeWhile { !it.exists() }.toList()
+    directory.mkdirs()
+    missing.asReversed().forEach { syncParents(it) }
+}
+
+/** Gives `from` `to`'s name in one step, as [File.renameTo] does, the folders that hold them then put on the disk ([syncParents]). Says whether it did. */
+internal fun renameDurably(from: File, to: File): Boolean {
+    if (!from.renameTo(to)) {
+        return false
+    }
+
+    syncParents(from, to)
+    return true
 }
 
 /**
@@ -124,12 +156,9 @@ fun decodeText(bytes: ByteArray): String {
         return decodeText(bytes.copyOfRange(3, bytes.size))
     }
 
-    if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
-        return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
-    }
-
-    if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
-        return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+    utf16(bytes)?.let { charset ->
+        // Of a file cut partway through a character, only what's whole: half a character is none.
+        return String(bytes, 2, wholeUtf16(bytes, charset) - 2, charset)
     }
 
     strictly(bytes, Charsets.UTF_8)?.let { return it }
@@ -152,11 +181,20 @@ fun decodeText(bytes: ByteArray): String {
 }
 
 /**
- * Whether `bytes` are UTF-8 that stops partway through a character: what's
+ * Whether `bytes` are text that stops partway through a character: what's
  * there of a file still being written, as a sync app writes one in place,
- * or one cut short.
+ * or one cut short. UTF-8, with its mark or without, or UTF-16 when it says
+ * so, as [decodeText] reads them.
  */
 fun endsMidCharacter(bytes: ByteArray): Boolean {
+    if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+        return endsMidCharacter(bytes.copyOfRange(3, bytes.size))
+    }
+
+    utf16(bytes)?.let { charset ->
+        return wholeUtf16(bytes, charset) < bytes.size
+    }
+
     var index = 0
 
     while (index < bytes.size) {
@@ -191,6 +229,34 @@ class TooLargeForAMap(name: String) : IOException("$name is more than a map hold
  * ([ROOM_LEFT_FREE]): nothing of it was written, and it waits for room.
  */
 class NoRoomForMedia(val name: String) : IOException("No room for $name")
+
+/** The UTF-16 that `bytes` say they are by their byte order mark, or null when they don't. */
+private fun utf16(bytes: ByteArray): Charset? = when {
+    bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> Charsets.UTF_16LE
+    bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> Charsets.UTF_16BE
+    else -> null
+}
+
+/**
+ * How many of `bytes`, UTF-16 in `charset` after their mark, hold whole
+ * characters: all of them, but for a last code unit cut short, or the first
+ * of a character's two left without the second.
+ */
+private fun wholeUtf16(bytes: ByteArray, charset: Charset): Int {
+    val units = bytes.size - (bytes.size - 2) % 2
+
+    if (units < 4) {
+        return units
+    }
+
+    val last = if (charset == Charsets.UTF_16LE) {
+        (bytes[units - 1].toInt() and 0xFF shl 8) or (bytes[units - 2].toInt() and 0xFF)
+    } else {
+        (bytes[units - 2].toInt() and 0xFF shl 8) or (bytes[units - 1].toInt() and 0xFF)
+    }
+
+    return if (last in 0xD800..0xDBFF) units - 2 else units
+}
 
 /** How many bytes the UTF-8 character at `index` takes, or 0 when the bytes there aren't one, whole. */
 private fun utf8Length(bytes: ByteArray, index: Int): Int {

@@ -3,21 +3,28 @@ package com.hyuchia.orbit.settings
 import android.content.ContentResolver
 import android.content.res.Resources
 import android.net.Uri
-import android.provider.DocumentsContract
-import android.provider.OpenableColumns
+import com.hyuchia.orbit.Logs
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.Words
+import com.hyuchia.orbit.data.DocumentNotKept
+import com.hyuchia.orbit.data.DocumentNotPutBack
+import com.hyuchia.orbit.data.DocumentOpener
 import com.hyuchia.orbit.data.ImportResult
 import com.hyuchia.orbit.data.ImportStoppedException
 import com.hyuchia.orbit.data.ImportedMaps
 import com.hyuchia.orbit.data.Importer
+import com.hyuchia.orbit.data.KeptCopies
 import com.hyuchia.orbit.data.MapSummary
 import com.hyuchia.orbit.data.RefusedZipException
 import com.hyuchia.orbit.data.UnreadableMapFileException
+import com.hyuchia.orbit.data.deleteIfEmpty
+import com.hyuchia.orbit.data.saveIntoDocument
+import com.hyuchia.orbit.data.writeAtomically
 import com.hyuchia.orbit.privacy.coverTitle
 import com.hyuchia.orbit.privacy.mentionedAlreadyHere
 import com.hyuchia.orbit.privacy.mentionedFilledIn
 import com.hyuchia.orbit.ui.systemReason
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,18 +32,30 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import kotlin.coroutines.cancellation.CancellationException
 
+/** How [KeptOutcome] is read and written: fields a newer version added are passed over. */
+private val KEPT_JSON = Json { ignoreUnknownKeys = true }
+
 /**
  * Export all and Import maps, run on the app's scope: leaving Settings
  * neither cuts a zip short nor stops maps coming in. One runs at a time,
  * and what it came to waits here until Settings has said it, so a problem
- * is never lost to a screen that closed.
+ * is never lost to a screen that closed. A problem is kept in `kept` too,
+ * until it's said: one Android stopped Orbit before Settings said, as after
+ * an Export all that failed while the person was in another app, is said
+ * once Settings opens after the next start, worded as private maps hide, so
+ * the file names none of them ([KeptOutcome]). That file is read and
+ * written on `io`.
  */
-class MapBackups(private val scope: CoroutineScope) {
+class MapBackups(private val scope: CoroutineScope, private val kept: File? = null, private val io: CoroutineDispatcher = Dispatchers.IO) {
     enum class Work { Exporting, Importing }
 
     /**
@@ -56,11 +75,25 @@ class MapBackups(private val scope: CoroutineScope) {
     private val running = MutableStateFlow<Work?>(null)
     private val outcomes = MutableStateFlow<Outcome?>(null)
 
+    /** Held while what's waiting to be said and the file that keeps a problem change together. */
+    private val keeping = Any()
+
     /** What's under way, if anything. */
     val work: StateFlow<Work?> = running.asStateFlow()
 
     /** What the last backup came to, until [said]. */
     val outcome: StateFlow<Outcome?> = outcomes.asStateFlow()
+
+    init {
+        // A problem an earlier run of Orbit didn't get to say: unless a backup since came to something else.
+        kept?.let { file ->
+            scope.launch {
+                inStep {
+                    readKept(file)?.let { outcomes.compareAndSet(null, Outcome(it.said, problem = true)) }
+                }
+            }
+        }
+    }
 
     /** Starts `run`, unless another backup is under way: then it says false, and leaves that one be. */
     fun start(work: Work, run: suspend () -> Outcome): Boolean {
@@ -70,7 +103,12 @@ class MapBackups(private val scope: CoroutineScope) {
 
         scope.launch {
             try {
-                outcomes.value = run()
+                val outcome = run()
+
+                inStep {
+                    keep(outcome)
+                    outcomes.value = outcome
+                }
             } finally {
                 running.value = null
             }
@@ -79,11 +117,74 @@ class MapBackups(private val scope: CoroutineScope) {
         return true
     }
 
-    /** Settings has said `outcome`, which goes; one that came after it stays to be said. */
-    fun said(outcome: Outcome) {
-        outcomes.compareAndSet(outcome, null)
+    /** The document at `uri`, chosen for Export all, gets no maps after all: the picker made it, and it goes while it's empty. */
+    fun leaveUnwritten(resolver: ContentResolver, uri: Uri) {
+        scope.launch(Dispatchers.IO) { deleteIfEmpty(resolver, uri) }
+    }
+
+    /** Settings has said `outcome`, which goes, from `kept` too; one that came after it stays to be said. */
+    suspend fun said(outcome: Outcome) = inStep {
+        if (outcomes.compareAndSet(outcome, null)) {
+            kept?.let(::forget)
+        }
+    }
+
+    /** Runs `change` holding [keeping]: on `io` when there's a file to read or write, else right here. */
+    private suspend fun <T> inStep(change: () -> T): T = if (kept == null) {
+        synchronized(keeping, change)
+    } else {
+        withContext(io) { synchronized(keeping, change) }
+    }
+
+    /** Keeps `outcome` in [kept] when it's a problem; anything else takes the place of one kept there, which goes. */
+    private fun keep(outcome: Outcome) {
+        val file = kept ?: return
+
+        if (!outcome.problem) {
+            forget(file)
+            return
+        }
+
+        try {
+            writeAtomically(file, KEPT_JSON.encodeToString(KeptOutcome.serializer(), KeptOutcome(said = outcome.said(concealing = true))))
+        } catch (failed: IOException) {
+            Logs.warn("Backups", "Couldn't keep what a backup came to", failed)
+        }
+    }
+
+    private fun forget(file: File) {
+        if (file.exists() && !file.delete()) {
+            Logs.warn("Backups", "Couldn't forget what a backup came to, which was said")
+        }
+    }
+
+    /** What [kept] holds, or null when there's nothing there, or nothing this version can read. */
+    private fun readKept(file: File): KeptOutcome? {
+        if (!file.isFile) {
+            return null
+        }
+
+        return try {
+            KEPT_JSON.decodeFromString(KeptOutcome.serializer(), file.readText())
+        } catch (failed: IOException) {
+            null
+        } catch (failed: SerializationException) {
+            null
+        } catch (failed: IllegalArgumentException) {
+            null
+        }
     }
 }
+
+/**
+ * A problem a backup came to, kept in `noBackupFilesDir` until Settings
+ * says it ([MapBackups]): `said` as Settings says it while private maps
+ * hide, so it names none of them. Fields only ever join it, each with a
+ * default, and ones this version doesn't know are passed over; a version
+ * that doesn't know the file leaves it be.
+ */
+@Serializable
+internal data class KeptOutcome(val said: String)
 
 /** What writing every map into a document came to ([exportInto]). */
 internal sealed interface Exported {
@@ -92,6 +193,12 @@ internal sealed interface Exported {
 
     /** It couldn't be written there: another place may do. */
     data object NotWritten : Exported
+
+    /** The document there couldn't be copied aside to put back if the zip failed, so it wasn't written over. */
+    data object NotKept : Exported
+
+    /** It couldn't be written there, and the document that was there couldn't be put back: it was `kept` on this device, unless even that couldn't be. */
+    data class NotPutBack(val kept: Boolean) : Exported
 
     /** The app that keeps the document doesn't let Orbit write it. */
     data object NotAllowed : Exported
@@ -103,53 +210,46 @@ internal sealed interface Exported {
 /**
  * Writes the zip `export` writes into the document at `uri`, one the
  * person chose in the save screen: a new one, or one already there, such
- * as an earlier backup, to write over. `check` looks first that every map's
- * files can be read ([com.hyuchia.orbit.data.MapRepository.checkExportAll]),
- * before the document is opened, which empties it. Half a backup isn't one:
- * once the document is opened for the zip, whatever stops it (a write, or
- * the app that keeps the file finishing it) deletes it, or, when its app
- * won't, leaves it empty. One never opened was never written, so it stays
- * as it was, unless it's empty, as the save screen makes a new one: that
- * one goes.
+ * as an earlier backup, to write over ([saveIntoDocument]). `check` looks
+ * first that every map's files can be read
+ * ([com.hyuchia.orbit.data.MapRepository.checkExportAll]), before the
+ * document is touched. Half a backup isn't one, and an earlier backup isn't
+ * lost to a new one that fails: it's copied aside into `kept` first, and
+ * whatever stops the zip once the document is opened (a write, or the app
+ * that keeps the file finishing it) puts it back. One that can't be copied
+ * aside isn't written over ([Exported.NotKept]). A new document that stops
+ * partway, or an earlier backup that can't be put back
+ * ([Exported.NotPutBack]), is deleted, or, when its app won't, left empty:
+ * that backup is kept on this device, for the person to save elsewhere,
+ * as a private map's, as it may hold maps that were private then. One
+ * never opened was never written, so it stays as it was, unless it's
+ * empty, as the save screen makes a new one: that one goes.
  */
-internal suspend fun exportInto(resolver: ContentResolver, uri: Uri, check: suspend () -> Unit = {}, export: suspend (OutputStream) -> Int): Exported {
-    var opened = false
-
-    val exported = try {
-        check()
-
-        val count = withContext(Dispatchers.IO) {
-            resolver.openOutputStream(uri, "wt")?.use { output ->
-                opened = true
-                export(output)
-            }
-        }
-
-        count?.let { Exported.Maps(it) } ?: Exported.NotWritten
-    } catch (unreadable: UnreadableMapFileException) {
-        Exported.Unreadable(unreadable.map)
-    } catch (failed: IOException) {
-        Exported.NotWritten
-    } catch (failed: SecurityException) {
-        Exported.NotAllowed
-    } catch (stopped: CancellationException) {
-        throw stopped
-    } catch (failed: RuntimeException) {
-        // Whatever else the app that keeps the file throws back.
-        Exported.NotWritten
-    }
-
-    if (exported !is Exported.Maps) {
-        withContext(Dispatchers.IO) {
-            if (opened) {
-                deleteOrEmpty(resolver, uri)
-            } else {
-                deleteIfEmpty(resolver, uri)
-            }
-        }
-    }
-
-    return exported
+internal suspend fun exportInto(
+    resolver: ContentResolver,
+    uri: Uri,
+    kept: KeptCopies,
+    opener: DocumentOpener = DocumentOpener.Descriptors,
+    check: suspend () -> Unit = {},
+    export: suspend (OutputStream) -> Int,
+): Exported = try {
+    // An earlier backup holds every map it was made of, private ones too, even those since trashed or no longer private.
+    Exported.Maps(saveIntoDocument(resolver, uri, kept, map = null, private = true, opener = opener, before = check, write = export))
+} catch (unreadable: UnreadableMapFileException) {
+    Exported.Unreadable(unreadable.map)
+} catch (lost: DocumentNotPutBack) {
+    Exported.NotPutBack(kept = lost.kept != null)
+} catch (untouched: DocumentNotKept) {
+    Exported.NotKept
+} catch (failed: IOException) {
+    Exported.NotWritten
+} catch (failed: SecurityException) {
+    Exported.NotAllowed
+} catch (stopped: CancellationException) {
+    throw stopped
+} catch (failed: RuntimeException) {
+    // Whatever else the app that keeps the file throws back.
+    Exported.NotWritten
 }
 
 /**
@@ -165,6 +265,8 @@ internal fun exportOutcome(exported: Exported, summary: (String) -> MapSummary?,
         concealed = resources.getString(R.string.private_exported_every_map),
     )
     Exported.NotWritten -> MapBackups.Outcome(resources.getString(R.string.settings_could_not_write_file), problem = true)
+    Exported.NotKept -> MapBackups.Outcome(resources.getString(R.string.export_could_not_keep), problem = true)
+    is Exported.NotPutBack -> MapBackups.Outcome(resources.getString(if (exported.kept) R.string.export_could_not_put_back else R.string.export_could_not_put_back_or_keep), problem = true)
     Exported.NotAllowed -> MapBackups.Outcome(resources.getString(R.string.settings_not_allowed_to_write), problem = true)
     is Exported.Unreadable -> MapBackups.Outcome(problem = true) { concealing -> unreadableExport(exported.map?.let(summary), concealing, resources) }
 }
@@ -215,17 +317,25 @@ internal fun importOutcome(imported: ImportedMaps, words: Words, resources: Reso
  * Import maps, from the document at `uri` the person chose: a map from
  * another app (OPML, FreeMind and Freeplane, XMind) comes in as Open a file
  * brings it (`fromOtherApp`, null for any other file); anything else is read
- * as a zip of every map (`importAll`). What it came to is worded for
- * Settings to say ([importOutcome]).
+ * as a zip of every map (`importAll`). While maps may not come in
+ * (`mayImport`), as when only a newer Orbit may change them, it's refused
+ * before a byte of it is read. What it came to is worded for Settings to
+ * say ([importOutcome]).
  */
 internal suspend fun importInto(
     resolver: ContentResolver,
     uri: Uri,
     words: Words,
     resources: Resources,
+    mayImport: () -> Boolean,
     fromOtherApp: suspend () -> ImportResult?,
     importAll: suspend (InputStream) -> ImportedMaps,
 ): MapBackups.Outcome {
+    // Telling another app's map from a zip reads the file, as far as a workbook may be: one that can't come in isn't read.
+    if (!withContext(Dispatchers.IO) { mayImport() }) {
+        return MapBackups.Outcome(resources.getString(R.string.data_newer_version_keeps_maps), problem = true)
+    }
+
     fromOtherApp()?.let { return otherAppOutcome(it, resources) }
 
     return try {
@@ -283,26 +393,4 @@ internal fun unreadableExport(map: MapSummary?, concealing: Boolean, resources: 
     }
 
     return name?.let { resources.getString(R.string.settings_export_file_unreadable_in, it) } ?: resources.getString(R.string.settings_export_file_unreadable)
-}
-
-/** Deletes the document at `uri`, half a zip; when its app won't, it's opened once more to leave it empty, so nothing takes it for a whole one. */
-private fun deleteOrEmpty(resolver: ContentResolver, uri: Uri) {
-    if (runCatching { DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(false)) {
-        return
-    }
-
-    runCatching { resolver.openOutputStream(uri, "wt")?.close() }
-}
-
-/** Deletes the document at `uri` when its app says it's empty; one whose size can't be told stays. */
-private fun deleteIfEmpty(resolver: ContentResolver, uri: Uri) {
-    val size = runCatching {
-        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { row ->
-            if (row.moveToFirst() && !row.isNull(0)) row.getLong(0) else null
-        }
-    }.getOrNull()
-
-    if (size == 0L) {
-        runCatching { DocumentsContract.deleteDocument(resolver, uri) }
-    }
 }

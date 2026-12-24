@@ -668,7 +668,13 @@ private fun ColumnScope.Notes(model: MapViewModel, node: MapNode?, next: MapNode
                 val note = current?.note?.takeIf { it.isNotBlank() }
 
                 if (note != null) {
-                    MarkdownNote(note, plain = current.noteFormat == "plain", onNodeLink = { id -> model.focus(id) })
+                    MarkdownNote(
+                        note,
+                        plain = current.noteFormat == "plain",
+                        onNodeLink = { id -> model.focus(id) },
+                        onMapLink = { url -> model.linking.follow(url, current.id, linkWords(note, url)) },
+                        mapLinkName = rememberMapLinkNames(model),
+                    )
                 } else {
                     Text(stringResource(R.string.present_no_notes), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

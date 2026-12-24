@@ -110,7 +110,8 @@ fun CoverDialog(map: MapSummary, onDismiss: () -> Unit) {
         onDismiss()
     }
 
-    fun chosen(): LockedCover = (current ?: LockedCover()).copy(icon = icon?.takeIf { it.isNotBlank() }, name = name.trim().ifBlank { null })
+    // The emoji and the name as the dialog shows them, even where it shows none for one this version couldn't read.
+    fun chosen(): LockedCover = (current ?: LockedCover()).chosen(icon = icon?.takeIf { it.isNotBlank() }, name = name.trim().ifBlank { null })
 
     // Written for a private map, its name asks keyboards not to learn from it, as what's typed into the map does.
     KeyboardsDontLearn(enabled = true) {

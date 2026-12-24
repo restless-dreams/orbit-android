@@ -51,7 +51,7 @@ class FolderSettingsLockTest {
 
         compose.setContent {
             CompositionLocalProvider(LocalAppSettings provides AppSettings(dynamicColor = false)) {
-                OrbitTheme(dark = false) { SettingsScreen(onAbout = {}, onTrash = {}, onBack = {}) }
+                OrbitTheme(dark = false) { SettingsScreen(onAssistant = {}, onAbout = {}, onTrash = {}, onBack = {}) }
             }
         }
 

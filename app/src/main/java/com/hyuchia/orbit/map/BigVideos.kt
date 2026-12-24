@@ -108,29 +108,36 @@ class BigVideos(private val maker: () -> VideoMaker, private val offers: Smaller
     /**
      * How each of `videos`, big ones together coming into a map whose
      * pictures, videos and sounds come to `mapMedia`, goes: asked once for
-     * all those that would come out smaller, by their address. `asking`
-     * hears when the person is about to be asked.
+     * all those that would come out smaller, by their address. One this
+     * phone can't make smaller comes as it is, which is said, and the others
+     * are still asked about, beside the room it takes; with none it can
+     * make smaller, they all come so. `asking` hears when the person is
+     * about to be asked.
      */
     suspend fun ways(videos: List<Big>, mapMedia: Long, asking: () -> Unit = {}): Map<Uri, VideoWay> {
-        val offered = videos.filter { it.plan != null }
-
-        if (offered.isEmpty()) {
+        if (videos.none { it.plan != null }) {
             return videos.associate { it.uri to VideoWay.AsItIs }
         }
 
-        if (offered.any { video -> video.plan.let { it != null && !maker().canMake(it.width, it.height) } }) {
+        val (makeable, unmakeable) = videos.partition { video -> video.plan.let { it == null || maker().canMake(it.width, it.height) } }
+        val here = unmakeable.associate { it.uri to VideoWay.AsItIsHere }
+        val offered = makeable.filter { it.plan != null }
+
+        if (offered.isEmpty()) {
             return videos.associate { it.uri to VideoWay.AsItIsHere }
         }
 
-        val size = videos.sumOf { it.size }
-        val keepable = videos.all { it.size <= MEDIA_FILE_LIMIT } && mapMedia + size <= MAP_MEDIA_LIMIT
-        val estimate = offered.sumOf { it.plan!!.estimate } + (videos - offered.toSet()).sumOf { it.size }
+        val size = makeable.sumOf { it.size }
+        // Those it can't make smaller take their room as they are, but for one past what a file may be, which its copy refuses.
+        val room = mapMedia + unmakeable.filter { it.size <= MEDIA_FILE_LIMIT }.sumOf { it.size }
+        val keepable = makeable.all { it.size <= MEDIA_FILE_LIMIT } && room + size <= MAP_MEDIA_LIMIT
+        val estimate = offered.sumOf { it.plan!!.estimate } + (makeable - offered.toSet()).sumOf { it.size }
         asking()
 
-        return when (offers.ask(SmallerOffer(videos.size, size, estimate, keepable))) {
-            SmallerAnswer.Smaller -> videos.associate { video -> video.uri to (video.plan?.let { VideoWay.Smaller(it, video.size) } ?: VideoWay.AsItIs) }
-            SmallerAnswer.AsTheyAre -> videos.associate { it.uri to VideoWay.AsItIs }
-            SmallerAnswer.Neither -> videos.associate { it.uri to VideoWay.Neither }
+        return here + when (offers.ask(SmallerOffer(makeable.size, size, estimate, keepable))) {
+            SmallerAnswer.Smaller -> makeable.associate { video -> video.uri to (video.plan?.let { VideoWay.Smaller(it, video.size) } ?: VideoWay.AsItIs) }
+            SmallerAnswer.AsTheyAre -> makeable.associate { it.uri to VideoWay.AsItIs }
+            SmallerAnswer.Neither -> makeable.associate { it.uri to VideoWay.Neither }
         }
     }
 }

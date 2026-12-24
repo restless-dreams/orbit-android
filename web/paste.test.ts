@@ -99,6 +99,16 @@ describe('markdown', () => {
     expect(root.note).toBe('Book early.\n\n~~~\n# not a heading\n~~~');
   });
 
+  test('pastes markdown whose first heading is indented, as headings may be, by up to three spaces', () => {
+    expect(pasted('  # Flights\n  ## Tokyo\n')).toEqual([{ Flights: ['Tokyo'] }]);
+    expect(pasted('   ## Groceries\n\n- Milk\n- Eggs\n')).toEqual([{ Groceries: ['Milk', 'Eggs'] }]);
+    expect(pastedText(' # Flights\n').document).toBe(true);
+
+    // Four spaces make code, not a heading: the line is plain text's.
+    expect(pastedText('    # Code\n').document).toBe(false);
+    expect(pastedText('\t# Code\n').document).toBe(false);
+  });
+
   test('pastes one top heading whole at any level, and a list\'s one top item', () => {
     expect(pasted('## Groceries\n\n- Milk\n- Eggs\n')).toEqual([{ Groceries: ['Milk', 'Eggs'] }]);
     expect(pasted('---\ntags: [home]\n---\n- Groceries\n  - Milk\n')).toEqual([{ Groceries: ['Milk'] }]);

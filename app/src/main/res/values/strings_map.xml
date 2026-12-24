@@ -11,6 +11,10 @@
     <string name="map_view_the_picture_in">View the picture in %1$s</string>
     <string name="map_play_the_video_in">Play the video in %1$s</string>
     <string name="map_more">More</string>
+    <!-- The menu (⋮) at the toolbar's end, with the buttons there's no room for in it. -->
+    <string name="map_more_tools">More tools</string>
+    <!-- map_more_tools while the assistant's button is in that menu and the assistant has a question waiting, as assistant_button_asking. -->
+    <string name="map_more_tools_asking">More tools: the assistant has a question for you</string>
     <string name="map_presentation_path">Presentation path</string>
     <string name="map_rehearse">Rehearse</string>
     <string name="map_edit_as_text">Edit as text</string>
@@ -60,6 +64,9 @@
     <!-- A map whose latest changes the device's storage couldn't take: they're kept on screen, and saved once there's room. -->
     <string name="map_unsaved_title">Your latest changes aren\'t saved yet</string>
     <string name="map_unsaved_body">This device\'s storage is full, so they\'re only on this screen. Free up some space, and Orbit saves them as soon as it can.</string>
+    <string name="map_unsaved_aside_title">A change you made isn\'t in the history yet</string>
+    <string name="map_unsaved_aside_body">Your map is saved, but a version you made before it changed elsewhere is only on this screen: this device\'s storage is full. Free up some space, and Orbit keeps it in the map\'s history as soon as it can.</string>
+    <string name="map_unsaved_newer_body">A newer version of Orbit keeps this device\'s maps now, so this is only on this screen. Update Orbit to save it.</string>
     <string name="map_storage_settings">Storage settings</string>
     <string name="map_try_again">Try again</string>
     <string name="map_saved_after_all">Your changes are saved.</string>
@@ -72,7 +79,9 @@
     <!-- An edit made just before the map changed elsewhere (another device, the folder, ideas caught on the go): kept in the history, which the message's action opens. -->
     <string name="map_change_kept_in_history">This map changed elsewhere, so your last change is in its history.</string>
     <string name="map_change_kept_in_trash">This map went to the trash as you changed it. Your last change is in its history: restore the map to get it back.</string>
-    <string name="map_change_not_saved">Orbit didn\'t save that change, because it would have emptied the map. Undo takes it back.</string>
+    <string name="map_change_not_saved">Orbit didn\'t save that change, because it would have emptied the map. It\'s as it was.</string>
+    <!-- YAML typed in Edit as text that Orbit couldn't make a map of as the editor closed: kept in the history as it was typed, which the message's action opens. -->
+    <string name="map_source_kept_in_history">Orbit couldn\'t make a map of that YAML, so the map is as it was, and what you typed is in its history.</string>
     <string name="map_deleted_idea">Deleted “%1$s”</string>
     <!-- Said once a box of a note's checklist is checked, or unchecked, with Undo. -->
     <string name="map_checked_item">Checked “%1$s”</string>
@@ -100,6 +109,7 @@
     <string name="map_moved_the_idea_into_another_idea">Moved the idea into another idea</string>
     <string name="map_picture_unreadable">That picture couldn\'t be read.</string>
     <string name="map_live_photo_motion_left_out">The live photo\'s motion was too big to keep, so only its picture was added.</string>
+    <string name="map_live_photo_motion_unreadable">The live photo\'s motion couldn\'t be copied, so only its picture was added.</string>
     <!-- For a picture that just came from an iPhone, which keeps a live photo's motion in a movie of its own. -->
     <string name="map_iphone_motion_offer">From an iPhone? Add the movie taken with it, and the picture becomes a live photo.</string>
     <string name="map_add_its_movie">Add its movie</string>
@@ -109,10 +119,19 @@
     <string name="map_picture_idea_gone">The picture wasn’t added: its idea is gone</string>
     <string name="map_video_idea_gone">The video wasn’t added: its idea is gone</string>
     <string name="map_sound_idea_gone">The sound wasn’t added: its idea is gone</string>
+    <!-- A picture, video or sound chosen in the editor that was copied in while its private map locked, even unlocked again since: it wasn't added. -->
+    <string name="map_picture_not_added_now">The picture wasn’t added: the map can’t change right now</string>
+    <string name="map_video_not_added_now">The video wasn’t added: the map can’t change right now</string>
+    <string name="map_sound_not_added_now">The sound wasn’t added: the map can’t change right now</string>
     <plurals name="map_added_ideas">
         <item quantity="one">Added %d idea</item>
         <item quantity="other">Added %d ideas</item>
     </plurals>
+    <plurals name="map_added_ideas_rest_not">
+        <item quantity="one">Added %d idea. Orbit couldn\'t add the rest of what you said.</item>
+        <item quantity="other">Added %d ideas. Orbit couldn\'t add the rest of what you said.</item>
+    </plurals>
+    <string name="map_spoken_ideas_not_added">Orbit couldn\'t add what you said to the map.</string>
     <string name="map_path_started_over">Path started over</string>
     <string name="map_picture_not_drawn">Orbit couldn\'t draw that picture.</string>
     <!-- The title of the map's web page when the map has none. -->
@@ -282,6 +301,8 @@
         <item quantity="other">Folded, %d ideas</item>
     </plurals>
     <string name="map_fold_its_ideas">Fold its ideas</string>
+    <!-- How deep an idea is in the outline, said by screen readers beside its number when its row can't be indented further: "Level 24". -->
+    <string name="map_outline_level">Level %1$d</string>
     <!-- How many of the to-dos and goals under an idea are done, of how many. -->
     <plurals name="map_done_of_total">
         <item quantity="one">%1$d/%2$d done</item>
@@ -326,6 +347,10 @@
     <string name="map_history_why_caught">Before ideas you caught on the go</string>
     <string name="map_history_why_tags">Before its tags changed</string>
     <string name="map_history_why_renaming">Before it was renamed</string>
+    <string name="map_history_why_linked">Before a link to it was made</string>
+    <string name="map_history_why_assistant">Before the assistant’s changes</string>
+    <!-- %1$s is the idea whose branch became a map of its own. -->
+    <string name="map_history_why_split">Before you made “%1$s” a map of its own</string>
     <!-- A device's name, or a file's. -->
     <string name="map_history_why_from">Before a version from %1$s</string>
     <string name="map_history_why_from_a_file">Before a version from a file</string>
@@ -394,6 +419,9 @@
     <string name="map_orbit_reads_it_all">Orbit reads it all</string>
     <string name="map_hide">Hide</string>
     <string name="map_show">Show</string>
+    <!-- What screen readers hear of the row above the text that shows what Orbit noticed in it, or hides it. -->
+    <string name="map_source_notes_open">Open</string>
+    <string name="map_source_notes_closed">Closed</string>
     <string name="map_line">Line %1$d</string>
     <!-- Above the text while it's YAML: an edit there writes the map's markdown anew. Switching back without one keeps it as it was. -->
     <string name="map_source_yaml_rewrites">Edits here write all of the map\'s markdown anew, in Orbit\'s own form: comments, spacing and the shapes of lists and headings aren\'t kept.</string>
@@ -411,8 +439,8 @@
     <string name="map_drift">Drift</string>
     <string name="map_drift_description">The orbit turns slowly on its own</string>
     <plurals name="map_one_turn_every">
-        <item quantity="one">One turn every %d second</item>
-        <item quantity="other">One turn every %d seconds</item>
+        <item quantity="one">One turn every %s second</item>
+        <item quantity="other">One turn every %s seconds</item>
     </plurals>
     <string name="map_levels_to_show">Levels to show</string>
     <string name="map_all_levels">All</string>

@@ -1,0 +1,421 @@
+[
+  {
+    "why": "markdown as Orbit writes it: the id in the frontmatter, an anchor, an idea linked by its title, a note link, a list item linked",
+    "text": "---\ntitle: Trip to Oaxaca\norbitId: k7q2m9x4fd\ntags: [travel]\n---\n\n# Trip to Oaxaca\n\n## [Flights](orbit:abc123defg#x3f9k2) <!-- orbit anchor: h7q2p1 -->\n\nSee [the budget](orbit:abc123defg) and [Hotels](#hotels).\n\n## Hotels <!-- orbit anchor: m4n5b6 -->\n\n- [Casa](orbit:zzz999yyyy)\n- Hostel\n",
+    "orbitId": "k7q2m9x4fd",
+    "anchors": [
+      {
+        "anchor": "h7q2p1",
+        "path": [
+          0
+        ]
+      },
+      {
+        "anchor": "m4n5b6",
+        "path": [
+          1
+        ]
+      }
+    ],
+    "links": [
+      {
+        "url": "orbit:abc123defg#x3f9k2",
+        "path": [
+          0
+        ],
+        "inNote": false
+      },
+      {
+        "url": "orbit:abc123defg",
+        "path": [
+          0
+        ],
+        "inNote": true
+      },
+      {
+        "url": "orbit:zzz999yyyy",
+        "path": [
+          1,
+          0
+        ],
+        "inNote": false
+      }
+    ]
+  },
+  {
+    "why": "the link as an attribute, which wins over the title's, on the line and in a block over several lines",
+    "text": "# Map\n\n## [A](orbit:aaaaaaaaaa) <!-- orbit link: \"orbit:bbbbbbbbbb\" -->\n\n## B\n<!-- orbit\nlink: \"orbit:cccccccccc#d4e5f6\"\nanchor: q1w2e3\n-->\n\nB's note.\n",
+    "orbitId": null,
+    "anchors": [
+      {
+        "anchor": "q1w2e3",
+        "path": [
+          1
+        ]
+      }
+    ],
+    "links": [
+      {
+        "url": "orbit:bbbbbbbbbb",
+        "path": [
+          0
+        ],
+        "inNote": false
+      },
+      {
+        "url": "orbit:cccccccccc#d4e5f6",
+        "path": [
+          1
+        ],
+        "inNote": false
+      }
+    ]
+  },
+  {
+    "why": "notes: paragraphs and quotes hold links; code, fences of both kinds, comments and plain notes don't",
+    "text": "# Map\n\n## Notes\n\nA [paragraph](orbit:pppppppppp) and `[code](orbit:cccccccccc)`.\n\n> A [quote](orbit:qqqqqqqqqq).\n\n```\n[fenced](orbit:ffffffffff)\n## not an idea\n```\n\n~~~\n[tilde](orbit:tttttttttt)\n## not an idea either\n~~~\n\n<!--\n## commented [out](orbit:mmmmmmmmmm)\n-->\n\nText <!-- [hidden](orbit:hhhhhhhhhh) --> stays.\n\n## Plain <!-- orbit noteFormat: plain -->\n\nSee [plain](orbit:llllllllll).\n",
+    "orbitId": null,
+    "anchors": [],
+    "links": [
+      {
+        "url": "orbit:pppppppppp",
+        "path": [
+          0
+        ],
+        "inNote": true
+      },
+      {
+        "url": "orbit:qqqqqqqqqq",
+        "path": [
+          0
+        ],
+        "inNote": true
+      }
+    ]
+  },
+  {
+    "why": "notes around lists: lines indented under an item, a line going on from it, then the heading's again after the list",
+    "text": "# Map\n\n## H\n\nH's [note](orbit:hhhhhhhhhh).\n\n- I1\n  I1's [note](orbit:iiiiiiiiii).\n  - I1a\n    > I1a's [quote](orbit:aaaaaaaaaa)\n- I2\ngoes on [from I2](orbit:llllllllll)\n\nafter the [list](orbit:pppppppppp)\n\n## J\n",
+    "orbitId": null,
+    "anchors": [],
+    "links": [
+      {
+        "url": "orbit:hhhhhhhhhh",
+        "path": [
+          0
+        ],
+        "inNote": true
+      },
+      {
+        "url": "orbit:pppppppppp",
+        "path": [
+          0
+        ],
+        "inNote": true
+      },
+      {
+        "url": "orbit:iiiiiiiiii",
+        "path": [
+          0,
+          0
+        ],
+        "inNote": true
+      },
+      {
+        "url": "orbit:aaaaaaaaaa",
+        "path": [
+          0,
+          0,
+          0
+        ],
+        "inNote": true
+      },
+      {
+        "url": "orbit:llllllllll",
+        "path": [
+          0,
+          1
+        ],
+        "inNote": true
+      }
+    ]
+  },
+  {
+    "why": "a title's first link that isn't a picture; code and escaped brackets hold none",
+    "text": "# Map\n\n## ![pic](media/a.png) [Pictured](orbit:aaaaaaaaaa)\n\n## `[Code](orbit:bbbbbbbbbb)`\n\n## \\[Escaped](orbit:cccccccccc)\n\n## [Web](https://example.com) then [map](orbit:dddddddddd)\n\n- [x] [Done](orbit:eeeeeeeeee) #trip\n",
+    "orbitId": null,
+    "anchors": [],
+    "links": [
+      {
+        "url": "orbit:aaaaaaaaaa",
+        "path": [
+          0
+        ],
+        "inNote": false
+      },
+      {
+        "url": "orbit:eeeeeeeeee",
+        "path": [
+          3,
+          0
+        ],
+        "inNote": false
+      }
+    ]
+  },
+  {
+    "why": "a map that is only a list",
+    "text": "- Root [list](orbit:rrrrrrrrrr) <!-- orbit anchor: r1r1r1 -->\n  - [Child](orbit:cccccccccc#c2c2c2)\n    Child's [note](orbit:nnnnnnnnnn).\n",
+    "orbitId": null,
+    "anchors": [
+      {
+        "anchor": "r1r1r1",
+        "path": []
+      }
+    ],
+    "links": [
+      {
+        "url": "orbit:rrrrrrrrrr",
+        "path": [],
+        "inNote": false
+      },
+      {
+        "url": "orbit:cccccccccc#c2c2c2",
+        "path": [
+          0
+        ],
+        "inNote": false
+      },
+      {
+        "url": "orbit:nnnnnnnnnn",
+        "path": [
+          0
+        ],
+        "inNote": true
+      }
+    ]
+  },
+  {
+    "why": "YAML: its top-level id, quoted links, block and quoted notes, a whole idea in braces, anchors YAML reads as numbers",
+    "text": "title: Trip\norbitId: k7q2m9x4fd # the map's\nnodes:\n  - text: Trip\n    children:\n      - text: Flights\n        link: \"orbit:abc123defg#x3f9k2\"\n        anchor: h7q2p1\n        note: \"See [the budget](orbit:abc123defg).\"\n      - text: Hotels\n        anchor: 123456\n        note: |\n          Booked [Casa](orbit:zzz999yyyy#casa).\n\n          `[not a link](orbit:code000000)`\n        children:\n          - text: Casa\n            link: orbit:yyyyyyyyyy\n            anchor: \"654321\"\n      - { text: Inline, anchor: b2b2b2, link: \"orbit:iiiiiiiiii\" }\n      - text: Plain\n        noteFormat: plain\n        note: \"[plain](orbit:llllllllll)\"\n",
+    "orbitId": "k7q2m9x4fd",
+    "anchors": [
+      {
+        "anchor": "h7q2p1",
+        "path": [
+          0
+        ]
+      },
+      {
+        "anchor": "654321",
+        "path": [
+          1,
+          0
+        ]
+      },
+      {
+        "anchor": "b2b2b2",
+        "path": [
+          2
+        ]
+      }
+    ],
+    "links": [
+      {
+        "url": "orbit:abc123defg#x3f9k2",
+        "path": [
+          0
+        ],
+        "inNote": false
+      },
+      {
+        "url": "orbit:abc123defg",
+        "path": [
+          0
+        ],
+        "inNote": true
+      },
+      {
+        "url": "orbit:zzz999yyyy#casa",
+        "path": [
+          1
+        ],
+        "inNote": true
+      },
+      {
+        "url": "orbit:yyyyyyyyyy",
+        "path": [
+          1,
+          0
+        ],
+        "inNote": false
+      },
+      {
+        "url": "orbit:iiiiiiiiii",
+        "path": [
+          2
+        ],
+        "inNote": false
+      }
+    ]
+  },
+  {
+    "why": "YAML with several ideas at the top: Orbit makes up a center for them",
+    "text": "title: Two\nnodes:\n  - text: One\n    link: \"orbit:oooooooooo\"\n  - text: Two\n    anchor: t2t2t2\n",
+    "orbitId": null,
+    "anchors": [
+      {
+        "anchor": "t2t2t2",
+        "path": [
+          1
+        ]
+      }
+    ],
+    "links": [
+      {
+        "url": "orbit:oooooooooo",
+        "path": [
+          0
+        ],
+        "inNote": false
+      }
+    ]
+  },
+  {
+    "why": "an id YAML reads as a number is none",
+    "text": "---\norbitId: 0123456789\n---\n\n# Map\n",
+    "orbitId": null,
+    "anchors": [],
+    "links": []
+  },
+  {
+    "why": "the same id quoted is text",
+    "text": "---\norbitId: \"0123456789\"\n---\n\n# Map\n",
+    "orbitId": "0123456789",
+    "anchors": [],
+    "links": []
+  },
+  {
+    "why": "an exponent is a number",
+    "text": "---\norbitId: 1e12345678\n---\n\n# Map\n",
+    "orbitId": null,
+    "anchors": [],
+    "links": []
+  },
+  {
+    "why": "true is no id",
+    "text": "---\norbitId: true\n---\n\n# Map\n",
+    "orbitId": null,
+    "anchors": [],
+    "links": []
+  },
+  {
+    "why": "an id with a space is none",
+    "text": "---\norbitId: two words\n---\n\n# Map\n",
+    "orbitId": null,
+    "anchors": [],
+    "links": []
+  },
+  {
+    "why": "an id written by hand with a dash and an underscore",
+    "text": "---\norbitId: my_map-2\n---\n\n# Map <!-- orbit anchor: \"123456\" -->\n\n## Typed <!-- orbit anchor: 123456 -->\n",
+    "orbitId": "my_map-2",
+    "anchors": [
+      {
+        "anchor": "123456",
+        "path": []
+      }
+    ],
+    "links": []
+  },
+  {
+    "why": "a YAML map's id in single quotes",
+    "text": "title: Map\norbitId: 'k7q2m9x4fd'\nnodes:\n  - text: Map\n",
+    "orbitId": "k7q2m9x4fd",
+    "anchors": [],
+    "links": []
+  },
+  {
+    "why": "id: is another app's, not Orbit's",
+    "text": "---\nid: 202311051234\n---\n\n# Note\n",
+    "orbitId": null,
+    "anchors": [],
+    "links": []
+  },
+  {
+    "why": "an attribute block not indented under a list sets the heading, as Orbit reads it; one indented under an item sets the item",
+    "text": "# Map\n\n## A\n\n- B\n<!-- orbit\nanchor: x3f9k2\nlink: \"orbit:aaaaaaaaaa\"\n-->\n\n## C\n\n- D\n  <!-- orbit\n  anchor: d1d1d1\n  -->\n- E\n<!-- orbit anchor: e1e1e1 -->\n",
+    "orbitId": null,
+    "anchors": [
+      {
+        "anchor": "x3f9k2",
+        "path": [
+          0
+        ]
+      },
+      {
+        "anchor": "e1e1e1",
+        "path": [
+          1
+        ]
+      },
+      {
+        "anchor": "d1d1d1",
+        "path": [
+          1,
+          0
+        ]
+      }
+    ],
+    "links": [
+      {
+        "url": "orbit:aaaaaaaaaa",
+        "path": [
+          0
+        ],
+        "inNote": false
+      }
+    ]
+  },
+  {
+    "why": "a fence indented four spaces at the top is no fence, as for Orbit",
+    "text": "# Map\n\n## A\n\n    ~~~\n    [x](orbit:tttttttttt)\n    ~~~\n",
+    "orbitId": null,
+    "anchors": [],
+    "links": []
+  },
+  {
+    "why": "a link alone on its line with a title is a note link",
+    "text": "# Map\n\n## A\n\n[the budget](orbit:bbbbbbbbbb \"Budget\")\n",
+    "orbitId": null,
+    "anchors": [],
+    "links": [
+      {
+        "url": "orbit:bbbbbbbbbb",
+        "path": [
+          0
+        ],
+        "inNote": true
+      }
+    ]
+  },
+  {
+    "why": "an id said twice is the last",
+    "text": "---\norbitId: a000000000\norbitId: b000000000\n---\n\n# Map\n",
+    "orbitId": "b000000000",
+    "anchors": [],
+    "links": []
+  },
+  {
+    "why": "a frontmatter after a blank line, with Windows line endings",
+    "text": "\r\n---\r\norbitId: k7q2m9x4fd\r\n---\r\n\r\n# Map <!-- orbit anchor: m1m1m1 -->\r\n",
+    "orbitId": "k7q2m9x4fd",
+    "anchors": [
+      {
+        "anchor": "m1m1m1",
+        "path": []
+      }
+    ],
+    "links": []
+  }
+]

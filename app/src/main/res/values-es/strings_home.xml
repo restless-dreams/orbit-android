@@ -7,6 +7,11 @@
         <item quantity="other">%1$d mapas</item>
     </plurals>
     <string name="home_deleted_map">Se eliminó “%1$s”</string>
+    <plurals name="home_deleted_maps">
+        <item quantity="one">Se eliminó %1$d mapa</item>
+        <item quantity="many">Se eliminaron %1$d mapas</item>
+        <item quantity="other">Se eliminaron %1$d mapas</item>
+    </plurals>
     <string name="home_map_not_deleted">Orbit no pudo eliminar “%1$s”. Sigue en tus mapas.</string>
     <string name="home_private_map_not_deleted">Orbit no pudo eliminar un mapa privado. Sigue en tus mapas.</string>
     <string name="home_map_not_restored">Orbit no pudo restaurar “%1$s”. Sigue en la papelera.</string>

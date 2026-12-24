@@ -4,6 +4,7 @@ import com.hyuchia.orbit.Logs
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.Words
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -22,10 +23,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.io.IOException
+import java.security.SecureRandom
 import java.util.UUID
+import kotlin.random.asKotlinRandom
 
 /** What the app remembers about a map, in its folder (see [MapMetadata]). */
 internal const val METADATA_FILE = "meta.json"
+
+/** Where the maps that show up together are noted until they all have ([Publications]): beside the maps' folder, never in it. */
+internal const val PUBLISHING_DIRECTORY = "publishing"
 
 /** A map's details that a version couldn't read at all, kept aside as it wrote new ones ([MapStore.writeMetadata]): `meta.json.unreadable-<time>`. */
 internal val UNREADABLE_METADATA = Regex("""${Regex.escape(METADATA_FILE)}\.unreadable-\d+""")
@@ -63,7 +69,7 @@ internal class MapStore(
      */
     val clockTrusted: () -> Boolean,
 
-    /** Moves a map's folder between the maps and the trash in one step, as [File.renameTo] does, and says whether it did. */
+    /** Moves a map's folder in one step, as [File.renameTo] does, between the maps and the trash or into the maps as several show up together, and says whether it did. */
     val rename: (File, File) -> Boolean = { file, to -> file.renameTo(to) },
 
     /** The folder the maps are kept in now, as the settings say, or null when they aren't kept in one. */
@@ -73,10 +79,36 @@ internal class MapStore(
     holding: (String) -> Unit = {},
 ) {
     val mutex = Mutex()
+
+    /**
+     * Keeps a map's anchors as another version of it takes its place from
+     * elsewhere (`before`, `after`), where a page can ([MapLinks.keepAnchors]):
+     * called outside the lock, once the version is written.
+     */
+    @Volatile
+    var anchorKeeping: (suspend (id: String, before: String, after: String) -> Unit)? = null
+
     val summaries = MutableStateFlow<List<MapSummary>?>(null)
     val trashed = MutableStateFlow<List<TrashedMap>>(emptyList())
     val canWrite = MutableStateFlow(true)
-    val replacedMaps = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
+    /**
+     * Reads the files' layout, once, if the maps haven't been read yet
+     * ([MapRepository.load]): until then, what a newer Orbit laid out
+     * isn't known, and [canWrite] can't say whether anything may change.
+     */
+    @Volatile
+    var readLayout: () -> Unit = {}
+
+    /** The maps that show up together, noted until they all have (see [settleAll]). */
+    val publications = Publications(File(directory.absoluteFile.parentFile, PUBLISHING_DIRECTORY), directory, clock)
+
+    /**
+     * Maps replaced by another version, for the screens showing them ([MapRepository.replaced]). None is ever dropped:
+     * a screen waiting for typing to stop before it catches up hears every one after, however many maps a sync changed
+     * meanwhile, as it does what its screen's [MapRepository.keptAside] and [MapRepository.ideasRenamed] say.
+     */
+    val replacedMaps = MutableSharedFlow<String>(extraBufferCapacity = Channel.UNLIMITED)
 
     fun folder(id: String): File {
         val folder = File(directory, id)
@@ -148,21 +180,40 @@ internal class MapStore(
      * `refusal` says why they don't fit after all, given what the map comes
      * to with all else on its way in, as for a file that came out bigger than
      * it said, they go, and they're refused with a [MediaRefusedException].
+     * `ifRoom`, a file that may come with them, as a video's poster, comes
+     * only while the map has room for it beside them too, and goes
+     * otherwise: it's given back when it came.
      */
-    fun arrived(arrival: IncomingMedia.Arrival, files: List<File>, refusal: ((mapMedia: Long) -> String?)? = null) {
+    fun arrived(arrival: IncomingMedia.Arrival, files: List<File>, ifRoom: File? = null, refusal: ((mapMedia: Long) -> String?)? = null): File? {
         synchronized(incoming) {
-            refusal?.invoke(mediaSize(arrival.id, besides = arrival))?.let { problem ->
-                files.forEach(File::delete)
+            val mapMedia = mediaSize(arrival.id, besides = arrival)
+
+            refusal?.invoke(mapMedia)?.let { problem ->
+                (files + listOfNotNull(ifRoom)).forEach(File::delete)
                 arrival.close()
                 throw MediaRefusedException(problem)
             }
 
-            arrival.arrived(files)
+            val kept = ifRoom?.takeIf { mapMedia + files.sumOf(File::length) + it.length() <= MAP_MEDIA_LIMIT }
+
+            if (kept == null) {
+                ifRoom?.delete()
+            }
+
+            arrival.arrived(files + listOfNotNull(kept))
+            return kept
         }
     }
 
+    /** Whether the maps may change: never before the files' layout is read ([readLayout]), nor while a newer Orbit keeps them. */
+    val mayWrite: Boolean
+        get() {
+            readLayout()
+            return canWrite.value
+        }
+
     fun checkWritable() {
-        if (!canWrite.value) {
+        if (!mayWrite) {
             throw IOException(words.string(R.string.data_newer_version_keeps_maps))
         }
     }
@@ -172,9 +223,16 @@ internal class MapStore(
      * folder, then given its name in one step, so a crash midway leaves no
      * half a map behind (and nothing with another map's identity). Each fill
      * writes the map's details first, so a private map is private from its
-     * first file on; backups never take the hidden folder at all.
+     * first file on; backups never take the hidden folder at all. A map an
+     * import makes (`key`, the import's id) is noted with it as it's named
+     * ([Publications]), so the import, run again after Orbit stopped before
+     * it kept the map, finds it rather than make it again.
      */
-    fun settle(id: String, fill: (File) -> Unit): File {
+    fun settle(id: String, key: String? = null, fill: (File) -> Unit): File {
+        if (key != null) {
+            return settleAll(listOf(id), key) { _, staging -> fill(staging) }.single()
+        }
+
         val staging = File(directory, ".new-${UUID.randomUUID()}")
         staging.mkdirs()
 
@@ -182,7 +240,10 @@ internal class MapStore(
             fill(staging)
             val folder = folder(id)
 
-            if (!staging.renameTo(folder)) {
+            // What the fill put in it is on the disk before it takes its name, and that name too, once it has it.
+            syncDirectory(staging)
+
+            if (!renameDurably(staging, folder)) {
                 throw IOException("Couldn't add the map $id")
             }
 
@@ -196,30 +257,38 @@ internal class MapStore(
      * Makes several maps' folders whole before any of them shows up, all or
      * none: each filled in a hidden folder, as [settle] fills one (`fill`
      * hears its place in `ids`), and only once every one is are they given
-     * their names, `ids` in order. Whatever stops it leaves none of them, and
-     * none of their hidden folders: one named already, never listed yet, goes
-     * back.
+     * their names, `ids` in order. A failure leaves none of them, and none
+     * of their hidden folders: one named already, never listed yet, goes
+     * back. Orbit stopping leaves all of them: before their names are given,
+     * they're noted ([Publications]), and the next start gives the rest
+     * theirs. For an import (`key`), what they are stays noted after.
      */
-    fun settleAll(ids: List<String>, fill: (index: Int, staging: File) -> Unit): List<File> {
+    fun settleAll(ids: List<String>, key: String? = null, fill: (index: Int, staging: File) -> Unit): List<File> {
         val stagings = ids.map { File(directory, ".new-${UUID.randomUUID()}") }
         val named = mutableListOf<File>()
+        var begun: Publications.Begun? = null
 
         try {
             stagings.forEachIndexed { index, staging ->
                 staging.mkdirs()
                 fill(index, staging)
+                syncDirectory(staging)
             }
+
+            begun = publications.begin(key, ids.mapIndexed { index, id -> Publications.Staged(stagings[index].name, folder(id).name) })
 
             ids.forEachIndexed { index, id ->
                 val folder = folder(id)
 
-                if (!stagings[index].renameTo(folder)) {
+                if (!rename(stagings[index], folder)) {
                     throw IOException("Couldn't add the map $id")
                 }
 
+                syncParents(stagings[index], folder)
                 named += folder
             }
 
+            publications.published(begun)
             return named
         } catch (failed: Throwable) {
             named.forEachIndexed { index, folder ->
@@ -228,6 +297,7 @@ internal class MapStore(
                 }
             }
 
+            begun?.let(publications::drop)
             throw failed
         } finally {
             stagings.forEach { it.deleteRecursively() }
@@ -239,17 +309,32 @@ internal class MapStore(
      * that gives them back as they were writes nothing. A map that's gone
      * takes no change, and neither do the maps while a newer Orbit keeps
      * them: quietly, or, `strict`, with the [IOException] [checkWritable]
-     * gives, for a change that has to be written or tried again.
+     * gives, for a change that has to be written or tried again. The maps
+     * `along` names, as it says under the same lock, take the same change
+     * first, so nothing that reads the maps meanwhile sees one changed
+     * without the others: one whose details can't be read now fails the
+     * whole change with an [IOException] before map `id` changes. With
+     * `orInTrash`, the time the change was made, a map that went to the trash
+     * since takes the change there, in its newest copy, so it has it once
+     * it's restored: never one that went before it, another map that had the
+     * same id.
      */
-    suspend fun updateMetadata(id: String, strict: Boolean = false, change: (MapMetadata) -> MapMetadata) = withContext(Dispatchers.IO) {
+    suspend fun updateMetadata(
+        id: String,
+        strict: Boolean = false,
+        along: () -> Collection<String> = { emptyList() },
+        orInTrash: Long? = null,
+        change: (MapMetadata) -> MapMetadata,
+    ) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val folder = folder(id)
+            val here = File(folder(id), MAP_FILE).isFile
+            val trashedCopy = if (!here && orInTrash != null) trashedCopy(id, deletedSince = orInTrash) else null
 
-            if (!File(folder, MAP_FILE).isFile) {
+            if (!here && trashedCopy == null) {
                 return@withLock
             }
 
-            if (!canWrite.value) {
+            if (!mayWrite) {
                 if (strict) {
                     checkWritable()
                 }
@@ -257,13 +342,41 @@ internal class MapStore(
                 return@withLock
             }
 
-            val current = readMetadataToChange(folder)
-            val changed = change(current)
+            if (trashedCopy != null) {
+                val current = readMetadataToChange(trashedCopy)
+                val changed = change(current)
 
-            if (changed !== current) {
-                writeMetadata(folder, changed)
-                replace(summarize(folder))
+                if (changed !== current) {
+                    writeMetadata(trashedCopy, changed)
+                }
+
+                return@withLock
             }
+
+            // The maps along first, then this one: one that can't take the change (its details there but unreadable now)
+            // stops it before this one changes, so a map made private never leaves one along still public beside it.
+            (along().filter { it != id }.distinct() + id).forEach { changeMetadata(it, change) }
+        }
+    }
+
+    /** The folder of map `id`'s newest copy in the trash, with its text, deleted `deletedSince` or later: null when the trash has none. */
+    private fun trashedCopy(id: String, deletedSince: Long): File? =
+        trashed.value.filter { it.id == id && it.deleted >= deletedSince }.maxByOrNull { it.deleted }?.folder?.takeIf { File(it, MAP_FILE).isFile }
+
+    /** Changes map `id`'s details, under the lock, if it's there: a change that gives them back as they were writes nothing. */
+    private fun changeMetadata(id: String, change: (MapMetadata) -> MapMetadata) {
+        val folder = folder(id)
+
+        if (!File(folder, MAP_FILE).isFile) {
+            return
+        }
+
+        val current = readMetadataToChange(folder)
+        val changed = change(current)
+
+        if (changed !== current) {
+            writeMetadata(folder, changed)
+            replace(summarize(folder))
         }
     }
 
@@ -380,7 +493,7 @@ internal class MapStore(
     }
 
     /** A new map's id, unlike any map's here, in the trash, or with a history left behind. */
-    fun newFolder(title: String): String = MapText.folderName(title, takenIds())
+    fun newFolder(title: String, random: Boolean = false): String = MapText.folderName(title, takenIds(), if (random) SecureRandom().asKotlinRandom() else null)
 
     /** The ids a new map can't have: those of the maps here, in the trash, and with a history left behind. */
     fun takenIds(): MutableSet<String> =
@@ -551,6 +664,7 @@ internal abstract class MapPart(protected val store: MapStore) {
     protected val summaries: MutableStateFlow<List<MapSummary>?> get() = store.summaries
     protected val trashed: MutableStateFlow<List<TrashedMap>> get() = store.trashed
     protected val canWrite: MutableStateFlow<Boolean> get() = store.canWrite
+    protected val mayWrite: Boolean get() = store.mayWrite
     protected val replacedMaps: MutableSharedFlow<String> get() = store.replacedMaps
 
     protected fun folder(id: String): File = store.folder(id)
@@ -567,13 +681,14 @@ internal abstract class MapPart(protected val store: MapStore) {
 
     protected fun arriving(id: String, except: String? = null, take: (mapMedia: Long) -> Long): IncomingMedia.Arrival = store.arriving(id, except, take)
 
-    protected fun arrived(arrival: IncomingMedia.Arrival, files: List<File>, refusal: ((mapMedia: Long) -> String?)? = null) = store.arrived(arrival, files, refusal)
+    protected fun arrived(arrival: IncomingMedia.Arrival, files: List<File>, ifRoom: File? = null, refusal: ((mapMedia: Long) -> String?)? = null): File? =
+        store.arrived(arrival, files, ifRoom, refusal)
 
     protected fun checkWritable() = store.checkWritable()
 
-    protected fun settle(id: String, fill: (File) -> Unit): File = store.settle(id, fill)
+    protected fun settle(id: String, key: String? = null, fill: (File) -> Unit): File = store.settle(id, key, fill)
 
-    protected suspend fun updateMetadata(id: String, strict: Boolean = false, change: (MapMetadata) -> MapMetadata) = store.updateMetadata(id, strict, change)
+    protected suspend fun updateMetadata(id: String, strict: Boolean = false, change: (MapMetadata) -> MapMetadata) = store.updateMetadata(id, strict, change = change)
 
     protected fun summarize(folder: File): MapSummary = store.summarize(folder)
 

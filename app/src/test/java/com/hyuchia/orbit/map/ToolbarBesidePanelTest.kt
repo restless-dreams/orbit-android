@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -102,5 +103,19 @@ class ToolbarBesidePanelTest {
         panelOpensBeside { ToolbarWithoutAdd(vertical = false, buttons) }
 
         compose.onNodeWithContentDescription("What Kitchen holds").assertExists()
+    }
+
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-xhdpi")
+    fun `the toolbar's menu, with the assistant's question waiting on it, measures as a panel opens beside the map`() {
+        val waiting = listOf(WaitingButton(Icons.Outlined.AutoAwesome, "Ask the assistant: it has a question for you", MapKeys.Assistant, {}, dot = true))
+
+        panelOpensBeside {
+            ToolbarWithoutAdd(vertical = false) {
+                buttons()
+                ToolbarMenu(waiting, asking = true)
+            }
+        }
+
+        compose.onNodeWithContentDescription("More tools: the assistant has a question for you").assertExists()
     }
 }

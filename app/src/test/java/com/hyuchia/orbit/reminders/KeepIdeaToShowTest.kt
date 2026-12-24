@@ -23,7 +23,7 @@ class KeepIdeaToShowTest {
     val compose = createComposeRule()
 
     private val restoration = StateRestorationTester(compose)
-    private val bags = IdeaToShow("trip", "Bags", "2026-11-19", listOf(2, 0), occurrence = 1)
+    private val bags = IdeaToShow("trip", "Bags", "2026-11-19", listOf(2, 0), occurrence = 1, anchor = "k3j2m1")
 
     /** The idea to show of each run of Orbit, the first one's first; the run on screen now takes the next. */
     private fun runs(first: IdeaToShow?): ArrayDeque<MutableStateFlow<IdeaToShow?>> = ArrayDeque(listOf(MutableStateFlow(first), MutableStateFlow(null)))

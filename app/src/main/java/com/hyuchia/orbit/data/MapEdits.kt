@@ -6,7 +6,10 @@ import com.hyuchia.orbit.page.EditedMap
 import com.hyuchia.orbit.page.MapCommand
 import com.hyuchia.orbit.page.PageException
 import com.hyuchia.orbit.page.PagePool
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /** How many times an edit is made again on a map that changed while it was being made. */
 private const val EDIT_TRIES = 3
@@ -40,8 +43,9 @@ sealed interface MapEditResult {
      * stopped or didn't answer, or one that couldn't make this change. The
      * map's as it was. `lasting` when no page can make changes for a while
      * (see [PageException.Kind.lasting]): the next map's would fail the same.
+     * `kind`, how the page failed, when it's known.
      */
-    data class PageFailed(val reason: String, val lasting: Boolean = true) : MapEditResult
+    data class PageFailed(val reason: String, val lasting: Boolean = true, val kind: PageException.Kind? = null) : MapEditResult
 }
 
 /**
@@ -89,8 +93,14 @@ fun interface MapTextEditor {
  * is then. When the page can't make a change (a WebView too old to draw maps,
  * a page that stopped or didn't answer), the map stays as it is, and the
  * result says why ([MapEditResult.PageFailed]): nothing here throws for it.
+ * Changes to the same map are made one after another, in the order they
+ * were asked for, so the last one asked for is the one it keeps: a rename
+ * whose page answers late never lands over a newer one.
  */
 class MapEdits(private val maps: MapRepository, private val editor: MapTextEditor, private val words: Words) {
+    /** Each map's turn to be changed: a change waits for the ones asked for before it, in order. */
+    private val turns = ConcurrentHashMap<String, Mutex>()
+
     suspend fun rename(id: String, title: String): MapEditResult = edit(id, VersionReason.Renaming) { text -> editor.edit(text, title, null) }
 
     suspend fun setTags(id: String, tags: List<String>): MapEditResult = edit(id, VersionReason.Tags) { text -> editor.edit(text, null, MapTags.normalize(tags)) }
@@ -163,8 +173,14 @@ class MapEdits(private val maps: MapRepository, private val editor: MapTextEdito
         return MapCopy(maps.duplicate(id, markdown), MapEditResult.Written)
     }
 
-    /** Makes `change` on the map's text as it is, until the map stays that text while it's written. */
-    private suspend fun edit(id: String, reason: VersionReason, change: suspend (String) -> EditedMap): MapEditResult {
+    /**
+     * Makes `change` on the map's text as it is, until the map stays that text while it's written, once the changes
+     * to it asked for before are made.
+     */
+    private suspend fun edit(id: String, reason: VersionReason, change: suspend (String) -> EditedMap): MapEditResult =
+        turns.computeIfAbsent(id) { Mutex() }.withLock { editNow(id, reason, change) }
+
+    private suspend fun editNow(id: String, reason: VersionReason, change: suspend (String) -> EditedMap): MapEditResult {
         repeat(EDIT_TRIES) {
             val text = try {
                 maps.read(id)
@@ -221,7 +237,7 @@ class MapEdits(private val maps: MapRepository, private val editor: MapTextEdito
      */
     private fun PageException.result(): MapEditResult {
         val reason = if (kind == PageException.Kind.Refused) words.string(R.string.page_could_not_make_change) else message.orEmpty()
-        return MapEditResult.PageFailed(reason, kind.lasting)
+        return MapEditResult.PageFailed(reason, kind.lasting, kind)
     }
 
     /** Why the page left the map as it is, when it did. */

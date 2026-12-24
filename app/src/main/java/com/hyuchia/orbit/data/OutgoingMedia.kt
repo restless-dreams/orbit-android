@@ -186,7 +186,9 @@ internal class Patches : ArrayList<Patch>() {
  *   nothing, an image sequence's movie is cleaned as a video's is (below),
  *   and the boxes beside the picture, the video a motion photo keeps in it,
  *   a phone's own trailer and other apps' among them, become free space,
- *   and are left out when they come after it, as they do.
+ *   and are left out when they come after it, as they do. One whose items
+ *   can't all be told, or whose data is said to be elsewhere, at an
+ *   address or in another file, can't be read through.
  * - **BMP pictures** keep their headers, colors, pixels and color profile;
  *   the bytes the format leaves to apps, and anything between or after
  *   those, say nothing ([Bitmaps]).
@@ -194,15 +196,16 @@ internal class Patches : ArrayList<Patch>() {
  *   cameras write their place, date and make into (`udta`, `meta` and
  *   `meco`, XMP's `uuid`, and any `uuid` in the movie, as Canon's), in the
  *   movie, its tracks, their media and its fragments, become free space,
- *   and what free space held goes too;
+ *   what free space held goes too, and so does what their media data
+ *   holds that's no frame their index says is there;
  *   the dates in the movie's, tracks' and media's headers become zero, the
  *   names handlers and sample descriptions give the camera say nothing, and
  *   a phone's own trailer after the last box is left out. The audio Orbit
  *   records is MP4 too, and goes the same way.
  * - **WebM videos and sounds** keep every frame where it is: their tags,
- *   chapters, attachments, title, date and the names of their files and
- *   tracks become Void, and the apps that made them are named with nothing
- *   ([MatroskaElements]).
+ *   chapters, attachments, title, date, the names of their files and
+ *   tracks and what a track says of its codec become Void, and the apps
+ *   that made them are named with nothing ([MatroskaElements]).
  * - **MP3s and AAC** keep every frame where it is: an ID3v2 tag before them
  *   (their title, artist, cover and chapters, and when and where they were
  *   recorded) says nothing any more, and the tags after them, ID3v1, APE
@@ -731,8 +734,10 @@ private object MetadataPatches {
      * track, its media and the media's information, and the fragments a
      * movie may come in. Free space is emptied too, as an editor may have
      * left a box's old contents in it, and so is when a live stream's
-     * fragments were made. Null without a movie in it, or when one of those
-     * can't be read.
+     * fragments were made, and so is what its media data holds that's no
+     * frame its index says is there ([IsoBoxes.framePlaces]). Null without a
+     * movie in it, or when one of those can't be read, or where its frames
+     * are can't be told.
      */
     private fun movieMetadata(bytes: Bytes, top: List<IsoBox>): List<Patch>? {
         val movie = top.firstOrNull { it.type == "moov" } ?: return null
@@ -748,6 +753,18 @@ private object MetadataPatches {
         }
 
         patches += inMovie(bytes, movie) ?: return null
+
+        // What's in its media data that's no frame its index says is there, which no player plays, says nothing.
+        val frames = ItemPlaces(IsoBoxes.framePlaces(bytes, top) ?: return null)
+
+        for (box in top) {
+            if (box.type == "mdat") {
+                for ((at, length) in frames.gaps(box.body, box.end)) {
+                    patches += Patch(at, length)
+                }
+            }
+        }
+
         return patches
     }
 
@@ -805,13 +822,19 @@ private object MetadataPatches {
         return patches
     }
 
-    /** The patches of a track's media information, whose media's `handler` says what kind it is: a video's or a sound's. */
+    /**
+     * The patches of a track's media information, whose media's `handler`
+     * says what kind it is: a video's or a sound's. Null when it can't be
+     * read, or its data references say anything, as an address or a path
+     * to another file its frames are in ([IsoBoxes.referencesHere]).
+     */
     private fun mediaInformation(bytes: Bytes, information: IsoBox, handler: String?): List<Patch>? {
         val patches = Patches()
 
         for (box in IsoBoxes.children(bytes, information) ?: return null) {
             when (box.type) {
                 "hdlr" -> patches += handlerUnnamed(box)
+                "dinf" -> IsoBoxes.referencesHere(bytes, box) ?: return null
                 "stbl" -> patches += descriptionsUnnamed(bytes, box, handler)
                 else -> patches += metadataOf(bytes, box)
             }
@@ -888,13 +911,28 @@ private object MetadataPatches {
      * comes after the picture, as it does: the video a motion photo keeps
      * (`mpvd`), Samsung's own trailer (`sefd`), XMP, content credentials and
      * a camera's own (`uuid`), what free space held, and any box of a kind a
-     * picture isn't made of, unless one of its items is in it. Null when its
-     * items, its properties or its movie can't be read, or aren't all
-     * there, as in a picture cut short in its media data, or in itself.
+     * picture isn't made of, unless one of its items is in it. So does any
+     * box in its `meta` box but those that say what it is ([META_PARTS]), as
+     * XML. What the boxes its items are in hold that's no item's own, nor a
+     * frame of its movie's ([IsoBoxes.framePlaces]), which no reader shows,
+     * is zeros too, and so is its item data's (`idat`), and an EXIF item
+     * says the least EXIF can. Null when its items, its properties or its
+     * movie can't be read, or aren't all there, as in a picture cut short in
+     * its media data, or in itself; when what each item is, and where, can't
+     * be told ([IsoBoxes.items]), as an item with no entry, or a box of its
+     * `meta` that's there twice, of which readers could show either; and
+     * when its data references say anything, as an address, or where its
+     * movie's frames are can't be told.
      */
     private fun pictureMetadata(bytes: Bytes, top: List<IsoBox>): Pair<List<Patch>, Long>? {
-        val meta = top.firstOrNull { it.type == "meta" } ?: return null
+        // A second `meta` box would go unread here and unshown there, and could hold anything.
+        val meta = top.singleOrNull { it.type == "meta" } ?: return null
         val parts = IsoBoxes.children(bytes, meta, skip = 4) ?: return null
+
+        if (META_PARTS.any { type -> parts.count { it.type == type } > 1 }) {
+            return null
+        }
+
         val items = IsoBoxes.items(bytes, parts) ?: return null
         val patches = Patches()
 
@@ -911,13 +949,25 @@ private object MetadataPatches {
                 continue
             }
 
-            for ((at, length) in item.ranges ?: return null) {
-                patches += Patch(at, length)
-            }
+            patches += metadataItemEmptied(item) ?: return null
         }
 
-        // A box any of its items is in stays, whatever its kind.
-        val places = ItemPlaces(items.flatMap { it.ranges.orEmpty() })
+        // A box any of its items, or its movie's frames, is in stays, whatever its kind.
+        val places = placesOf(items, IsoBoxes.framePlaces(bytes, top) ?: return null) ?: return null
+
+        for (part in parts) {
+            if (part.type in META_PARTS) {
+                continue
+            }
+
+            // One an item is in, which this box's kind shouldn't hold, is told by no reader the same way.
+            if (places.anyIn(part.start, part.end)) {
+                return null
+            }
+
+            patches += freed(part)
+        }
+
         val kept = top.filter { box -> box.type in PICTURE_BOXES || places.anyIn(box.start, box.end) }
         val keeps = kept.toHashSet()
 
@@ -926,6 +976,13 @@ private object MetadataPatches {
                 box !in keeps -> patches += freed(box)
                 box.type == "moov" -> patches += inMovie(bytes, box) ?: return null
                 box.type == "moof" -> patches += metadataIn(bytes, box, "traf") ?: return null
+            }
+        }
+
+        // What's in the boxes its items are in that's no item's, nor a frame of its movie, says nothing: no reader shows it.
+        for (box in parts.filter { it.type == "idat" } + kept.filter { it.type !in STRUCTURE_BOXES }) {
+            for ((at, length) in places.gaps(box.body, box.end)) {
+                patches += Patch(at, length)
             }
         }
 
@@ -942,14 +999,26 @@ private object MetadataPatches {
     }
 
     /**
+     * The boxes of a picture's `meta` box that say what it is: its handler,
+     * primary item, data references, item locations, protection,
+     * information, references, data, properties and groups. It holds one of
+     * each at most, as HEIF has it: a second would say what the picture is
+     * to one reader and not to another. Any other box in it, as XML or free
+     * space, says something else.
+     */
+    private val META_PARTS = setOf("hdlr", "pitm", "dinf", "iloc", "ipro", "iinf", "iref", "idat", "iprp", "grpl")
+
+    /**
      * What a picture's item properties say beyond what it shows, written
      * over where they are, as long as they were: a description's language,
      * name, description and tags (`udes`) empty, and when it was made and
      * changed (`crtt`, `mdft`) and taken, by the TAI clock (`itai`), zero.
-     * Null when its properties can't be read.
+     * Null when its properties can't be read, or are in two containers, of
+     * which readers could take either.
      */
     private fun propertiesSaid(bytes: Bytes, parts: List<IsoBox>): List<Patch>? {
-        val properties = parts.firstOrNull { it.type == "iprp" }?.let { IsoBoxes.children(bytes, it) ?: return null }?.firstOrNull { it.type == "ipco" } ?: return emptyList()
+        val containers = parts.firstOrNull { it.type == "iprp" }?.let { IsoBoxes.children(bytes, it) ?: return null }?.filter { it.type == "ipco" }.orEmpty()
+        val properties = containers.singleOrNull() ?: return if (containers.isEmpty()) emptyList() else null
         val patches = Patches()
 
         // Each after its version and flags: the description's four texts, each ended by a zero, say nothing as zeros.
@@ -977,46 +1046,133 @@ private object MetadataPatches {
     }
 
     /**
-     * Where a picture's items are, each as its start and length, sorted once,
-     * so whether any is in a box is found at once, for each of tens of
+     * Where a picture's items, or a movie's frames, are, as runs of bytes
+     * where they overlap or touch, sorted once, so whether any is in a box,
+     * and what of a box none is in, is found at once, for each of tens of
      * thousands of boxes and places.
      */
-    private class ItemPlaces(places: List<Pair<Long, Long>>) {
-        private val starts = places.map { it.first }.sorted().toLongArray()
-
-        /** For the places sorted by where they start, the furthest any of the first so many reaches. */
-        private val reaches: LongArray
+    private class ItemPlaces(places: Places) {
+        // Where each run starts and ends, in `places`' own arrays, which it takes, and how many there are.
+        private val runStarts: LongArray = places.starts
+        private val runEnds: LongArray = places.ends
+        private val runCount: Int
 
         init {
-            val sorted = places.sortedBy { it.first }
-            reaches = LongArray(sorted.size)
-            var furthest = Long.MIN_VALUE
+            // Where they start and end, sorted apart, where they are: the k-th end comes after the k-th start, so a sweep through
+            // both finds the runs, each written over places it has read already.
+            val count = places.size
+            runStarts.sort(0, count)
+            runEnds.sort(0, count)
+            var runs = 0
+            var started = 0
+            var ended = 0
+            var open = 0
 
-            sorted.forEachIndexed { index, (at, length) ->
-                furthest = maxOf(furthest, at + length)
-                reaches[index] = furthest
+            while (ended < count) {
+                if (started < count && runStarts[started] <= runEnds[ended]) {
+                    if (open == 0) {
+                        runStarts[runs] = runStarts[started]
+                    }
+
+                    open += 1
+                    started += 1
+                } else {
+                    open -= 1
+
+                    if (open == 0) {
+                        runEnds[runs] = runEnds[ended]
+                        runs += 1
+                    }
+
+                    ended += 1
+                }
             }
+
+            runCount = runs
         }
 
-        /** Whether any place starts before `end` and reaches past `start`. */
-        fun anyIn(start: Long, end: Long): Boolean {
-            // How many places start before `end`: those are the ones that could be in the box.
+        /** The first run that ends past `start`: those before it end before it. */
+        private fun firstEndingAfter(start: Long): Int {
             var low = 0
-            var high = starts.size
+            var high = runCount
 
             while (low < high) {
                 val middle = (low + high) ushr 1
 
-                if (starts[middle] < end) {
+                if (runEnds[middle] <= start) {
                     low = middle + 1
                 } else {
                     high = middle
                 }
             }
 
-            return low > 0 && reaches[low - 1] > start
+            return low
+        }
+
+        /** Whether any place starts before `end` and reaches past `start`. */
+        fun anyIn(start: Long, end: Long): Boolean = firstEndingAfter(start).let { it < runCount && runStarts[it] < end }
+
+        /** What's from `start` to `end` that no place takes in, each as its start and length. */
+        fun gaps(start: Long, end: Long): List<Pair<Long, Long>> {
+            val gaps = mutableListOf<Pair<Long, Long>>()
+            var run = firstEndingAfter(start)
+            var position = start
+
+            while (run < runCount && runStarts[run] < end) {
+                if (runStarts[run] > position) {
+                    gaps += position to runStarts[run] - position
+                }
+
+                position = maxOf(position, runEnds[run])
+                run += 1
+            }
+
+            if (position < end) {
+                gaps += position to end - position
+            }
+
+            return gaps
         }
     }
+
+    /** Where `items` are, and where `frames` are too, as [ItemPlaces] reads them. */
+    private fun placesOf(items: List<HeifItem>, frames: Places = Places()): ItemPlaces? {
+        for (item in items) {
+            for ((at, length) in item.ranges.orEmpty()) {
+                if (!frames.add(at, length)) {
+                    return null
+                }
+            }
+        }
+
+        return ItemPlaces(frames)
+    }
+
+    /**
+     * A metadata item written over: zeros, but for an EXIF item's start,
+     * which says the least EXIF can, so a reader that checks EXIF before it
+     * shows the picture, as libavif's does, still finds it whole: its TIFF
+     * header right after where it says it is, and a first directory with no
+     * entries. Null when its places can't be told.
+     */
+    private fun metadataItemEmptied(item: HeifItem): List<Patch>? {
+        val ranges = item.ranges ?: return null
+        val first = ranges.firstOrNull()
+
+        if (item.type != "Exif" || first == null || first.second < EMPTY_EXIF.size) {
+            return ranges.map { (at, length) -> Patch(at, length) }
+        }
+
+        return listOf(Patch(first.first, EMPTY_EXIF.size.toLong(), EMPTY_EXIF), Patch(first.first + EMPTY_EXIF.size, first.second - EMPTY_EXIF.size)) +
+            ranges.drop(1).map { (at, length) -> Patch(at, length) }
+    }
+
+    /**
+     * EXIF that says nothing, as an item holds it: no bytes before its TIFF
+     * header, a big-endian header whose first directory is right after it,
+     * that directory with no entries, and no directory after it.
+     */
+    private val EMPTY_EXIF = byteArrayOf(0, 0, 0, 0, 0x4D, 0x4D, 0, 0x2A, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0)
 
     /**
      * The kinds of a HEIF or AVIF picture's items that only say things
@@ -1031,6 +1187,9 @@ private object MetadataPatches {
      * indexes.
      */
     private val PICTURE_BOXES = setOf("ftyp", "meta", "mdat", "moov", "moof", "mfra", "sidx", "ssix", "styp", "pdin")
+
+    /** Those of [PICTURE_BOXES] that say how the picture is made, and hold no item's bytes. */
+    private val STRUCTURE_BOXES = PICTURE_BOXES - "mdat"
 
     /** A box made free space: its type says so, and nothing it held is left. */
     private fun freed(box: IsoBox): List<Patch> = listOf(

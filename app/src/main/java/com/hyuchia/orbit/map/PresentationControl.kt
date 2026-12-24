@@ -6,6 +6,7 @@ import com.hyuchia.orbit.page.MapMessage
 import com.hyuchia.orbit.page.MapNode
 import com.hyuchia.orbit.page.Media
 import com.hyuchia.orbit.present.Audience
+import com.hyuchia.orbit.present.ShownMedia
 import com.hyuchia.orbit.present.after
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -59,9 +60,6 @@ class PresentationControl(
     /** The map for an audience new to it, opening on the idea on screen; null while there's none to show. */
     private val map: (Presentation) -> AudienceCommand.Show?,
 
-    /** The presentation leaves the idea on screen at a time on `clock`, for a rehearsal's times. */
-    private val leaving: (Presentation, Long) -> Unit = { _, _ -> },
-
     /** How long a video is, in seconds, when the phone can tell by itself, as for a file in the map's folder. */
     private val length: suspend (Media) -> Double? = { null },
 ) {
@@ -84,6 +82,13 @@ class PresentationControl(
     /** The map's text the presentation last followed, here and to every audience. */
     private var presentedText: String? = null
 
+    /**
+     * A rehearsal's time on each step of its path so far, in milliseconds, by
+     * its idea and which visit to it it is: an idea the path comes back to has
+     * a time for each visit, and each keeps to its idea as the map changes.
+     */
+    private val rehearsed = mutableMapOf<StepVisit, Long>()
+
     private val presentation: Presentation? get() = ui.value.presentation
 
     private fun update(change: (Presentation) -> Presentation) {
@@ -93,6 +98,7 @@ class PresentationControl(
     /** The presentation began, playing by itself every `seconds` when that's more than 0: the audiences see the map. */
     fun begin(seconds: Int) {
         this.seconds = seconds
+        rehearsed.clear()
         presentedText = presentation?.let(map)?.markdown
         audiences.forEach(::catchUp)
         retime()
@@ -144,13 +150,35 @@ class PresentationControl(
         catchUp(troubled)
     }
 
-    /** An idea got a new id from new text: the presentation's steps, and what shows over the map, keep to it. */
+    /**
+     * An idea got a new id from new text: the presentation's steps, what
+     * shows over the map, and the rehearsal's times, the last one's and this
+     * one's, keep to it.
+     */
     fun renamed(from: String, to: String) {
         update { presentation ->
             presentation.copy(
                 order = presentation.order.map { if (it == from) to else it },
                 media = presentation.media?.let { shown -> if (shown.id == from) shown.copy(id = to) else shown },
+                planned = presentation.planned?.mapKeys { (idea, _) -> if (idea == from) to else idea },
             )
+        }
+
+        val times = rehearsed.toMap()
+        rehearsed.clear()
+        times.forEach { (step, time) -> rehearsed[if (step.idea == from) step.copy(idea = to) else step] = time }
+    }
+
+    /** The rehearsal's time on each step so far, the one on screen's up to `now`, in milliseconds (see [rehearsed]). */
+    fun rehearsed(now: Long): Map<StepVisit, Long> {
+        val presentation = presentation?.takeIf { it.rehearsing } ?: return rehearsed.toMap()
+        return rehearsed + (presentation.visit to (rehearsed[presentation.visit] ?: 0L) + now - presentation.stepStartedAt)
+    }
+
+    /** The presentation leaves the idea on screen at `now`: a rehearsal keeps its time. */
+    private fun leave(presentation: Presentation, now: Long) {
+        if (presentation.rehearsing) {
+            rehearsed[presentation.visit] = (rehearsed[presentation.visit] ?: 0L) + now - presentation.stepStartedAt
         }
     }
 
@@ -162,9 +190,12 @@ class PresentationControl(
      * from the idea on screen (its new id followed already, [renamed]), or,
      * when that one's gone, from the step in its place. The phone's map flies
      * there, as it does when new text left it elsewhere, as on the idea's
-     * parent once its id changed. The picture or video over the map stays
-     * while the idea still has it. Every audience that hasn't seen the map as
-     * it is now gets it there.
+     * parent once its id changed. A step in the gone one's place starts its
+     * own time, as one stepped to does, and the rehearsal keeps the gone
+     * one's; where the presentation began keeps to its step, for its pace.
+     * The picture or video over the map stays while the idea still has it,
+     * and starts over as one shown anew once it's another. Every audience
+     * that hasn't seen the map as it is now gets it there.
      */
     fun mapChanged(order: List<String>) {
         val before = presentation ?: return
@@ -173,11 +204,42 @@ class PresentationControl(
             return
         }
 
+        val now = clock()
         val index = order.indices.filter { order[it] == before.current }.minByOrNull { abs(it - before.index) } ?: before.index.coerceAtMost(order.lastIndex)
         val current = order[index]
+        val replaced = current != before.current
         val node = ui.value.nodes[current]
-        val media = before.media?.takeIf { shown -> shown.id == current && (if (shown.isVideo) node?.video else node?.image) != null }
-        update { it.copy(order = order, index = index, media = media) }
+
+        // What shows over the map now: as it was, or, the idea's picture or video another now, that one from its start.
+        val shown = before.media?.takeIf { it.id == current }
+        val source = shown?.let { if (it.isVideo) node?.video else node?.image }
+
+        val media = when {
+            shown == null || source == null -> null
+            shown.source == null || shown.source == source.src -> shown
+            else -> ShownMedia(current, shown.kind, playing = shown.isVideo, at = 0.0, since = now, source = source.src)
+        }
+
+        val fresh = media != null && media !== shown
+
+        if (replaced) {
+            leave(before, now)
+        }
+
+        update {
+            it.copy(
+                order = order,
+                index = index,
+                stepStartedAt = if (replaced) now else it.stepStartedAt,
+                firstIndex = followedStep(before.firstIndex, before.order, order).coerceAtMost(index),
+                media = media,
+            )
+        }
+
+        if (fresh && source != null && media?.isVideo == true) {
+            measure(current, source)
+        }
+
         val show = presentation?.let(map)
         val newText = show != null && show.markdown != presentedText
         presentedText = show?.markdown ?: presentedText
@@ -191,10 +253,12 @@ class PresentationControl(
                 catchUp(audience)
             } else if (media == null && before.media != null) {
                 audience.send(AudienceCommand.CloseMedia)
+            } else if (fresh && media != null) {
+                audience.send(media.command(now))
             }
         }
 
-        if (media != before.media) {
+        if (media != before.media || replaced) {
             retime()
         }
     }
@@ -225,7 +289,7 @@ class PresentationControl(
         }
 
         val now = clock()
-        leaving(presentation, now)
+        leave(presentation, now)
         update { it.copy(index = index, stepStartedAt = now, media = null) }
         focus(presentation.order[index])
         // The audience's screens close a picture or video as they step.
@@ -258,19 +322,24 @@ class PresentationControl(
         val node = ui.value.nodes[presentation.current] ?: return
         val media = (if (kind == MediaKind.Picture) node.image else node.video) ?: return
         val command = AudienceCommand.Media(node.id, kind, playing = kind == MediaKind.Video)
-        update { it.copy(media = it.media.after(command, clock())) }
+        update { it.copy(media = it.media.after(command, clock())?.copy(source = media.src)) }
         tell(command)
         retime()
 
         if (kind == MediaKind.Video) {
-            scope.launch {
-                val duration = length(media) ?: return@launch
+            measure(node.id, media)
+        }
+    }
 
-                // Unless a screen said first, or the presenter moved on.
-                update { current ->
-                    val shown = current.media?.takeIf { it.id == node.id && it.isVideo && it.duration == null }
-                    if (shown == null) current else current.copy(media = shown.copy(duration = duration))
-                }
+    /** Asks how long the video `media` of idea `id` is, for it alone: a video shown since, or put in its place, isn't told. */
+    private fun measure(id: String, media: Media) {
+        scope.launch {
+            val duration = length(media) ?: return@launch
+
+            // Unless a screen said first, or the presenter moved on.
+            update { current ->
+                val shown = current.media?.takeIf { it.id == id && it.isVideo && it.source == media.src && it.duration == null }
+                if (shown == null) current else current.copy(media = shown.copy(duration = duration))
             }
         }
     }

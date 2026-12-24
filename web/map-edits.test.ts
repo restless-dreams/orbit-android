@@ -208,3 +208,44 @@ describe('a map Orbit can only show', () => {
     expect(editedMap('nodes:\n  - text: Plan\n   bad: indentation\n', { title: 'Roadmap', tags: null }, UNTITLED)).toEqual({ markdown: null, refused: 'unreadable', renamed: [] });
   });
 });
+
+describe('a link made to a map from elsewhere', () => {
+  const link = (text: string, path: number[] | null, name: string | null) =>
+    editedMap(text, { title: null, tags: null, link: { orbitId: 'k7q2m9x4fd', path, name, anchor: 'x3f9k2' } }, UNTITLED);
+
+  test('gives a markdown map its id, and its idea an anchor beside the attributes it has, changing no other line', () => {
+    const text = '---\ntitle: Trip\ntags: [travel]\n---\n\n# Trip\n\n## Flights <!-- orbit owner: Ana -->\n\nA note.\n\n## Hotels\n';
+    const edited = link(text, [0], 'Flights');
+
+    expect(edited.anchor).toBe('x3f9k2');
+    expect(edited.markdown).toBe('---\ntitle: Trip\ntags: [travel]\norbitId: k7q2m9x4fd\n---\n\n# Trip\n\n## Flights <!-- orbit owner: Ana, anchor: x3f9k2 -->\n\nA note.\n\n## Hotels\n');
+  });
+
+  test('gives a YAML map its id and anchor, written as its screen writes it, its ideas as they were', () => {
+    const edited = link(YAML_MAP, [1], 'Calvin cycle');
+    const read = parseOrbit(edited.markdown ?? '');
+
+    expect(read.extra?.orbitId).toBe('k7q2m9x4fd');
+    expect(read.root.children[1].attrs).toEqual({ anchor: 'x3f9k2' });
+    expect(ideas(edited.markdown ?? '')).toEqual(ideas(YAML_MAP));
+  });
+
+  test('to the whole map gives it only its id, and an idea named otherwise now is refused', () => {
+    expect(link('# Trip\n\n## Flights\n', null, null)).toEqual({ markdown: '---\norbitId: k7q2m9x4fd\n---\n\n# Trip\n\n## Flights\n', refused: null, renamed: [], anchor: null, orbitId: 'k7q2m9x4fd' });
+    expect(link('# Trip\n\n## Hotels\n', [0], 'Flights')).toEqual({ markdown: null, refused: 'idea', renamed: [], anchor: null, orbitId: null });
+  });
+
+  test("keeps an id the map got from elsewhere since the app read it, and says which it has", () => {
+    // The app read the map without an id; another device gave it one meanwhile, which the folder brought.
+    const edited = link('---\norbitId: a000000000\n---\n\n# Trip\n\n## Flights\n', [0], 'Flights');
+
+    expect(edited.orbitId).toBe('a000000000');
+    expect(edited.markdown).toContain('orbitId: a000000000');
+    expect(edited.markdown).not.toContain('k7q2m9x4fd');
+  });
+
+  test('leaves a map Orbit can only show as it is', () => {
+    const newer = `---\nschemaVersion: ${SUPPORTED_SCHEMA_VERSION + 1}\n---\n\n# Trip\n\n## Flights\n`;
+    expect(link(newer, [0], 'Flights')).toEqual({ markdown: null, refused: 'newer', renamed: [] });
+  });
+});

@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
 import android.os.Build.VERSION.SDK_INT
 import android.os.Handler
@@ -14,11 +15,15 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import coil3.BitmapImage
 import coil3.Extras
 import coil3.ImageLoader
@@ -105,6 +110,24 @@ class FirstFrame(val bitmap: Bitmap) : Drawable() {
 
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/** Whether Orbit is on screen: not behind another app, nor with the screen gone off. */
+@Composable
+fun onScreen(): Boolean = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
+
+/** Keeps `animation` playing only while Orbit is on screen ([onScreen]): it stops as Orbit leaves it, and plays again as it's back. */
+@Composable
+fun PlayingOnlyOnScreen(animation: Animatable?) {
+    val shown = onScreen()
+
+    LaunchedEffect(animation, shown) {
+        if (shown) {
+            animation?.start()
+        } else {
+            animation?.stop()
+        }
+    }
 }
 
 /**

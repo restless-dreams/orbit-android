@@ -230,7 +230,7 @@ internal fun SketchOverlay(model: MapViewModel, ui: MapUi, short: Boolean, clear
     }
 
     if (sketching.confirming) {
-        ReplaceLandedDialog(idea, onReplace = model::replaceLandedPicture, onKeep = model::keepSketching)
+        ReplaceLandedDialog(idea, cleared = drawing.strokes.isEmpty(), onReplace = model::replaceLandedPicture, onKeep = model::keepSketching)
     }
 }
 
@@ -529,19 +529,20 @@ internal fun ReplacePictureDialog(idea: String, onSketch: () -> Unit, onCancel: 
 /**
  * Whether the sketch, as Done is tapped, may take the place of the picture
  * that landed on idea `idea` while it was drawn, as one chosen before that
- * took a while to copy in: Undo brings the picture back after.
+ * took a while to copy in: Undo brings the picture back after. A sketch
+ * `cleared` of every stroke would take it off.
  */
 @Composable
-internal fun ReplaceLandedDialog(idea: String, onReplace: () -> Unit, onKeep: () -> Unit) {
+internal fun ReplaceLandedDialog(idea: String, cleared: Boolean, onReplace: () -> Unit, onKeep: () -> Unit) {
     AlertDialog(
         onDismissRequest = onKeep,
         title = {
             // It names the idea: a lock covers it.
             CountsOverTheMap()
-            Text(stringResource(R.string.sketch_replace_title))
+            Text(stringResource(if (cleared) R.string.sketch_remove_new_title else R.string.sketch_replace_title))
         },
-        text = { Text(stringResource(R.string.sketch_replace_new_text, idea)) },
-        confirmButton = { TextButton(onClick = onReplace) { Text(stringResource(R.string.sketch_replace)) } },
+        text = { Text(stringResource(if (cleared) R.string.sketch_remove_new_text else R.string.sketch_replace_new_text, idea)) },
+        confirmButton = { TextButton(onClick = onReplace) { Text(stringResource(if (cleared) R.string.common_remove else R.string.sketch_replace)) } },
         dismissButton = { TextButton(onClick = onKeep) { Text(stringResource(R.string.sketch_keep_drawing)) } },
     )
 }

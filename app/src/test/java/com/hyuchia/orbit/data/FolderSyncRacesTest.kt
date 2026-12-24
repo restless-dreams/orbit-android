@@ -42,7 +42,7 @@ class FolderSyncRacesTest {
     private lateinit var sync: FolderSync
 
     @Before
-    fun start() = runBlocking {
+    fun start() = runBlocking<Unit> {
         Robolectric.setupContentProvider(FolderApp::class.java, FolderApp.AUTHORITY)
         FolderApp.reset(disk.newFolder("app"))
         maps = MapRepository(disk.newFolder("maps"), disk.newFolder("trash"), starters, words)

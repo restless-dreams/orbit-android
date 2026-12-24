@@ -102,6 +102,34 @@ class AppRequestsTest {
     }
 
     @Test
+    fun opmlAndXMindFilesBecomeMapsSharedWithTheirTypesAndOpenedByTheirNames() {
+        val newMap = MainActivity::class.java.name
+        val attach = "com.hyuchia.orbit.AttachFiles"
+
+        fun sharedTo(type: String): List<String> {
+            val sharing = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, Uri.parse("content://com.example.files/document/Plan"))
+            return context.packageManager.queryIntentActivities(sharing, 0).map { it.activityInfo.name }
+        }
+
+        fun opened(name: String, type: String): Boolean {
+            val opening = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://com.example.files/document/$name"), type)
+            return context.packageManager.queryIntentActivities(opening, 0).any { it.activityInfo.name == newMap }
+        }
+
+        // Shared with the types their apps give them, they make a new map.
+        for (type in listOf("text/x-opml", "application/x-opml", "application/vnd.xmind.workbook", "application/x-xmind", "application/xmind")) {
+            assertTrue(type, newMap in sharedTo(type))
+        }
+
+        // A file that says nothing of what it is, as file managers share these: a share has no name to know it by, and
+        // Orbit isn't offered as a new map for every file, so it can only join an idea; Open with or Open a file takes it.
+        assertEquals(listOf(attach), sharedTo("application/octet-stream"))
+        assertTrue(opened("Plan.opml", "application/octet-stream"))
+        assertTrue(opened("Workshop.xmind", "application/octet-stream"))
+        assertFalse(opened("Photo.raw", "application/octet-stream"))
+    }
+
+    @Test
     fun textAloneSharedToAttachToAnIdeaJoinsItAsText() {
         // Android offers "Attach to an Orbit idea" for any share, a browser's page included: text, and its subject.
         val attach = Intent(Intent.ACTION_SEND).setClassName(context, "com.hyuchia.orbit.AttachFiles")

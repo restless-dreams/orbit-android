@@ -89,6 +89,17 @@ describe('files from other apps', () => {
     expect([...fromBase64(file.maps[0].media['plan.png'])]).toEqual([...picture]);
   });
 
+  test('a file named as another format is read as what it holds, and says which, as the app keeps its text by that', () => {
+    const outline = importFile(base64Of('<opml version="2.0"><body><outline text="Trip"><outline text="Flights"/></outline></body></opml>'), 'Trip.xmind', 'Untitled map');
+    expect('format' in outline && outline.format).toBe('opml');
+    expect('maps' in outline && parseOrbit(outline.maps[0].markdown).root.text).toBe('Trip');
+
+    const content = JSON.stringify([{ id: 'one', rootTopic: { id: 'root', title: 'Garden' } }]);
+    const workbook = importFile(toBase64(storedZip({ 'content.json': new TextEncoder().encode(content) })), 'Garden.opml', 'Untitled map');
+    expect('format' in workbook && workbook.format).toBe('xmind');
+    expect('maps' in workbook && parseOrbit(workbook.maps[0].markdown).root.text).toBe('Garden');
+  });
+
   test('a center for several top outlines takes the app\'s word for untitled', () => {
     const file = importFile(base64Of('<opml><body><outline text="A"/><outline text="B"/></body></opml>'), null, 'Mapa sin título');
     expect('maps' in file && parseOrbit(file.maps[0].markdown).root.text).toBe('Mapa sin título');

@@ -61,13 +61,13 @@ internal class MapHistory(store: MapStore) : MapPart(store) {
     /**
      * Keeps `text` in the map's history without making it the map: a version
      * no write took (one made before the map changed elsewhere), so it's
-     * never lost.
+     * never lost. False when it isn't kept: the map isn't here, its storage
+     * is only a newer Orbit's to change, or it's full or gone, which the log
+     * says. Whoever has the text then still holds its only copy.
      */
-    suspend fun keepAside(id: String, text: String) = withContext(Dispatchers.IO) {
+    suspend fun keepAside(id: String, text: String): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (canWrite.value && File(folder(id), MAP_FILE).isFile) {
-                keepAsideLocked(id, text)
-            }
+            mayWrite && File(folder(id), MAP_FILE).isFile && keepAsideLocked(id, text)
         }
     }
 
@@ -76,13 +76,15 @@ internal class MapHistory(store: MapStore) : MapPart(store) {
      * one kept at `restoring`) is about to replace it. Storage that's full or
      * gone leaves it out, which the log says: the screen's undo still has it.
      */
-    suspend fun keepCurrentVersion(id: String, restoring: Long? = null) = withContext(Dispatchers.IO) {
+    suspend fun keepCurrentVersion(id: String, restoring: Long? = null): Unit = withContext(Dispatchers.IO) {
         mutex.withLock {
             try {
-                File(folder(id), MAP_FILE).takeIf { it.isFile && canWrite.value }?.let { keepVersionText(id, it.readTextSafely(), reason = VersionReason.Restoring(restoring)) }
+                File(folder(id), MAP_FILE).takeIf { it.isFile && mayWrite }?.let { keepVersionText(id, it.readTextSafely(), reason = VersionReason.Restoring(restoring)) }
             } catch (failed: IOException) {
                 Logs.warn("MapRepository", "Couldn't keep the map before a version replaced it", failed)
             }
+
+            Unit
         }
     }
 
@@ -92,24 +94,18 @@ internal class MapHistory(store: MapStore) : MapPart(store) {
      * the clock, after any version there, and not thinned out.
      */
     fun keepAsideIn(history: File, text: String) {
-        val times = history.list().orEmpty().mapNotNull { VERSION_NAME.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull() }.toSet()
-        var now = clock()
-
-        while (now in times) {
-            now += 1
-        }
-
+        val now = freeTime(history.list().orEmpty().mapNotNull { VERSION_NAME.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull() }.toSet())
         writeAtomically(File(history, "$now.md"), text)
         recordReason(history, "$now.md", VersionReason.Aside)
     }
 
-    /** Keeps `text` in the map's history, set aside; storage that's full or gone leaves it out, which the log says. */
-    fun keepAsideLocked(id: String, text: String) {
-        try {
-            keepVersionText(id, text, reason = VersionReason.Aside)
-        } catch (failed: IOException) {
-            Logs.warn("MapRepository", "Couldn't keep a text set aside", failed)
-        }
+    /** Keeps `text` in the map's history, set aside; false when storage that's full or gone left it out, which the log says. */
+    fun keepAsideLocked(id: String, text: String): Boolean = try {
+        keepVersionText(id, text, reason = VersionReason.Aside)
+        true
+    } catch (failed: IOException) {
+        Logs.warn("MapRepository", "Couldn't keep a text set aside", failed)
+        false
     }
 
     /** The map's kept versions, with when each was the map: files with a version's name, and nothing else that happens to have one. */
@@ -140,15 +136,17 @@ internal class MapHistory(store: MapStore) : MapPart(store) {
      * that can't be read counting as another text; then thins the history
      * out as it ages (see [versionsToKeep]). The latest version being
      * `text` already, a big change's reason is its own from then on, so
-     * thinning keeps it as one, and the history says why.
+     * thinning keeps it as one, and the history says why. Returns the file
+     * of the version that holds `text` now, by name: the one kept, or the
+     * latest; none for `unless`.
      */
-    fun keepVersionText(id: String, text: String, unless: String? = null, reason: VersionReason) {
+    fun keepVersionText(id: String, text: String, unless: String? = null, reason: VersionReason): String? {
         val history = File(historyDirectory, id)
         val times = versionTimes(id)
         val latest = times.maxOrNull()?.let { File(history, "$it.md") }
 
         if (text == unless) {
-            return
+            return null
         }
 
         // A latest version that can't be read may not be this text: this one is kept all the same, rather than lost.
@@ -163,16 +161,12 @@ internal class MapHistory(store: MapStore) : MapPart(store) {
                 keptBeforeBigChange(history, latest.name, reason)
             }
 
-            return
+            return latest.name
         }
 
-        // Named by the clock, never after a version a wrong clock dated ahead of it, which would date every version after it ahead too.
-        var now = clock()
-
-        while (now in times) {
-            now += 1
-        }
-
+        // Named by the clock, never after a version a wrong clock dated ahead of it, which would date every version after it ahead too,
+        // nor at the time of any file kept, an original included: a version is known by its time.
+        val now = freeTime(versionFiles(id).map { it.first }.toSet())
         writeAtomically(File(history, "$now.md"), text)
         recordReason(history, "$now.md", reason)
 
@@ -182,14 +176,27 @@ internal class MapHistory(store: MapStore) : MapPart(store) {
             val kept = versionsToKeep(versionTimes(id), clock(), preferred = bigChanges)
             versionTimes(id).filterNot { it in kept }.forEach { File(history, "$it.md").delete() }
         }
+
+        return "$now.md"
     }
 
     /** Keeps a file as it came in, for good: Orbit may write it its own way later. `name` is its file's, when it had one. */
     fun keepOriginal(id: String, text: String, name: String?) {
         val history = File(historyDirectory, id)
-        val file = File(history, "${clock()}$ORIGINAL_SUFFIX")
+        val file = File(history, "${freeTime(versionFiles(id).map { it.first }.toSet())}$ORIGINAL_SUFFIX")
         writeAtomically(file, text)
         recordReason(history, file.name, VersionReason.CameIn(name))
+    }
+
+    /** Now, by the clock, or the first millisecond after it that none of `times` has: each version's time is its own. */
+    private fun freeTime(times: Set<Long>): Long {
+        var now = clock()
+
+        while (now in times) {
+            now += 1
+        }
+
+        return now
     }
 
     /** The entries of the history's reasons file, by version file; none when it isn't there or can't be read. */
@@ -245,8 +252,8 @@ internal class MapHistory(store: MapStore) : MapPart(store) {
 
     /** Whether a version was kept before a big change, which thinning keeps over the others of its stretch: the map as it was before it may be wanted back. */
     private fun isBigChange(reason: VersionReason): Boolean =
-        reason is VersionReason.Removing || reason is VersionReason.Restoring || reason == VersionReason.Text ||
-            reason is VersionReason.FromDevice || reason is VersionReason.FromFile || reason == VersionReason.FromFolder
+        reason is VersionReason.Removing || reason is VersionReason.Split || reason is VersionReason.Restoring || reason == VersionReason.Text ||
+            reason is VersionReason.FromDevice || reason is VersionReason.FromFile || reason == VersionReason.FromFolder || reason == VersionReason.Assistant
 
     /** Why each of the map's kept versions was kept, by its file's name; none for versions from before reasons were kept. */
     private fun reasons(id: String): Map<String, VersionReason> =

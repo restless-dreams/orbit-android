@@ -15,6 +15,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.lifecycleScope
 import com.hyuchia.orbit.OrbitApplication
 import com.hyuchia.orbit.container
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -47,13 +48,21 @@ fun PrivateOnScreen(active: Boolean) {
  * something private is on screen, and private maps that are locked show
  * nothing. Windows of Orbit's own over it, as for a picture full screen,
  * are marked with it ([privateWindowPolicy]).
+ *
+ * While an AI's key can be typed ([KeysOnScreen]), the window is marked
+ * secure on every version: a key is kept out of screenshots, recordings
+ * and casting too, not only out of Recents.
  */
 fun ComponentActivity.keepPrivateMapsOutOfRecents() {
     lifecycleScope.launch {
-        container.privateMaps.showing.collect { showing ->
+        combine(container.privateMaps.showing, KeysOnScreen.showing) { private, key -> private to key }.collect { (private, key) ->
+            val secure = key || (private && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                setRecentsScreenshotEnabled(!showing)
-            } else if (showing) {
+                setRecentsScreenshotEnabled(!private && !key)
+            }
+
+            if (secure) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             } else {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)

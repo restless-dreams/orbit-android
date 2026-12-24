@@ -1,6 +1,7 @@
 package com.hyuchia.orbit.study
 
 import com.hyuchia.orbit.map.MapUi
+import com.hyuchia.orbit.map.ReadOnly
 import com.hyuchia.orbit.page.MapCommand
 import com.hyuchia.orbit.page.MapNode
 import com.hyuchia.orbit.page.ViewMode
@@ -87,6 +88,16 @@ class StudyControl(
             }
         }
 
+        // The map went to the trash while it's studied (from the list beside it, or by the folder): the session ends, as
+        // the map can't change until it's restored, and the answers given are kept in its details there.
+        scope.launch {
+            ui.map { it.readOnly == ReadOnly.Deleted }.distinctUntilChanged().collect { deleted ->
+                if (deleted) {
+                    stop()
+                }
+            }
+        }
+
         // The map changed while it's studied, as it can only elsewhere (a session takes no edits): the cards it no longer
         // has leave the session at once.
         scope.launch {
@@ -105,10 +116,16 @@ class StudyControl(
      * or `anyway`, all of them. `moreNew` brings in that many new cards
      * past the day's. With none to study, the session opens on its summary.
      * Answers still being written count, so a session begun again (Keep
-     * going, Study anyway) knows every answer the one before got.
+     * going, Study anyway) knows every answer the one before got. A map in
+     * the trash isn't studied.
      */
     fun start(start: String, anyway: Boolean = false, moreNew: Int = 0) {
         val nodes = ui.value.map?.nodes ?: return
+
+        if (ui.value.readOnly == ReadOnly.Deleted) {
+            return
+        }
+
         val ideas = nodes.mapTo(HashSet()) { it.id }
 
         // Read together with the changes still to be written, so none counts twice or not at all: a change leaves

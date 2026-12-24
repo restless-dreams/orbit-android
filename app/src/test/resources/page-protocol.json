@@ -48,7 +48,15 @@
         "focus": "tokyo",
         "view": "all",
         "mapId": "trip",
-        "revision": 2
+        "revision": 2,
+        "fragment": "x3f9k2",
+        "place": {
+          "path": [
+            0,
+            2
+          ],
+          "name": "🗼 Tokyo"
+        }
       },
       {
         "type": "insets",
@@ -176,8 +184,17 @@
       },
       {
         "type": "restore",
-        "markdown": "# Trip to Japan\n",
-        "revision": 2
+        "markdown": "# Trip to Japan\n- Tokio\n",
+        "revision": 2,
+        "keep": {
+          "from": [
+            "---\norbitId: k7q2m9x4fd\n---\n\n# Trip to Japan\n- Tokyo <!-- orbit anchor: x3f9k2 -->\n"
+          ],
+          "step": 5,
+          "renames": {
+            "tokyo": "tokio"
+          }
+        }
       },
       {
         "type": "preview",
@@ -310,11 +327,59 @@
       {
         "type": "editMap",
         "job": 13,
-        "markdown": "# Trip to Japan\n",
+        "markdown": "# Trip to Japan\n- Tokyo\n",
         "title": "Japan in spring",
         "tags": [
           "travel",
           "Plans"
+        ],
+        "link": {
+          "orbitId": "k7q2m9x4fd",
+          "replacing": null,
+          "path": [
+            0
+          ],
+          "id": null,
+          "name": "Tokyo",
+          "anchor": "x3f9k2"
+        }
+      },
+      {
+        "type": "link",
+        "job": 17,
+        "orbitId": "b000000000",
+        "replacing": "k7q2m9x4fd",
+        "path": [
+          0
+        ],
+        "id": "tokyo",
+        "name": "🗼 Tokyo",
+        "anchor": "x3f9k2"
+      },
+      {
+        "type": "find",
+        "job": 18,
+        "fragment": "x3f9k2"
+      },
+      {
+        "type": "planSplit",
+        "job": 20,
+        "id": "tokyo",
+        "orbitId": "n4w8m2q7cz",
+        "sourceId": "k7q2m9x4fd",
+        "replacing": null
+      },
+      {
+        "type": "split",
+        "job": 21,
+        "forget": false
+      },
+      {
+        "type": "keepLinks",
+        "job": 19,
+        "markdown": "# Trip to Japan\n- Tokyo\n",
+        "from": [
+          "---\norbitId: k7q2m9x4fd\n---\n\n# Trip to Japan\n- Tokyo <!-- orbit anchor: x3f9k2 -->\n"
         ]
       },
       {
@@ -350,6 +415,36 @@
         "type": "pictureShown",
         "job": 14,
         "src": "media/sketch-m4k2x9.svg"
+      },
+      {
+        "type": "tool",
+        "job": 22,
+        "mapId": "trip-to-japan",
+        "name": "add_nodes",
+        "input": {
+          "parent_id": "tokyo",
+          "outline": "- Shibuya\n  - [ ] The crossing\n- Asakusa\n  ![](https://example.com/asakusa.jpg)",
+          "index": 0
+        },
+        "unchangeable": null,
+        "allowed": [
+          "https://example.com/asakusa.jpg)"
+        ],
+        "trial": false
+      },
+      {
+        "type": "mapTool",
+        "job": 23,
+        "markdown": "# Trip to Japan\n- Tokio\n",
+        "name": "update_node",
+        "input": {
+          "node_id": "tokio",
+          "text": "Tokyo",
+          "tags": [
+            "city"
+          ]
+        },
+        "allowed": []
       }
     ],
     "messages": [
@@ -511,7 +606,18 @@
           "surface": "#0b1020",
           "readOnly": "newer",
           "problem": "This map is written for version 2 of the format, and this version of Orbit reads up to 1."
+        },
+        "fragment": {
+          "fragment": "x3f9k2",
+          "id": "tokyo"
+        },
+        "place": {
+          "id": "tokyo"
         }
+      },
+      {
+        "type": "kept",
+        "step": 5
       },
       {
         "type": "saved",
@@ -677,7 +783,8 @@
           "to": "tokyo"
         },
         "removed": null,
-        "revision": 2
+        "revision": 2,
+        "kept": 5
       },
       {
         "type": "state",
@@ -925,6 +1032,458 @@
         "y": 271.5,
         "radius": 154.8,
         "scrim": "rgba(15, 23, 42, 0.45)"
+      }
+    ],
+    "answers": {
+      "tool": {
+        "ok": true,
+        "text": "Added 3 nodes under \"Tokyo\" #tokyo, first, before \"Kyoto\" #kyoto:\n- Shibuya  #shibuya\n  - The crossing  #the-crossing  (status: todo)\n- Asakusa  #asakusa",
+        "changed": true,
+        "nodes": [
+          "shibuya",
+          "the-crossing",
+          "asakusa"
+        ],
+        "names": [
+          "Tokyo"
+        ],
+        "count": 3,
+        "detail": null,
+        "removed": [],
+        "renamed": [],
+        "refused": null,
+        "needs": [],
+        "inText": []
+      },
+      "toolIcon": {
+        "ok": true,
+        "text": "Changed \"Tokyo\" #tokyo: set its icon.",
+        "changed": true,
+        "nodes": [
+          "tokyo"
+        ],
+        "names": [
+          "Tokyo",
+          "🗼"
+        ],
+        "count": null,
+        "detail": "icon",
+        "removed": [],
+        "renamed": [],
+        "refused": null,
+        "needs": [],
+        "inText": []
+      },
+      "toolMarked": {
+        "ok": true,
+        "text": "Changed \"Shibuya\" #shibuya: set its status.",
+        "changed": true,
+        "nodes": [
+          "shibuya"
+        ],
+        "names": [
+          "Shibuya",
+          "done",
+          "todo"
+        ],
+        "count": null,
+        "detail": "status",
+        "removed": [],
+        "renamed": [],
+        "refused": null,
+        "needs": [],
+        "inText": []
+      },
+      "toolPlaced": {
+        "ok": true,
+        "text": "Moved \"Kyoto\" #kyoto to be the first under \"Trip to Japan\" #trip-to-japan.",
+        "changed": true,
+        "nodes": [
+          "kyoto"
+        ],
+        "names": [
+          "Kyoto",
+          "Trip to Japan"
+        ],
+        "count": 0,
+        "detail": "placed",
+        "removed": [],
+        "renamed": [],
+        "refused": null,
+        "needs": [],
+        "inText": []
+      },
+      "toolRemoved": {
+        "ok": true,
+        "text": "Removed \"Shibuya\" #shibuya and the 1 node under it.",
+        "changed": true,
+        "nodes": [
+          "tokyo"
+        ],
+        "names": [
+          "Shibuya"
+        ],
+        "count": 2,
+        "detail": null,
+        "removed": [
+          "shibuya",
+          "the-crossing"
+        ],
+        "renamed": [],
+        "refused": null,
+        "needs": [],
+        "inText": []
+      },
+      "toolRefused": {
+        "ok": false,
+        "text": "",
+        "changed": false,
+        "nodes": [],
+        "names": [],
+        "count": null,
+        "detail": null,
+        "removed": [],
+        "renamed": [],
+        "refused": "addresses",
+        "needs": [
+          "https://example.com/tokyo.jpg",
+          "https://example.com/osaka.jpg)."
+        ],
+        "inText": [
+          "https://example.com/osaka.jpg)."
+        ]
+      },
+      "mapTool": {
+        "ok": true,
+        "text": "Changed \"Tokyo\" #tokyo: set its title, tags. Its id is #tokyo now: it was #tokio.",
+        "changed": true,
+        "nodes": [
+          "tokyo"
+        ],
+        "names": [
+          "Tokyo"
+        ],
+        "count": null,
+        "detail": null,
+        "removed": [],
+        "refused": null,
+        "needs": [],
+        "inText": [],
+        "markdown": "# Trip to Japan\n- Tokyo #city\n",
+        "renamed": [
+          {
+            "from": "tokio",
+            "to": "tokyo"
+          }
+        ]
+      }
+    },
+    "jobs": {
+      "check": [
+        {
+          "title": "Trip to Japan",
+          "nodes": 3,
+          "diagnostics": [
+            {
+              "message": "Unknown attribute \"colour\".",
+              "line": 3,
+              "severity": "warning"
+            }
+          ],
+          "markdown": "# Trip to Japan\n- Tokyo\n- Kyoto\n"
+        }
+      ],
+      "importFile": [
+        {
+          "format": "xmind",
+          "maps": [
+            {
+              "markdown": "# Trip to Japan\n- Tokyo\n  ![](media/picture-1.png)\n",
+              "media": {
+                "picture-1.png": "iVBORw0KGgo="
+              },
+              "warnings": [
+                {
+                  "code": "relationships",
+                  "count": 2,
+                  "message": "Lines between topics became links."
+                }
+              ]
+            },
+            {
+              "markdown": "# Budget\n- Flights\n",
+              "media": {},
+              "warnings": []
+            }
+          ]
+        },
+        {
+          "error": {
+            "code": "password-protected",
+            "message": "The file is protected with a password."
+          }
+        }
+      ],
+      "editMap": [
+        {
+          "markdown": "# Japan in spring\n- Tokyo\n",
+          "refused": null,
+          "renamed": [
+            {
+              "from": "trip-to-japan",
+              "to": "japan-in-spring"
+            }
+          ],
+          "anchor": "x3f9k2",
+          "orbitId": "k7q2m9x4fd"
+        },
+        {
+          "markdown": null,
+          "refused": "newer",
+          "renamed": []
+        },
+        {
+          "markdown": null,
+          "refused": "unreadable",
+          "renamed": []
+        },
+        {
+          "markdown": null,
+          "refused": "idea",
+          "renamed": [],
+          "anchor": null,
+          "orbitId": null
+        }
+      ],
+      "keepLinks": [
+        {
+          "markdown": "---\norbitId: k7q2m9x4fd\n---\n\n# Trip to Japan\n- Tokyo <!-- orbit anchor: x3f9k2 -->\n"
+        },
+        {
+          "markdown": null
+        }
+      ],
+      "link": [
+        {
+          "orbitId": "k7q2m9x4fd",
+          "anchor": "x3f9k2",
+          "refused": null
+        },
+        {
+          "orbitId": null,
+          "anchor": null,
+          "refused": "idea"
+        }
+      ],
+      "find": [
+        {
+          "id": "tokyo"
+        },
+        {
+          "id": null
+        }
+      ],
+      "planSplit": [
+        {
+          "markdown": "---\norbitId: n4w8m2q7cz\n---\n\n# Tokyo\n- Shibuya\n",
+          "count": 2,
+          "refused": null
+        },
+        {
+          "markdown": null,
+          "count": 0,
+          "refused": "center"
+        }
+      ],
+      "split": [
+        {
+          "refused": null
+        },
+        {
+          "refused": "changed"
+        }
+      ],
+      "copy": [
+        {
+          "markdown": "# Tokyo\n- Shibuya\n",
+          "text": "Tokyo\n- Shibuya"
+        }
+      ],
+      "paste": [
+        {
+          "count": 3
+        }
+      ],
+      "addNodes": [
+        {
+          "count": 2
+        }
+      ],
+      "dropAt": [
+        {
+          "id": "tokyo"
+        },
+        {
+          "id": null
+        }
+      ]
+    },
+    "toolFailures": [
+      {
+        "reason": "NoSuchIdea",
+        "text": "No node has the id \"welcome-to-orbit\". read_map and find_nodes give every node's id. Nothing changed."
+      },
+      {
+        "reason": "NoSuchIdea",
+        "text": "parent_id names #plans, but \"Plans\" was removed. Nothing changed."
+      },
+      {
+        "reason": "NoSuchIdea",
+        "text": "tamales isn't a child of \"Dad takes kids\" #dad-takes-kids. Its children: \"Swim\" #swim, \"Swim\" #swim-2, \"Kids\" #kids. Nothing changed."
+      },
+      {
+        "reason": "NoSuchIdea",
+        "text": "link #tamale points at no node. Node links are # and a node's id. Nothing changed."
+      },
+      {
+        "reason": "UnclearIdea",
+        "text": "2 nodes are called \"Swim\": \"Swim\" #swim under \"Dad takes kids\", \"Swim\" #swim-2 under \"Dad takes kids\". Give node_id one of their ids. Nothing changed."
+      },
+      {
+        "reason": "UnclearIdea",
+        "text": "#kids has named two nodes this session: \"Kids\" #kids has it now, and \"Children\" #children had it before. Give node_id the id the node you mean has now, or its title. Nothing changed."
+      },
+      {
+        "reason": "LeftOut",
+        "text": "add_nodes needs parent_id: the node to add them under. Nothing changed."
+      },
+      {
+        "reason": "LeftOut",
+        "text": "move_node needs where to move the node: parent_id, index, or both. Nothing changed."
+      },
+      {
+        "reason": "LeftOut",
+        "text": "update_node needs something to change: text, note, status, priority, due, tags, icon, color, link, image, video, audio, embed and collapsed, or clear to remove attributes. Nothing changed."
+      },
+      {
+        "reason": "LeftOut",
+        "text": "find_nodes needs something to look for: query, status, tag, or more than one."
+      },
+      {
+        "reason": "LeftOut",
+        "text": "order needs all 3 children of \"Dad takes kids\" #dad-takes-kids, and leaves out \"Swim\" #swim, \"Swim\" #swim-2. Nothing changed."
+      },
+      {
+        "reason": "OutlineUnreadable",
+        "text": "outline doesn't read cleanly. Fix this, and send it again:\n- Line 2: This comment is hidden, so it sets nothing: to set \"note\", write <!-- orbit note: placeholder -->.\nLines count from the outline's first line. Nothing changed."
+      },
+      {
+        "reason": "OutlineUnreadable",
+        "text": "outline takes the nodes to add as a markdown list, without frontmatter. Nothing changed."
+      },
+      {
+        "reason": "NotTaken",
+        "text": "update_node has no field \"stauts\". Did you mean \"status\"? It takes node_id, text, note, status, priority, due, tags, icon, color, link, image, video, audio, embed, collapsed and clear. Nothing changed."
+      },
+      {
+        "reason": "NotTaken",
+        "text": "update_node got text twice, as \"text\" and as \"title\": give it once. Nothing changed."
+      },
+      {
+        "reason": "NotTaken",
+        "text": "add_nodes's input isn't valid JSON (JSON Parse error: Property name must be a string literal). Send an object, like {\"parent_id\": \"…\"}. Nothing changed."
+      },
+      {
+        "reason": "NotTaken",
+        "text": "priority takes a number, like 1, not \"high\". Nothing changed."
+      },
+      {
+        "reason": "NotTaken",
+        "text": "status is both given and in clear: give it a value, or clear it. Nothing changed."
+      },
+      {
+        "reason": "NotTaken",
+        "text": "order lists \"Kids\" #kids twice: list each child once. Nothing changed."
+      },
+      {
+        "reason": "NotTaken",
+        "text": "\"2026-02-30\" isn't a date: give one such as 2026-11-20, or a date and a time such as 2026-11-20 09:30. A day that doesn't exist, such as February 30, can't be one. Nothing changed."
+      },
+      {
+        "reason": "NotTaken",
+        "text": "\"#zz9\" isn't a CSS color. Use a color name, such as tomato, or a code, such as #E8A33D. Nothing changed."
+      },
+      {
+        "reason": "NotTaken",
+        "text": "icon takes an emoji, such as 🚀, not \"rocket\". Nothing changed."
+      },
+      {
+        "reason": "NotTaken",
+        "text": "\"javascript:alert(1)\" isn't an address the map can open: use a web address, such as https://example.com. Nothing changed."
+      },
+      {
+        "reason": "NotTaken",
+        "text": "image can't show \"ftp://example.com/kids.png\": use a web address, such as https://example.com/photo.jpg. Nothing changed."
+      },
+      {
+        "reason": "CantArrange",
+        "text": "\"Mom needs a ride\" #mom-needs-a-ride is the root: it can't move, as every other node is under it. Nothing changed."
+      },
+      {
+        "reason": "CantArrange",
+        "text": "\"Mom needs a ride\" #mom-needs-a-ride is the root, and the map is all under it: it can't be removed. Remove the nodes under it one by one, or give it a new title with update_node. Nothing changed."
+      },
+      {
+        "reason": "CantArrange",
+        "text": "\"Dad takes kids\" #dad-takes-kids can't go under itself. Give parent_id another node. Nothing changed."
+      },
+      {
+        "reason": "CantArrange",
+        "text": "\"Dad takes kids\" #dad-takes-kids can't go under \"Snacks\" #snacks, which is inside it. Move \"Snacks\" #snacks out of it first, or choose another parent. Nothing changed."
+      },
+      {
+        "reason": "CantArrange",
+        "text": "\"Plans\" #plans has no children to reorder. Nothing changed."
+      },
+      {
+        "reason": "MapLocked",
+        "text": "add_nodes isn't available: this map can only be read."
+      },
+      {
+        "reason": "MapNotChanged",
+        "text": "This map was written for a newer version of Orbit, and changing it here could lose what this version doesn't read. It can be read, but not changed."
+      },
+      {
+        "reason": "NotOnScreen",
+        "text": "show_node only works on a map on screen."
+      },
+      {
+        "reason": "NoSuchTool",
+        "text": "There's no tool \"add_node\". Did you mean add_nodes? The tools are read_map, find_nodes, read_node, add_nodes, update_node, move_node, reorder_children and remove_node."
+      },
+      {
+        "reason": "MapLocked",
+        "text": "The map can't be changed right now: a newer version of Orbit wrote it, and this version only shows it, so that none of it is lost. Nothing changed. You can still read it, and tell the person what you would change."
+      },
+      {
+        "reason": "MapLocked",
+        "text": "The map can't be changed right now: Orbit couldn't read all of its text, so it only shows it until the person fixes the text. Nothing changed. You can still read it, and tell the person what you would change."
+      },
+      {
+        "reason": "MapLocked",
+        "text": "The map can't be changed right now: it was deleted. Nothing changed. You can still read it, and tell the person what you would change."
+      },
+      {
+        "reason": "MapLocked",
+        "text": "The map can't be changed right now: a newer version of Orbit keeps the maps on this phone, and this version only shows them. Nothing changed. You can still read it, and tell the person what you would change."
+      },
+      {
+        "reason": "MapLocked",
+        "text": "The map can't be changed right now: the person is looking at an earlier version of it, which is only shown. Nothing changed. You can still read it, and tell the person what you would change."
+      },
+      {
+        "reason": "MapLocked",
+        "text": "The map can't be changed right now: the person is presenting it. Nothing changed. You can still read it, and tell the person what you would change."
       }
     ]
   },

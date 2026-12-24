@@ -207,6 +207,37 @@ class OutgoingWebmTest {
     }
 
     @Test
+    fun `a WebM's tracks go without what they say of their codec, every frame where it was`() {
+        // ffmpeg's WebM with its first track's name made its codec's name instead, as long: an encoder or a camera may make that anything.
+        val tagged = fixture("tagged.webm").readBytes()
+        val name = elements(tagged).one(SEGMENT).parts.one(TRACKS).parts.first { it.id == TRACK_ENTRY }.parts.one(NAME)
+        val codecName = element(CODEC_NAME, text("Test codec name, Lisbon").copyOf(name.end - name.start - 4))
+        assertEquals(name.end - name.start, codecName.size)
+        val original = tagged.copyOfRange(0, name.start) + codecName + tagged.copyOfRange(name.end, tagged.size)
+
+        val bytes = cleaned(file("codec.webm", original))
+        assertFalse(bytes.says("Test codec name"))
+        assertEquals(original.size, bytes.size)
+        val segment = elements(bytes).one(SEGMENT)
+        assertTrue(segment.parts.one(TRACKS).parts.all { entry -> entry.parts.none { it.id == CODEC_NAME } })
+
+        for (kept in segment.parts.filter { it.id == CLUSTER }) {
+            assertArrayEquals(original.copyOfRange(kept.start, kept.end), bytes.copyOfRange(kept.start, kept.end))
+        }
+
+        // Matroska's codec settings and addresses too, in a track with a checksum, which it gets again.
+        val track = element(0xD7, byteArrayOf(1)) + element(CODEC_ID, text("V_VP8")) + element(CODEC_NAME, text("Test codec, Lisbon")) +
+            element(CODEC_SETTINGS, text("Test settings")) + element(CODEC_INFO_URL, text("http://127.0.0.1/info")) + element(CODEC_DOWNLOAD_URL, text("http://127.0.0.1/download"))
+        val checked = withChecksums(element(TRACK_ENTRY, checksum(track), track))
+        val checkedBytes = cleaned(file("codec.mkv", checked))
+
+        listOf("Test codec", "Test settings", "127.0.0.1").forEach { assertFalse(it, checkedBytes.says(it)) }
+        assertTrue(checkedBytes.says("V_VP8"))
+        assertEquals(checked.size, checkedBytes.size)
+        assertChecksumsRight(checkedBytes, listOf(elements(checkedBytes).one(SEGMENT)))
+    }
+
+    @Test
     fun `a WebM that can't be read through doesn't go`() {
         val webm = fixture("tagged.webm").readBytes()
         val recorded = fixture("recorded.webm").readBytes()
@@ -391,6 +422,10 @@ class OutgoingWebmTest {
         const val NAME = 0x536EL
         const val CODEC_ID = 0x86L
         const val CODEC_PRIVATE = 0x63A2L
+        const val CODEC_NAME = 0x258688L
+        const val CODEC_SETTINGS = 0x3A9697L
+        const val CODEC_INFO_URL = 0x3B4040L
+        const val CODEC_DOWNLOAD_URL = 0x26B240L
         const val CHAPTERS = 0x1043A770L
         const val CLUSTER = 0x1F43B675L
         const val SIMPLE_BLOCK = 0xA3L

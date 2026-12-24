@@ -71,7 +71,8 @@ internal fun arrivalAsk(alreadyHere: Boolean, hidden: Boolean, concealed: Boolea
  * `cover` if its owner chose one, and nothing lands in it unseen, so Update
  * asks for the screen lock first; without it
  * the question stays, to keep both instead. `concealed` while private maps
- * hide: then it's asked about as a new map would be (see [ArrivalAsk]). Of
+ * hide: then it's asked about as a new map would be (see [ArrivalAsk]),
+ * and no map asked about so says its name, new or not. Of
  * several files asked about in turn, it's `number` of `count`, and says so
  * above its title.
  */
@@ -145,14 +146,18 @@ fun ArrivalDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    when {
-                        !asNew && media.isEmpty() -> stringResource(R.string.nearby_arrival_update_yours)
-                        !asNew -> stringResource(R.string.nearby_arrival_update_yours_with, media)
-                        media.isEmpty() -> stringResource(R.string.nearby_arrival_title, bundle.title)
-                        else -> stringResource(R.string.nearby_arrival_title_with, bundle.title, media)
-                    },
-                )
+                // While private maps hide, no map asked about as new says its name, so one that's another version of a
+                // private map looks as any other does: only what comes with it.
+                val unnamed = asNew && concealed
+
+                when {
+                    !asNew && media.isEmpty() -> Text(stringResource(R.string.nearby_arrival_update_yours))
+                    !asNew -> Text(stringResource(R.string.nearby_arrival_update_yours_with, media))
+                    unnamed && media.isEmpty() -> Unit
+                    unnamed -> Text(stringResource(R.string.nearby_arrival_comes_with, media))
+                    media.isEmpty() -> Text(stringResource(R.string.nearby_arrival_title, bundle.title))
+                    else -> Text(stringResource(R.string.nearby_arrival_title_with, bundle.title, media))
+                }
 
                 if (address != null) {
                     // Names are whatever the sender says: the address is where it really came from.

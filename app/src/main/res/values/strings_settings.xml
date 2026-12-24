@@ -38,6 +38,10 @@
     <!-- %1$s is an address on the local network, such as 192.168.1.20:8421. -->
     <string name="settings_this_device_address">This device\'s address is %1$s</string>
     <string name="settings_connect_to_wifi">Connect it to Wi-Fi to reach your other devices.</string>
+    <!-- On a network, an IPv6-only one say, where this device has no address another device or a browser can type. -->
+    <string name="settings_no_address_here">On this network, this device has no address others can type.</string>
+    <!-- Network service discovery couldn't advertise this device: other devices only reach it by its address. -->
+    <string name="settings_not_findable">Nearby devices can\'t find this one right now: type its address on them instead.</string>
     <string name="settings_folder">Folder</string>
     <string name="settings_about_orbit">About Orbit</string>
     <!-- What About Orbit has behind it. -->

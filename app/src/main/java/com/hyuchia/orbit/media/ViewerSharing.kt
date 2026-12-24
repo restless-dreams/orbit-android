@@ -67,7 +67,8 @@ class ViewerSharing internal constructor(
         when (val shared = share(item, file)) {
             is Shared.NotClean -> asking = UncleanFile(item, file, shared.stamp, changed)
             Shared.Failed, Shared.Changed -> failed = item.kind
-            Shared.Clean -> Unit
+            // The share sheet takes any file: there's always an app to share it with.
+            Shared.Clean, Shared.NoApp -> Unit
         }
     }
 
@@ -92,7 +93,7 @@ class ViewerSharing internal constructor(
                             }
                         }
                         Shared.Failed -> failed = asked.item.kind
-                        Shared.Clean, is Shared.NotClean -> Unit
+                        Shared.Clean, Shared.NoApp, is Shared.NotClean -> Unit
                     }
                 } finally {
                     busy = false

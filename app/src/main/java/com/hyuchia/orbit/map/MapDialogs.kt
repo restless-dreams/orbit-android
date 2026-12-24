@@ -24,6 +24,7 @@ import com.hyuchia.orbit.data.IdeaDate
 import com.hyuchia.orbit.data.TRASH_DAYS
 import com.hyuchia.orbit.home.tagCounts
 import com.hyuchia.orbit.nearby.SendSheet
+import com.hyuchia.orbit.page.MapNode
 import com.hyuchia.orbit.privacy.CoverDialog
 import com.hyuchia.orbit.theme.LocalAppSettings
 import com.hyuchia.orbit.theme.OrbitPalette
@@ -44,6 +45,8 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 @Stable
 internal class MapDialogsState(
+    pickingDate: MutableState<DatePick?>,
+    askingNotifications: MutableState<Boolean>,
     changingGoal: MutableState<String?>,
     goalChange: MutableState<GoalChange?>,
     renamingMap: MutableState<Boolean>,
@@ -51,6 +54,7 @@ internal class MapDialogsState(
     taggingMap: MutableState<Boolean>,
     deletingMap: MutableState<Boolean>,
     sending: MutableState<Boolean>,
+    linkingToMap: MutableState<String?>,
 ) {
     /** The idea whose icon is being picked. */
     var pickingIcon by mutableStateOf<String?>(null)
@@ -62,10 +66,13 @@ internal class MapDialogsState(
     var pickingFiles by mutableStateOf<String?>(null)
 
     /** The idea whose date, or its time, is being picked. */
-    var pickingDate by mutableStateOf<DatePick?>(null)
+    var pickingDate by pickingDate
+
+    /** The idea being linked to another map, in the sheet that picks it. */
+    var linkingToMap by linkingToMap
 
     /** Asking for notifications, as the first date was set. */
-    var askingNotifications by mutableStateOf(false)
+    var askingNotifications by askingNotifications
 
     /** The goal an amount is being added to, taken off or paid, from its long-press menu. */
     var changingGoal by changingGoal
@@ -87,11 +94,42 @@ internal class MapDialogsState(
      * to send to.
      */
     val fieldOver: Boolean
-        get() = pickingIcon != null || pickingColor != null || pickingDate != null || changingGoal != null || renamingMap || coveringMap || taggingMap || sending
+        get() = pickingIcon != null || pickingColor != null || pickingDate != null || changingGoal != null || renamingMap || coveringMap || taggingMap || sending ||
+            linkingToMap != null
+
+    /**
+     * Closes what's open for an idea the map has no more (`nodes`), and a
+     * goal's amount for an idea that's no goal now: nothing of it is left
+     * open where it can't be seen, keeping a field over the map.
+     */
+    fun forgetGone(nodes: Map<String, MapNode>) {
+        if (pickingIcon?.let { it !in nodes } == true) {
+            pickingIcon = null
+        }
+
+        if (pickingColor?.let { it !in nodes } == true) {
+            pickingColor = null
+        }
+
+        if (pickingDate?.let { it.nodeId !in nodes } == true) {
+            pickingDate = null
+        }
+
+        if (linkingToMap?.let { it !in nodes } == true) {
+            linkingToMap = null
+        }
+
+        if (changingGoal?.let { nodes[it]?.let(Goal::of) == null || goalChange == null } == true) {
+            changingGoal = null
+            goalChange = null
+        }
+    }
 }
 
 @Composable
 internal fun rememberMapDialogs(): MapDialogsState {
+    val pickingDate = rememberSaveable(stateSaver = DatePick.Saver) { mutableStateOf<DatePick?>(null) }
+    val askingNotifications = rememberSaveable { mutableStateOf(false) }
     val changingGoal = rememberSaveable { mutableStateOf<String?>(null) }
     val goalChange = rememberSaveable { mutableStateOf<GoalChange?>(null) }
     val renamingMap = rememberSaveable { mutableStateOf(false) }
@@ -99,7 +137,20 @@ internal fun rememberMapDialogs(): MapDialogsState {
     val taggingMap = rememberSaveable { mutableStateOf(false) }
     val deletingMap = rememberSaveable { mutableStateOf(false) }
     val sending = rememberSaveable { mutableStateOf(false) }
-    return remember { MapDialogsState(changingGoal, goalChange, renamingMap, coveringMap, taggingMap, deletingMap, sending) }
+    val linkingToMap = rememberSaveable { mutableStateOf<String?>(null) }
+    return remember { MapDialogsState(pickingDate, askingNotifications, changingGoal, goalChange, renamingMap, coveringMap, taggingMap, deletingMap, sending, linkingToMap) }
+}
+
+/**
+ * What `dialogs` has open for ideas the map has no more, or for a goal
+ * that's no goal now, closed as the map changes ([MapDialogsState.forgetGone]),
+ * once it's read: not while a screen made again waits for it.
+ */
+@Composable
+internal fun ForgetGone(ui: MapUi, dialogs: MapDialogsState) {
+    val map = ui.map ?: return
+
+    LaunchedEffect(map) { dialogs.forgetGone(ui.nodes) }
 }
 
 /**
@@ -110,6 +161,8 @@ internal fun rememberMapDialogs(): MapDialogsState {
 @Composable
 internal fun MapDialogs(model: MapViewModel, ui: MapUi, dialogs: MapDialogsState, title: String) {
     val context = LocalContext.current
+
+    ForgetGone(ui, dialogs)
 
     // Files for the idea whose long-press menu asked: any kind, several at once, from Android's document picker.
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -167,16 +220,43 @@ internal fun MapDialogs(model: MapViewModel, ui: MapUi, dialogs: MapDialogsState
 
         fun picked(chosen: IdeaDate) {
             dialogs.pickingDate = null
-            model.update(pick.nodeId, "due", JsonPrimitive(chosen.text))
+            model.setDate(pick.nodeId, chosen)
             // A date to remind of: Android 13 and later ask first, once, saying why.
             dialogs.askingNotifications = asksForNotifications(context, settings.reminders, settings.notificationsAsked)
         }
 
         when {
-            node == null -> dialogs.pickingDate = null
+            // Not read yet, as a screen made again after Android stopped Orbit waits for its map, or gone, which
+            // ForgetGone closes once the map's read: nothing shows meanwhile.
+            node == null -> Unit
             pick.part == DatePart.Time && date != null -> IdeaTimePicker(date, ::picked, onDismiss = { dialogs.pickingDate = null })
             else -> IdeaDayPicker(date, ::picked, onDismiss = { dialogs.pickingDate = null })
         }
+    }
+
+    dialogs.linkingToMap?.let { nodeId ->
+        val node = ui.nodes[nodeId]
+
+        // A map that can't take a link now closes the sheet; an idea gone meanwhile is ForgetGone's to close, once the
+        // map's read, so a screen made again keeps the sheet until then.
+        when {
+            node == null -> Unit
+            !ui.takesEdits -> LaunchedEffect(nodeId) { dialogs.linkingToMap = null }
+            else -> {
+                MapLinkPicker(
+                    ideaName = node.label,
+                    here = model.id,
+                    ideas = model.linking::ideas,
+                    link = { map, idea -> model.linking.linkTo(nodeId, map.id, map.title, idea?.path, idea?.name) },
+                    onDismiss = { dialogs.linkingToMap = null },
+                )
+            }
+        }
+    }
+
+    // "Linked from", from the map's menu or its center's details.
+    if (ui.linkedFrom) {
+        BacklinksSheet(model, ui, onDismiss = { model.showLinkedFrom(false) })
     }
 
     if (dialogs.askingNotifications) {
@@ -234,7 +314,7 @@ internal fun MapDialogs(model: MapViewModel, ui: MapUi, dialogs: MapDialogsState
     }
 
     if (dialogs.sending) {
-        SendSheet(model.id, title, onDismiss = { dialogs.sending = false })
+        SendSheet(model.id, title, onDismiss = { dialogs.sending = false }, markdown = model::currentMarkdown)
     }
 
     ui.recording?.let { nodeId ->

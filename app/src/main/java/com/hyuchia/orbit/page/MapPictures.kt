@@ -72,19 +72,27 @@ class MapPictures(private val pool: PagePool, cache: File, private val orbit: St
                 return@withLock null
             }
 
+            val request = PictureRequest(
+                markdown = text,
+                format = "webp",
+                width = THUMBNAIL_WIDTH,
+                height = THUMBNAIL_HEIGHT,
+                scale = 2.0,
+                theme = theme,
+                transparent = true,
+                baseUrl = mapBaseUrl(id),
+            )
+
             val bytes = try {
-                draw(
-                    PictureRequest(
-                        markdown = text,
-                        format = "webp",
-                        width = THUMBNAIL_WIDTH,
-                        height = THUMBNAIL_HEIGHT,
-                        scale = 2.0,
-                        theme = theme,
-                        transparent = true,
-                        baseUrl = mapBaseUrl(id),
-                    ),
-                )
+                try {
+                    draw(request)
+                } catch (gone: PageException) {
+                    if (!drawnAgain(gone)) {
+                        throw gone
+                    }
+
+                    draw(request)
+                }
             } catch (failed: PageException) {
                 return@withLock null
             }
@@ -137,6 +145,19 @@ class MapPictures(private val pool: PagePool, cache: File, private val orbit: St
         val looks = style ?: digest("${theme.dark}${theme.tokens.toSortedMap()}")
         return File(thumbnails, "$id~$key~${digest("$orbit~$looks")}.webp")
     }
+}
+
+/**
+ * Whether a thumbnail its page failed is drawn once more, on a new page: the card
+ * would otherwise keep its glyph until the map changes. Yes when the page stopped
+ * answering and was let go, or closed, or Android stopped its process; never when
+ * its process crashed, as drawing this map may have crashed it, and would again,
+ * taking any map open beside Home with it, as the pages share their process.
+ */
+internal fun drawnAgain(failed: PageException): Boolean = when (failed.kind) {
+    PageException.Kind.WentQuiet -> true
+    PageException.Kind.Stopped -> !failed.crashed
+    else -> false
 }
 
 /**

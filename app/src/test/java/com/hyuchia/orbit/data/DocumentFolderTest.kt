@@ -67,6 +67,16 @@ class DocumentFolderTest {
     }
 
     @Test
+    fun aUtf16FileCutInsideACodeUnitIsStillArriving() {
+        val bytes = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + "# Trip\n- Lisbon\n".toByteArray(Charsets.UTF_16LE)
+        file("Trip.md").writeBytes(bytes.copyOf(bytes.size - 1))
+        folder.files()
+
+        val arriving = assertThrows(StillArriving::class.java) { folder.read("Trip.md") }
+        assertEquals("# Trip\n- Lisbon", arriving.text)
+    }
+
+    @Test
     fun aPictureListedEmptyThatHoldsBytesByTheTimeItsReadIsStillArriving() {
         val photo = File(FolderApp.folder, "$MEDIA_DIRECTORY/photo.jpg").apply { parentFile!!.mkdirs() }
         photo.writeBytes(ByteArray(0))
@@ -129,6 +139,28 @@ class DocumentFolderTest {
         roomy.files()
         roomy.writeMedia("photo.jpg", whole)
         assertArrayEquals(ByteArray(128) { 7 }, stored.readBytes())
+    }
+
+    @Test
+    fun aPictureWrittenOverIsRefusedOnStorageWithNoRoomAtAll() {
+        val full = DocumentFolder(context.contentResolver, FolderApp.tree, words) { 0L }
+        full.files()
+        File(FolderApp.folder, MEDIA_DIRECTORY).mkdirs()
+        val stored = File(FolderApp.folder, "$MEDIA_DIRECTORY/photo.jpg").apply { writeBytes(ByteArray(64) { 7 }) }
+        full.files()
+
+        // Nothing of it is written, and the one there stays as it was.
+        assertThrows(NoRoomForMedia::class.java) { full.writeMedia("photo.jpg", disk.newFile("whole.jpg").apply { writeBytes(ByteArray(128) { 8 }) }) }
+        assertArrayEquals(ByteArray(64) { 7 }, stored.readBytes())
+    }
+
+    @Test
+    fun aPictureIsWrittenOnStorageThatCantSayHowMuchRoomItHas() {
+        val cloud = DocumentFolder(context.contentResolver, FolderApp.tree, words) { null }
+        cloud.files()
+        cloud.writeMedia("photo.jpg", disk.newFile("whole.jpg").apply { writeBytes(ByteArray(128) { 8 }) })
+
+        assertArrayEquals(ByteArray(128) { 8 }, File(FolderApp.folder, "$MEDIA_DIRECTORY/photo.jpg").readBytes())
     }
 
     @Test

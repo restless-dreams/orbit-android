@@ -23,16 +23,20 @@ import java.io.File
 /** How big videos from the phone come into a map: offered smaller, kept, or as they are where the phone can't. */
 @RunWith(AndroidJUnit4::class)
 class BigVideosTest {
-    /** A phone's videos, a minute of 1080p each, at a bitrate that makes them `size` bytes; it makes them smaller when it `can`. */
-    private class Phone(private val can: Boolean = true) : VideoMaker {
+    /**
+     * A phone's videos, a minute of 1080p each (or as `wide` as said), at a
+     * bitrate that makes them `size` bytes; it makes them smaller when it
+     * `can`, up to 1920 pixels wide.
+     */
+    private class Phone(private val can: Boolean = true, private val wide: Map<Uri, Int> = emptyMap()) : VideoMaker {
         val asked = mutableListOf<Uri>()
 
         override suspend fun facts(uri: Uri, size: Long): VideoFacts {
             asked += uri
-            return VideoFacts(60_000, 1920, 1080, size, frameRate = 30f, bitrate = size * 8 / 60, sound = true)
+            return VideoFacts(60_000, wide[uri] ?: 1920, 1080, size, frameRate = 30f, bitrate = size * 8 / 60, sound = true)
         }
 
-        override fun canMake(width: Int, height: Int): Boolean = can
+        override fun canMake(width: Int, height: Int): Boolean = can && width <= 1920
 
         override suspend fun make(uri: Uri, plan: SmallerVideo, output: File, onProgress: (Float) -> Unit) = Unit
     }
@@ -129,6 +133,46 @@ class BigVideosTest {
         // The second is past what a file may be: kept as they are isn't offered for them.
         assertEquals(false, offer.keepable)
         assertEquals(setOf(video, other), ways.await().filterValues { it is VideoWay.Smaller }.keys)
+    }
+
+    @Test
+    fun `one big video among others this phone can't make smaller comes as it is, and the others are still offered smaller`() = runBlocking {
+        // A panorama video, wider than this phone's encoder takes, let go with an ordinary one.
+        val videos = BigVideos({ Phone(wide = mapOf(other to 3840)) }, offers)
+        val big = listOfNotNull(videos.big(video, 127_500_000, mapMedia = 0), videos.big(other, 200_000_000, mapMedia = 0))
+        assertEquals(2, big.size)
+
+        val ways = async(start = CoroutineStart.UNDISPATCHED) { videos.ways(big, mapMedia = 0) }
+        val offer = answering(SmallerAnswer.Smaller)
+
+        // Asked about the one it can make smaller alone, beside the room the other takes as it is.
+        assertEquals(SmallerOffer(videos = 1, size = 127_500_000, estimate = 62_668_800, keepable = true), offer)
+        val answered = ways.await()
+        assertTrue(answered[video] is VideoWay.Smaller)
+        assertEquals(VideoWay.AsItIsHere, answered[other])
+    }
+
+    @Test
+    fun `one this phone can't make smaller and too big to keep takes none of the room the others may be kept in`() = runBlocking {
+        // A 300 MB panorama, which its copy refuses, and a 200 MB video, into a map at 600 MB: the second fits as it is.
+        val videos = BigVideos({ Phone(wide = mapOf(other to 3840)) }, offers)
+        val big = listOfNotNull(videos.big(video, 200_000_000, mapMedia = 600_000_000), videos.big(other, 300_000_000, mapMedia = 600_000_000))
+        assertEquals(2, big.size)
+
+        val ways = async(start = CoroutineStart.UNDISPATCHED) { videos.ways(big, mapMedia = 600_000_000) }
+        val offer = answering(SmallerAnswer.AsTheyAre)
+        assertEquals(1, offer.videos)
+        assertEquals(true, offer.keepable)
+        assertEquals(mapOf(video to VideoWay.AsItIs, other to VideoWay.AsItIsHere), ways.await())
+    }
+
+    @Test
+    fun `big videos let go together that this phone can't make smaller all come as they are, without asking`() = runBlocking {
+        val videos = BigVideos({ Phone(can = false) }, offers)
+        val big = listOfNotNull(videos.big(video, 127_500_000, mapMedia = 0), videos.big(other, 200_000_000, mapMedia = 0))
+
+        assertEquals(mapOf(video to VideoWay.AsItIsHere, other to VideoWay.AsItIsHere), videos.ways(big, mapMedia = 0))
+        assertNull(offers.offer.value)
     }
 
     @Test

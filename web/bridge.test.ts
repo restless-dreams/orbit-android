@@ -241,9 +241,7 @@ describe('ideas caught on the go', () => {
     try {
       send({ type: 'addIdeas', job: 81, markdown, text: 'Call the hotel', parentId: null, baseUrl: 'https://appassets.androidplatform.net/maps/trip/' });
 
-      for (let turn = 0; turn < 20 && postedOf('result', from).length === 0; turn += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
+      await until(() => postedOf('result', from).length > 0);
     } finally {
       setting.mockRestore();
     }
@@ -258,9 +256,7 @@ describe('ideas caught on the go', () => {
     const markdown = '# Trip <!-- orbit id: trip -->\n\n- Lisbon\n';
     send({ type: 'addIdeas', job: 82, markdown, text: '---\ntags: [home]\n---\n', parentId: null, baseUrl: null });
 
-    for (let turn = 0; turn < 20 && postedOf('result', from).length === 0; turn += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    await until(() => postedOf('result', from).length > 0);
 
     const answer = postedOf('result', from).find((result) => result.job === 82);
     expect(answer?.error).toBeUndefined();
@@ -286,32 +282,69 @@ describe('a picture of a map the app calls off', () => {
     baseUrl: null,
   });
 
-  /** Lets the page's work go on, a few turns of its event loop, as long as a picture takes in happy-dom and more. */
-  const settle = async (): Promise<void> => {
-    for (let turn = 0; turn < 20; turn += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-  };
-
   const answers = (job: number, from: number) => postedOf('result', from).filter((result) => result.job === job);
+
+  /** Waits until the page has answered `job`. */
+  const answered = async (job: number, from: number): Promise<void> => {
+    await until(() => answers(job, from).length > 0);
+  };
 
   test('answers, when it isn\'t called off', async () => {
     const from = posted.length;
     send(thumbnail(41));
-    await settle();
+    await answered(41, from);
 
     expect(answers(41, from)).toHaveLength(1);
   });
 
   test('stops before it draws the picture, and answers nothing', async () => {
     const making = spyOn(document, 'createElement');
+    const madeUrls = spyOn(URL, 'createObjectURL');
     const from = posted.length;
     // Called off as soon as it starts: the thumbnail scrolled away.
     send(thumbnail(42));
     send({ type: 'cancel', job: 42 });
-    await settle();
+    // The next job, answered: a picture is read in later turns of the page's event loop, after every step the first
+    // took on the way to stopping, which all come in the turn it was called off in (it made no picture to read).
+    send(thumbnail(45));
+    await answered(45, from);
 
     expect(answers(42, from)).toEqual([]);
+    expect(madeUrls.mock.calls).toHaveLength(1);
+    expect(making.mock.calls.filter(([tag]) => tag === 'canvas')).toHaveLength(1);
+    making.mockRestore();
+    madeUrls.mockRestore();
+  });
+
+  test('called off while its picture is read, it doesn\'t draw it, and answers nothing', async () => {
+    let read: () => void = () => undefined;
+    const decode = HTMLImageElement.prototype.decode;
+
+    // The first picture read is held until the test lets it go; any after it, read as ever.
+    const reading = spyOn(HTMLImageElement.prototype, 'decode').mockImplementation(function (this: HTMLImageElement): Promise<void> {
+      return reading.mock.calls.length === 1 ? new Promise((resolve) => { read = resolve; }) : decode.call(this);
+    });
+
+    const making = spyOn(document, 'createElement');
+    const freed = spyOn(URL, 'revokeObjectURL');
+    const from = posted.length;
+    let stopped = false;
+
+    try {
+      send(thumbnail(46));
+      await until(() => reading.mock.calls.length === 1);
+      send({ type: 'cancel', job: 46 });
+      read();
+      // Its picture's address let go as it stopped, once its picture was read.
+      await until(() => freed.mock.calls.length === 1);
+      stopped = freed.mock.calls.length === 1;
+    } finally {
+      reading.mockRestore();
+      freed.mockRestore();
+    }
+
+    expect(stopped).toBe(true);
+    expect(answers(46, from)).toEqual([]);
     expect(making.mock.calls.filter(([tag]) => tag === 'canvas')).toEqual([]);
     making.mockRestore();
   });
@@ -319,15 +352,82 @@ describe('a picture of a map the app calls off', () => {
   test('called off once it answered, or never asked, changes nothing', async () => {
     const from = posted.length;
     send(thumbnail(43));
-    await settle();
+    await answered(43, from);
     send({ type: 'cancel', job: 43 });
     send({ type: 'cancel', job: 4040 });
     send(thumbnail(44));
-    await settle();
+    await answered(44, from);
 
     expect(answers(43, from)).toHaveLength(1);
     expect(answers(44, from)).toHaveLength(1);
     expect(postedOf('error', from)).toEqual([]);
+  });
+
+  /** Pictures the page reads, each one's read left waiting until the test lets it end, as a WebView's can hang. */
+  const hangingReads = () => {
+    const reads: { image: HTMLImageElement; finish: () => void }[] = [];
+
+    const decoding = spyOn(HTMLImageElement.prototype, 'decode').mockImplementation(function (this: HTMLImageElement) {
+      return new Promise<void>((resolve) => {
+        reads.push({ image: this, finish: resolve });
+      });
+    });
+
+    return { reads, restore: () => decoding.mockRestore() };
+  };
+
+  test('called off while its picture is read, stops reading it, ends there, and never draws it, even once the read ends', async () => {
+    const { reads, restore } = hangingReads();
+    const making = spyOn(document, 'createElement');
+    const revoking = spyOn(URL, 'revokeObjectURL');
+
+    try {
+      const from = posted.length;
+      send(thumbnail(45));
+      await until(() => reads.length > 0);
+      const [{ image, finish }] = reads;
+      expect(image.getAttribute('src')).toStartWith('blob:');
+      send({ type: 'cancel', job: 45 });
+
+      // The picture stops loading, and the job is over: what it held is let go, without waiting for the read to end.
+      await until(() => image.getAttribute('src') === null && revoking.mock.calls.length > 0);
+      expect(revoking).toHaveBeenCalledTimes(1);
+
+      // The read that ends late draws nothing and answers nothing: the next job, read as ever, is answered after all
+      // the late read's steps, and its picture is the only one drawn.
+      finish();
+      restore();
+      send(thumbnail(47));
+      await answered(47, from);
+      expect(making.mock.calls.filter(([tag]) => tag === 'canvas')).toHaveLength(1);
+      expect(answers(45, from)).toEqual([]);
+    } finally {
+      restore();
+      making.mockRestore();
+      revoking.mockRestore();
+    }
+  });
+
+  test('whether a planet\'s picture shows, called off while it\'s read, stops reading it and answers nothing, even once the read ends', async () => {
+    const { reads, restore } = hangingReads();
+
+    try {
+      const from = posted.length;
+      send({ type: 'pictureShown', job: 46, src: 'media/sketch.png' });
+      await until(() => reads.length > 0);
+      const [{ image, finish }] = reads;
+      send({ type: 'cancel', job: 46 });
+      await until(() => image.getAttribute('src') === null);
+
+      // The read that ends late answers nothing: the next job, read as ever, is answered after all its steps.
+      finish();
+      restore();
+      send(thumbnail(48));
+      await answered(48, from);
+      expect(answers(46, from)).toEqual([]);
+    } finally {
+      restore();
+    }
   });
 });
 
@@ -383,6 +483,52 @@ describe('a picture of a map', () => {
     expect(String(svg)).not.toContain('/maps/');
     expect(String(svg)).not.toContain('next-door');
   });
+
+  test('is drawn on a canvas in memory, never on the GPU the map on screen draws with', async () => {
+    // Every page in the app shares Chromium's one GPU thread: a picture drawn there and read back held the frames of
+    // the map opening beside it for seconds on a slow GPU. Only a canvas that will be read from is kept off it.
+    const asked: unknown[][] = [];
+    const getContext = HTMLCanvasElement.prototype.getContext;
+
+    // The picture's canvas, twice a thumbnail's size, gets a context to draw on; the page's others, to measure words
+    // with, get what they always do.
+    const contexts = spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement, ...settings: unknown[]) {
+      if (this.width !== 960 || this.height !== 600) {
+        return (getContext as (...all: unknown[]) => unknown).apply(this, settings);
+      }
+
+      asked.push(settings);
+      return { drawImage: () => undefined };
+    } as HTMLCanvasElement['getContext']);
+
+    const pictures = spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => 'data:image/webp;base64,UklGRg==');
+    const from = posted.length;
+
+    try {
+      send({
+        type: 'snapshot',
+        job: 62,
+        format: 'webp',
+        markdown: '# Trip to Japan\n- Tokyo\n- Kyoto\n',
+        width: 480,
+        height: 300,
+        scale: 2,
+        theme: { dark: false, tokens: {} },
+        transparent: true,
+        style: null,
+        view: null,
+        focus: null,
+        baseUrl: null,
+      });
+      await until(() => postedOf('result', from).some((result) => result.job === 62));
+    } finally {
+      contexts.mockRestore();
+      pictures.mockRestore();
+    }
+
+    expect(postedOf('result', from).find((result) => result.job === 62)?.value).toBe('data:image/webp;base64,UklGRg==');
+    expect(asked).toEqual([['2d', { willReadFrequently: true }]]);
+  });
 });
 
 describe('a drawing of a map, its pictures inside it', () => {
@@ -418,9 +564,7 @@ describe('a drawing of a map, its pictures inside it', () => {
       baseUrl: 'https://appassets.androidplatform.net/maps/trip/',
     });
 
-    for (let turn = 0; turn < 100 && postedOf('result', from).length === 0; turn += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    await until(() => postedOf('result', from).length > 0);
 
     fetching.mockRestore();
     const svg = String(postedOf('result', from).find((result) => result.job === 61)?.value ?? '');

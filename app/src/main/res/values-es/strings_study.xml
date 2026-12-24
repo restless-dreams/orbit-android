@@ -2,6 +2,7 @@
 <!-- Modo de estudio: las ideas bajo cada idea de una rama se vuelven tarjetas para recordar. Ver TRANSLATING.md. -->
 <resources>
     <string name="study_study">Estudiar</string>
+    <string name="study_map_in_trash">Este mapa está en la papelera. Restáuralo para estudiarlo.</string>
 
     <string name="study_position">%1$d de %2$d</string>
     <string name="study_position_description">Tarjeta %1$d de %2$d</string>

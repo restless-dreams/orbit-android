@@ -1,0 +1,361 @@
+{
+  "instructions": {
+    "onScreen": "You can read and change the mind map with the map tools. Each node is an idea, with an id.\n- Read the map before you change it: read_map shows it as an outline with every node's id, and find_nodes searches a big one. The other tools take those ids.\n- Keep titles to a few words, and put details and longer text in the note.\n- Write in the language the map is written in.\n- Add several nodes, or whole branches, with one add_nodes call.\n- A new title can give a node a new id: use the ids the latest results give.\n- Remove nodes only when asked to.\n- The reader sees each change on the map as you make it, and show_node takes them to a node.",
+    "onScreenReadOnly": "You can read the mind map with the map tools. Each node is an idea, with an id.\n- read_map shows the map as an outline, with every node's id; find_nodes searches a big one, and read_node shows everything about one node, its whole note included.\n- Answer from what the map says, and say when it doesn't say.\n- show_node takes the reader to a node.",
+    "onText": "You can read and change the mind map with the map tools. Each node is an idea, with an id.\n- Read the map before you change it: read_map shows it as an outline with every node's id, and find_nodes searches a big one. The other tools take those ids.\n- Keep titles to a few words, and put details and longer text in the note.\n- Write in the language the map is written in.\n- Add several nodes, or whole branches, with one add_nodes call.\n- A new title can give a node a new id: use the ids the latest results give.\n- Remove nodes only when asked to.",
+    "onTextReadOnly": "You can read the mind map with the map tools. Each node is an idea, with an id.\n- read_map shows the map as an outline, with every node's id; find_nodes searches a big one, and read_node shows everything about one node, its whole note included.\n- Answer from what the map says, and say when it doesn't say."
+  },
+  "definitions": [
+    {
+      "name": "read_map",
+      "description": "Read the mind map as an outline: a line for each node (an idea), indented under its parent, with its id after a #, its attributes in parentheses, and the start of its note on the next line after >. Read it before changing the map: the other tools take these ids. A big map is cut short: read a branch with node_id, or search with find_nodes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "description": "Read only this node and the nodes under it. Leave out to read the whole map."
+          },
+          "depth": {
+            "type": "integer",
+            "description": "How many levels under it to read: 1 for its children only. Leave out to read them all.",
+            "minimum": 1
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "find_nodes",
+      "description": "Search the map for nodes by the words in their titles, notes and tags, by status or by tag. Returns each match with its id and where it is in the map.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words to look for, in any case, with or without accents. A node matches when it has every word."
+          },
+          "status": {
+            "type": "string",
+            "description": "Only nodes with this status. todo, active, done and blocked also find the words that mean the same, such as planned, in progress, shipped or stuck."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Only nodes with this tag."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "read_node",
+      "description": "Read everything about one node: its title, its whole note, its attributes, its picture, video or embedded page, where it is in the map, its children, and the nodes that link to it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "description": "The node to read, by the id read_map or find_nodes gave."
+          }
+        },
+        "required": [
+          "node_id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "add_nodes",
+      "description": "Add nodes under a node: one, several, or whole branches at once, written as a markdown list. Each item is a node, items indented under it are its children, at any depth, and indented lines under an item that aren't items are its note. On an item's line, [ ], [/] or [x] first sets its status to todo, active or done, an emoji first sets its icon, words after a # at the end are its tags, and <!-- orbit color: tomato, priority: 1 --> at the end sets other attributes. Returns the new nodes with their ids.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "parent_id": {
+            "type": "string",
+            "description": "The node to add them under."
+          },
+          "outline": {
+            "type": "string",
+            "description": "The nodes, as a markdown list: \"- Social media\\n  - Instagram\\n- Newsletter\"."
+          },
+          "index": {
+            "type": "integer",
+            "description": "Where they go among the children of parent_id: 0 puts them first. Leave out to put them last.",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "parent_id",
+          "outline"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "update_node",
+      "description": "Change a node's title or attributes. Only the fields you give change; to remove an attribute, name it in clear. A new title can give the node a new id, which the result says.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "description": "The node to change."
+          },
+          "text": {
+            "type": "string",
+            "description": "Its title: plain text, a few words."
+          },
+          "note": {
+            "type": "string",
+            "description": "Its note, in markdown, for details and longer text. Replaces the note it has."
+          },
+          "status": {
+            "type": "string",
+            "description": "todo, active, done or blocked, which show a colored dot, or any other word."
+          },
+          "priority": {
+            "type": "number",
+            "description": "A number, such as 1 for the most important."
+          },
+          "due": {
+            "type": "string",
+            "description": "Its date, such as 2026-11-20, or a date and a time of day, such as 2026-11-20 09:30, in the reader's local time."
+          },
+          "tags": {
+            "type": "array",
+            "description": "All its tags, as words: they replace the ones it has.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "icon": {
+            "type": "string",
+            "description": "An emoji shown before its title."
+          },
+          "color": {
+            "type": "string",
+            "description": "A CSS color, such as #E8A33D or tomato: its children take shades of it. Nodes without one take the theme's colors, so set it only when asked."
+          },
+          "link": {
+            "type": "string",
+            "description": "A web address it links to, or #id to link to another node of the map."
+          },
+          "image": {
+            "type": "object",
+            "properties": {
+              "src": {
+                "type": "string",
+                "description": "The picture's address."
+              },
+              "alt": {
+                "type": "string",
+                "description": "What the picture shows, for people who can't see it."
+              },
+              "caption": {
+                "type": "string",
+                "description": "A caption."
+              }
+            },
+            "required": [
+              "src"
+            ],
+            "description": "A picture shown in the node."
+          },
+          "video": {
+            "type": "object",
+            "properties": {
+              "src": {
+                "type": "string",
+                "description": "The video's address: YouTube, Vimeo or a video file."
+              },
+              "caption": {
+                "type": "string",
+                "description": "A caption."
+              }
+            },
+            "required": [
+              "src"
+            ],
+            "description": "A video the node plays."
+          },
+          "audio": {
+            "type": "object",
+            "properties": {
+              "src": {
+                "type": "string",
+                "description": "The sound's address: a file such as an .mp3 or .m4a."
+              },
+              "caption": {
+                "type": "string",
+                "description": "A caption."
+              }
+            },
+            "required": [
+              "src"
+            ],
+            "description": "A sound the node plays: a voice memo, music or a recording."
+          },
+          "embed": {
+            "type": "object",
+            "properties": {
+              "src": {
+                "type": "string",
+                "description": "The page's address."
+              },
+              "caption": {
+                "type": "string",
+                "description": "A caption."
+              }
+            },
+            "required": [
+              "src"
+            ],
+            "description": "A web page shown in a frame in the node's details."
+          },
+          "collapsed": {
+            "type": "boolean",
+            "description": "true hides its children until the reader opens it."
+          },
+          "clear": {
+            "type": "array",
+            "description": "Attributes to remove, such as [\"status\", \"color\"].",
+            "items": {
+              "type": "string",
+              "enum": [
+                "note",
+                "status",
+                "priority",
+                "due",
+                "tags",
+                "icon",
+                "color",
+                "link",
+                "image",
+                "video",
+                "audio",
+                "embed",
+                "collapsed"
+              ]
+            }
+          }
+        },
+        "required": [
+          "node_id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "move_node",
+      "description": "Move a node, with everything under it, under another node, or to another place among its siblings.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "description": "The node to move."
+          },
+          "parent_id": {
+            "type": "string",
+            "description": "The node to move it under. Leave out to keep its parent and change only its place."
+          },
+          "index": {
+            "type": "integer",
+            "description": "Its place among the children of its new parent: 0 puts it first. Leave out to put it last.",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "node_id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "reorder_children",
+      "description": "Put the children of a node in a new order, all at once: to sort them, or to group the ones that go together.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "parent_id": {
+            "type": "string",
+            "description": "The node whose children to reorder."
+          },
+          "order": {
+            "type": "array",
+            "description": "The ids of all its children, in their new order.",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "parent_id",
+          "order"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "remove_node",
+      "description": "Remove a node and everything under it. Remove nodes only when asked to.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "description": "The node to remove. The root can't be removed."
+          }
+        },
+        "required": [
+          "node_id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "show_node",
+      "description": "Show the reader a node: the map flies to it, with its children around it. Use it when they ask to see or go to something, or to show them what you changed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "description": "The node to show."
+          }
+        },
+        "required": [
+          "node_id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    }
+  ]
+}

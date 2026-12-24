@@ -122,7 +122,7 @@ const layOutForPrint = (): void => {
   }
 
   renderPrintLayout(printed, parsed, options);
-  withoutPicturesLeftOut(printed);
+  withoutPicturesLeftOut(printed, parsed.options.baseUrl);
 };
 
 /** The page as people explore and present it. */
@@ -137,6 +137,7 @@ const startExploring = (): void => {
   const order = data.path?.length ? data.path : readingOrder(parsed.root);
   const count = document.querySelector<HTMLElement>('.page__count')!;
   const title = document.querySelector<HTMLElement>('.audience__title')!;
+  const caption = document.querySelector<HTMLElement>('.audience__caption')!;
   const presentButton = document.querySelector<HTMLButtonElement>('button.page__present')!;
   const controls = document.querySelector<HTMLElement>('.page__controls')!;
   const download = document.querySelector<HTMLAnchorElement>('.page__download');
@@ -230,6 +231,27 @@ const startExploring = (): void => {
       return;
     }
 
+    // Tab goes on to the idea shown's links, then to the controls, as the page orders them, and Shift+Tab back: the
+    // browser's. Where the browser would leave the keyboard on nothing, the page goes on instead: from the page itself,
+    // to the first of the controls, or the last with Shift+Tab; from the idea shown, first of all, back to the last of
+    // them; and from its first link back to the idea shown, which the browser's Tab never stops on by itself.
+    if (event.key === 'Tab') {
+      const focused = document.activeElement;
+      const onNothing = !focused || focused === document.body || focused === document.documentElement;
+      const firstLink = caption.querySelector('a[href], button, [tabindex]:not([tabindex="-1"])');
+
+      if (event.shiftKey && firstLink !== null && focused === firstLink) {
+        event.preventDefault();
+        title.focus({ preventScroll: true });
+      } else if (onNothing || (focused === title && event.shiftKey)) {
+        const buttons = controls.querySelectorAll<HTMLButtonElement>('button');
+        event.preventDefault();
+        buttons[event.shiftKey ? buttons.length - 1 : 0]?.focus({ preventScroll: true });
+      }
+
+      return;
+    }
+
     const forward = ['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'];
     const back = ['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'];
 
@@ -238,12 +260,13 @@ const startExploring = (): void => {
       return;
     }
 
-    if (forward.includes(event.key)) {
+    if (forward.includes(event.key) || back.includes(event.key)) {
       event.preventDefault();
-      step(1);
-    } else if (back.includes(event.key)) {
-      event.preventDefault();
-      step(-1);
+
+      // A key held down steps once: its repeats, as the browser sends them while it's held, don't.
+      if (!event.repeat) {
+        step(forward.includes(event.key) ? 1 : -1);
+      }
     } else if (event.key === 'Escape') {
       stop();
     }

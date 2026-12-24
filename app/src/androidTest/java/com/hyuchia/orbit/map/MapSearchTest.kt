@@ -66,7 +66,7 @@ class MapSearchTest {
 
         waitFor("the button \"Search the map\"") { screen.findObject(By.desc("Search the map")) }.click()
         waitFor("the search's field") { screen.findObject(By.clazz("android.widget.EditText").focused(true)) }
-        screen.executeShellCommand("input text Pasteis")
+        screen.executeShellCommand("input text Custard")
         // The way to the idea found, over its name: only the search's list says it.
         val found = waitFor("the search's result") { screen.findObject(By.text("$TITLE › Food")) }
         eventually("the keyboard up") { keyboardUp(opened) }
@@ -102,7 +102,7 @@ class MapSearchTest {
 
     private companion object {
         const val TITLE = "Trip to Lisbon"
-        const val IDEA = "Pasteis de nata"
+        const val IDEA = "Custard tarts"
         const val MAP = "# $TITLE\n\n## Alfama\n\n## Food\n\n### $IDEA\n"
     }
 }

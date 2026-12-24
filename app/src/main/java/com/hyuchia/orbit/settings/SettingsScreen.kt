@@ -49,10 +49,13 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyuchia.orbit.R
+import com.hyuchia.orbit.assistant.assistant
 import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.AppSettings
+import com.hyuchia.orbit.data.SettingsRepository
 import com.hyuchia.orbit.data.ThemeMode
 import com.hyuchia.orbit.nearby.SENDER_NAME_LENGTH
+import com.hyuchia.orbit.nearby.onRoomNetwork
 import com.hyuchia.orbit.nearby.rememberAddress
 import com.hyuchia.orbit.nearby.senderName
 import com.hyuchia.orbit.study.NewCardsADayChoice
@@ -63,18 +66,25 @@ import com.hyuchia.orbit.ui.ConnectedChoice
 import com.hyuchia.orbit.ui.EscapeCloses
 import kotlinx.coroutines.launch
 
+/** Settings, whose choices `repository` keeps (the app's own): each is kept, however soon Settings closes after it. */
 @Composable
-fun SettingsScreen(onAbout: () -> Unit, onTrash: () -> Unit, onBack: () -> Unit) {
+fun SettingsScreen(
+    onAssistant: () -> Unit,
+    onAbout: () -> Unit,
+    onTrash: () -> Unit,
+    onBack: () -> Unit,
+    repository: SettingsRepository = LocalContext.current.container.settings,
+) {
     val context = LocalContext.current
-    val repository = context.container.settings
     val settings = LocalAppSettings.current
-    val scope = rememberCoroutineScope()
-
-    fun change(update: (AppSettings) -> AppSettings) {
-        scope.launch { repository.update(update) }
-    }
-
     val snackbars = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val notSaved = stringResource(R.string.data_could_not_save_change)
+
+    // A choice the storage couldn't keep (full, say) says so, while Settings is still open.
+    fun change(update: (AppSettings) -> AppSettings) {
+        repository.choose(onFailed = { scope.launch { snackbars.showSnackbar(notSaved) } }, change = update)
+    }
 
     SettingsScaffold(stringResource(R.string.common_settings), onBack, BarSize.Large, snackbars) { padding ->
         Column(
@@ -221,7 +231,12 @@ fun SettingsScreen(onAbout: () -> Unit, onTrash: () -> Unit, onBack: () -> Unit)
 
             // The phone listens only while it takes maps (or shows one to a computer): only then has it an address.
             val listening by nearby.listening.collectAsStateWithLifecycle()
-            ServerAddress(listening) { nearby.address() }
+            val findable by nearby.findable.collectAsStateWithLifecycle()
+            ServerAddress(listening, findable, ::onRoomNetwork) { nearby.address() }
+
+            // Connecting an AI is the way to the assistant, which stays hidden until one is.
+            Heading(stringResource(R.string.assistant_title))
+            AssistantSettingRow(settings.assistantConnections.size, settings.assistant, onAssistant)
 
             Heading(stringResource(R.string.common_your_maps))
             MapSafety(onTrash, snackbars)
@@ -299,27 +314,43 @@ private fun NearbyNameDialog(chosen: String?, deviceName: String, onSave: (Strin
 
 /**
  * Where other devices reach this one, while it listens (`read` gives it,
- * or null while there's no network they share): read again every second
+ * or null while there's none they can type): read again every second
  * while it shows, so a phone that moves from one Wi-Fi to another, or to
- * its own hotspot, shows the address that works now. Nothing while it
- * doesn't listen.
+ * its own hotspot, shows the address that works now. Without one, it says
+ * whether that's for want of a network they share or because this one
+ * gives it none they can type (`onNetwork`), as a Wi-Fi with IPv6 alone.
+ * While nearby devices can't find it (not `findable`), it says to type its
+ * address on them. Nothing while it doesn't listen.
  */
 @Composable
-internal fun ServerAddress(listening: Boolean, read: () -> String?) {
+internal fun ServerAddress(listening: Boolean, findable: Boolean = true, onNetwork: () -> Boolean = { false }, read: () -> String?) {
     if (listening) {
-        val address = rememberAddress(Unit, read)
+        val (address, networkWithoutOne) = rememberAddress(Unit) { read().let { it to (it == null && onNetwork()) } }
 
         Text(
-            if (address != null) stringResource(R.string.settings_this_device_address, address) else stringResource(R.string.settings_connect_to_wifi),
+            when {
+                address != null -> stringResource(R.string.settings_this_device_address, address)
+                networkWithoutOne -> stringResource(R.string.settings_no_address_here)
+                else -> stringResource(R.string.settings_connect_to_wifi)
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
         )
+
+        if (address != null && !findable) {
+            Text(
+                stringResource(R.string.settings_not_findable),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 
 @Composable
-private fun Heading(text: String) {
+internal fun Heading(text: String) {
     Text(
         text,
         style = MaterialTheme.typography.titleSmall,

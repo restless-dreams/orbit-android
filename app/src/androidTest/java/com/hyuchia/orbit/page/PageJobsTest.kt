@@ -43,6 +43,9 @@ class PageJobsTest {
 
     private suspend fun calledOff(page: OrbitPage): Int = evaluate(page.webView, "window.orbitHanging ? window.orbitHanging.calledOff : -1").toInt()
 
+    /** How many of the loadings called off the page has handled, with what it did about them in the same turn. */
+    private suspend fun handled(page: OrbitPage): Int = evaluate(page.webView, "window.orbitHanging ? window.orbitHanging.handled : -1").toInt()
+
     @Test
     fun aJobThatNeverEndsIsCalledOffOnThePageWhichStopsItsWorkAndGoesOn() = runBlocking {
         app.pages.work { page ->
@@ -80,9 +83,17 @@ class PageJobsTest {
                     }
                 }
 
-                // The next job is answered at once, and the one called off never is: nothing waits for it.
+                // The next job is answered at once, and the one called off never is: nothing waits for it. Once the
+                // page has handled its picture's loading stopping, and whatever that started in the same turn of its
+                // event loop has run, it has asked for nothing more: it didn't try the picture again.
                 assertTrue(withTimeout(10.seconds) { convert(page) }.contains("Lisbon"))
-                delay(1_000)
+
+                withTimeout(30.seconds) {
+                    while (handled(page) < 1) {
+                        delay(100)
+                    }
+                }
+
                 assertEquals(1, asked(page))
                 assertEquals(1, calledOff(page))
                 assertFalse(page.busy)
@@ -98,7 +109,7 @@ class PageJobsTest {
         const val NEVER_ARRIVING = """
             (() => {
               const fetching = window.fetch.bind(window);
-              window.orbitHanging = { asked: 0, calledOff: 0 };
+              window.orbitHanging = { asked: 0, calledOff: 0, handled: 0 };
               window.fetch = (input, init) => {
                 if (!String(input).includes('never-arriving')) {
                   return fetching(input, init);
@@ -109,6 +120,11 @@ class PageJobsTest {
                   init?.signal?.addEventListener('abort', () => {
                     window.orbitHanging.calledOff += 1;
                     reject(new DOMException('Called off', 'AbortError'));
+                    // A task after this one: the page's own handling of the rejection, and everything it started
+                    // in this turn, has run by then.
+                    setTimeout(() => {
+                      window.orbitHanging.handled += 1;
+                    }, 0);
                   });
                 });
               };

@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
 
 /**
  * Copies of private maps' files handed to other apps, as an idea's file
@@ -41,9 +42,21 @@ class PrivateCopies(
         }
     }
 
-    /** Keeps `copy`, a private map's file in the exports, until private maps lock. */
+    /**
+     * Keeps `copy`, a private map's file in a folder of its own, until
+     * private maps lock. One whose folder can't be marked a private map's
+     * would outlive Orbit stopped before they lock: it's deleted at once,
+     * with its folder, and refused with an [IOException], so no app is
+     * handed it.
+     */
     fun keep(copy: File) {
-        runCatching { copy.parentFile?.let { File(it, MARK).createNewFile() } }
+        val mark = copy.parentFile?.let { File(it, MARK) }
+        val marked = mark != null && runCatching { mark.createNewFile() || mark.isFile }.getOrDefault(false)
+
+        if (!marked) {
+            forgetExport(copy)
+            throw IOException("Couldn't mark a private map's copy")
+        }
 
         synchronized(kept) {
             kept += copy

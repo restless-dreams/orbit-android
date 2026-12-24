@@ -1,0 +1,12 @@
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":1,"output_index":0,"item":{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"Oaxaca in November"}}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_2","output_index":1,"content_index":0,"delta":"Día de Muertos."}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":3,"output_index":1,"item":{"id":"msg_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Día de Muertos.","annotations":[{"type":"url_citation","start_index":0,"end_index":15,"url":"https://example.org/oaxaca","title":"Día de Muertos in Oaxaca"}]}]}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_3","status":"completed","usage":{"input_tokens":30,"output_tokens":5}}}
+

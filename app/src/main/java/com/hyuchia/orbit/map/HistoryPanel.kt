@@ -36,7 +36,9 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SaveAs
 import androidx.compose.material.icons.outlined.Sync
@@ -89,6 +92,7 @@ import androidx.compose.ui.unit.dp
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.data.MapText
 import com.hyuchia.orbit.data.MapVersion
+import com.hyuchia.orbit.data.ORIGINAL_SUFFIX
 import com.hyuchia.orbit.data.VersionChanges
 import com.hyuchia.orbit.data.VersionReason
 import com.hyuchia.orbit.ui.TimeWords
@@ -135,8 +139,9 @@ fun HistoryPanel(model: MapViewModel, ui: MapUi, sheet: Boolean) {
             // Restore comes and goes in a header already its height, so the list under it stays put.
             Spacer(Modifier.height(48.dp))
 
+            // A map a newer Orbit made is only looked at, its earlier versions too: none replaces it.
             AnimatedVisibility(
-                visible = history.showing != null,
+                visible = history.showing != null && ui.restoresVersions,
                 enter = fadeIn(tween(150)) + scaleIn(spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium), initialScale = 0.6f),
                 exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.8f),
             ) {
@@ -221,7 +226,8 @@ private fun VersionList(versions: List<MapVersion>, history: HistoryUi, onShow: 
                     DayHeading(day.text())
                 }
 
-                items(dayVersions, key = { it.time }) { version ->
+                // An original and a version of the same millisecond, as an earlier release could keep them, are two rows.
+                items(dayVersions, key = { if (it.original) "${it.time}$ORIGINAL_SUFFIX" else it.time }) { version ->
                     LaunchedEffect(version.time) { onSummarize(version.time) }
                     val summary = history.summaries[version.time]
                     val unreadable = version.time in history.unreadable || summary == VersionSummary.Unreadable
@@ -427,6 +433,9 @@ private fun reasonIcon(version: MapVersion): ImageVector = when (version.reason)
     VersionReason.Elsewhere -> Icons.Outlined.Update
     VersionReason.Aside -> Icons.Outlined.SaveAs
     is VersionReason.CameIn -> Icons.Outlined.Description
+    VersionReason.Linked -> Icons.Outlined.Link
+    is VersionReason.Split -> Icons.AutoMirrored.Outlined.CallSplit
+    VersionReason.Assistant -> Icons.Outlined.AutoAwesome
     null -> if (version.original) Icons.Outlined.Description else Icons.Outlined.History
 }
 
@@ -464,6 +473,9 @@ internal fun reasonWords(reason: VersionReason?, now: Long, words: TimeWords, zo
     VersionReason.Elsewhere -> ShownText.Resource(R.string.map_history_why_elsewhere)
     VersionReason.Aside -> ShownText.Resource(R.string.map_history_why_aside)
     is VersionReason.CameIn -> reason.file?.let { ShownText.Resource(R.string.map_history_why_came_in, listOf(it)) } ?: ShownText.Resource(R.string.map_history_why_came_in_unnamed)
+    VersionReason.Linked -> ShownText.Resource(R.string.map_history_why_linked)
+    is VersionReason.Split -> ShownText.Resource(R.string.map_history_why_split, listOf(short(reason.idea)))
+    VersionReason.Assistant -> ShownText.Resource(R.string.map_history_why_assistant)
     null -> null
 }
 

@@ -27,10 +27,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.FileOpen
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.OutlinedCard
@@ -40,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.ripple
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -62,34 +68,43 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.hyuchia.orbit.R
+import com.hyuchia.orbit.assistant.revisionOf
 import com.hyuchia.orbit.container
-import com.hyuchia.orbit.data.ImportResult
 import com.hyuchia.orbit.data.MapFileTypes
 import com.hyuchia.orbit.data.MapTemplate
 import com.hyuchia.orbit.data.MapTemplates
 import com.hyuchia.orbit.data.MapText
 import com.hyuchia.orbit.data.readTemplate
+import com.hyuchia.orbit.map.AssistantStart
+import com.hyuchia.orbit.map.StartToAsk
 import com.hyuchia.orbit.rememberWords
+import com.hyuchia.orbit.theme.LocalAppSettings
 import com.hyuchia.orbit.ui.Hint
 import com.hyuchia.orbit.ui.OrbitSnackbarHost
 import com.hyuchia.orbit.ui.TitleDialog
 import com.hyuchia.orbit.ui.orbitViewModel
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 /** Ways to start a map: blank, from a template drawn by Orbit, or from a file. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NewMapScreen(onCreated: (String) -> Unit, onImported: (ImportResult) -> Unit, onBack: () -> Unit) {
+fun NewMapScreen(onCreated: (String) -> Unit, onImporting: (String) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     val container = context.container
     val model = orbitViewModel { HomeViewModel(it) }
     val scope = rememberCoroutineScope()
     val snackbars = remember { SnackbarHostState() }
     var naming by rememberSaveable { mutableStateOf(false) }
+    // The assistant makes maps once an AI is connected.
+    val assistant = LocalAppSettings.current.assistantConnections.isNotEmpty()
+    var making by rememberSaveable { mutableStateOf(false) }
 
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            scope.launch { onImported(container.importer.importFile(uri, context.contentResolver)) }
+            // Imported by the app, not this screen: made again meanwhile, as Android does while the file is read, it's
+            // imported all the same, and what it brought is said by the screen there is then.
+            onImporting(container.intake.importFile(uri))
         }
     }
 
@@ -142,6 +157,12 @@ fun NewMapScreen(onCreated: (String) -> Unit, onImported: (ImportResult) -> Unit
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
+            if (assistant) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    MakeWithAssistantCard { making = true }
+                }
+            }
+
             item(span = { GridItemSpan(maxLineSpan) }) {
                 // The two as tall as the taller, whichever's words wrap.
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
@@ -178,6 +199,35 @@ fun NewMapScreen(onCreated: (String) -> Unit, onImported: (ImportResult) -> Unit
         }
     }
 
+    if (making && assistant) {
+        MakeWithAssistantSheet(
+            onMake = { title, start ->
+                making = false
+
+                // The map, with only its center, opens at once; its panel asks the question, and the ideas fly in. The question
+                // is kept first, so Orbit stopping before it's asked doesn't lose it: the map's field offers it again.
+                model.create(title) { id ->
+                    val question = start(id)
+
+                    scope.launch {
+                        // The map as New map made it: while it's still so as the assistant first changes it, Undo sends it to the trash.
+                        val made = try {
+                            revisionOf(container.maps.read(id))
+                        } catch (unreadable: IOException) {
+                            null
+                        }
+
+                        val asked = AssistantStart(question.mapId, question.text, question.files, made)
+                        container.keptStarts.keep(id, question.text, made)
+                        container.startToAsk.value = StartToAsk(asked)
+                        onCreated(id)
+                    }
+                }
+            },
+            onDismiss = { making = false },
+        )
+    }
+
     if (naming) {
         TitleDialog(
             heading = stringResource(R.string.common_new_map),
@@ -189,6 +239,30 @@ fun NewMapScreen(onCreated: (String) -> Unit, onImported: (ImportResult) -> Unit
             },
             onDismiss = { naming = false },
         )
+    }
+}
+
+/** "Make it with the assistant": the first way to start a map once an AI is connected. */
+@Composable
+private fun MakeWithAssistantCard(onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+
+    Card(
+        onClick = onClick,
+        shape = CardShape,
+        colors = CardDefaults.cardColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer),
+        modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).background(colors.primary, MaterialShapes.Cookie9Sided.toShape()), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(26.dp))
+            }
+
+            Column(Modifier.padding(start = 16.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.assistant_make_it), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.assistant_make_it_description), style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
 

@@ -4,9 +4,17 @@
 #
 #   - the app's own (app/src/androidTest), in Orbit's process: a map loading and drawing, an idea typed on the map
 #     and saved to the map's file, a page that doesn't load, a page whose process Android stops, a job the page
-#     never finishes, and the map under the search's sheet keeping its size as the keyboard comes up;
+#     never finishes, the map under the search's sheet keeping its size as the keyboard comes up, a map studied
+#     (its cards' ideas hidden on the page, through a page that stops, a screen made again and a private map that
+#     locks), the assistant against a fake AI on the device (an answer streaming in, its changes undone, Stop, and a
+#     private map locking mid-turn), and the AI's keys under a screen lock the tests set and take off again: none
+#     made while it's locked, nor opened then on Android 15, and keys from Android 14 renewed only once it's unlocked;
 #   - from the journeys (journeys/), in a process of their own: a map's screen as Android brings it back after it
-#     stopped Orbit's process;
+#     stopped Orbit's process, a study session's answer kept as the session goes with the process, and an idea
+#     added, text typed in Edit as text and a study card answered right before it stopped, each there once; and an
+#     assistant's turn Android stops in the middle (AssistantProcessDeathJourney), against an AI the journeys serve
+#     on the device over the plain HTTP only debug builds reach, so smoke-test.sh leaves it out: its change on the
+#     map once, the turn stopped with its step, and the next question going on from it;
 #   - the crash log, which has to stay empty of Orbit's crashes.
 #
 #   scripts/device-tests.sh <debug apk> <its androidTest apk> <journeys apk> <folder for the logs and screenshots>
@@ -14,7 +22,12 @@
 # Build them with ./gradlew assembleLibreDebug assembleLibreDebugAndroidTest :journeys:assembleDebug. Debug builds
 # put in the city library beside the welcome map, which the tests leave alone. It takes an emulator or a phone on
 # Android 10 or later with a WebView that draws maps (Chromium 99 or later), and replaces the Orbit there, its maps
-# included. scripts/smoke-test.sh runs the minified release builds.
+# included; with Android 10's own WebView, too old, it fails at once: install a newer one first, as smoke-test.sh does
+# with SMOKE_WEBVIEW (CI runs both on Android 10 with Chromium 101). scripts/smoke-test.sh runs the minified release
+# builds.
+#
+# DEVICE_TESTS_LEAVE_OUT names app test classes to leave out, separated by commas, for a device where one can't pass
+# for a reason that's known (CI's Android 10 job says which and why).
 set -euo pipefail
 
 if [ $# -ne 4 ]; then
@@ -56,7 +69,13 @@ for _ in $(seq 1 150); do
     sleep 2
 done
 [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ] || fail "the device didn't finish starting"
-echo "Android $("$adb" shell getprop ro.build.version.release | tr -d '\r'), $("$adb" shell dumpsys webviewupdate | grep -m1 -oE 'Current WebView package.*' | tr -d '\r')"
+webview=$("$adb" shell dumpsys webviewupdate | grep -m1 -oE 'Current WebView package.*' | tr -d '\r')
+echo "Android $("$adb" shell getprop ro.build.version.release | tr -d '\r'), $webview"
+# The tests need maps drawn: Orbit's minimum WebView (SystemWebView.MINIMUM_CHROMIUM) or a newer one.
+chromium=$(echo "$webview" | grep -oE ', [0-9]+\.' | tr -dc '0-9')
+if [ -n "$chromium" ] && [ "$chromium" -lt 99 ]; then
+    fail "the device's WebView, Chromium $chromium, is too old to draw maps"
+fi
 "$adb" shell input keyevent KEYCODE_WAKEUP
 "$adb" shell wm dismiss-keyguard > /dev/null 2>&1 || true
 # Animations only slow the steps down.
@@ -84,9 +103,16 @@ instrument() {
     grep -q '^OK (' "$out/$name.txt"
 }
 
-instrument app-tests "$package.test/androidx.test.runner.AndroidJUnitRunner" || fail "the app's device tests failed"
-instrument process-death -e class "$package.journeys.ProcessDeathJourney" "$package.journeys/androidx.test.runner.AndroidJUnitRunner" ||
-    fail "the process death journey failed"
+leave_out=()
+
+if [ -n "${DEVICE_TESTS_LEAVE_OUT:-}" ]; then
+    echo "Leaving out $DEVICE_TESTS_LEAVE_OUT"
+    leave_out=(-e notClass "$DEVICE_TESTS_LEAVE_OUT")
+fi
+
+instrument app-tests "${leave_out[@]}" "$package.test/androidx.test.runner.AndroidJUnitRunner" || fail "the app's device tests failed"
+instrument process-death -e class "$package.journeys.ProcessDeathJourney,$package.journeys.AssistantProcessDeathJourney" \
+    "$package.journeys/androidx.test.runner.AndroidJUnitRunner" || fail "the process death journeys failed"
 
 "$adb" logcat -d > "$out/logcat.txt"
 "$adb" logcat -b crash -d > "$out/crash.txt"

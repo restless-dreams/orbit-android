@@ -16,6 +16,9 @@ import com.hyuchia.orbit.data.requireRoom
 import com.hyuchia.orbit.data.soundsFitting
 import com.hyuchia.orbit.nearby.scriptHash
 import com.hyuchia.orbit.sketch.Sketch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -23,6 +26,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -80,6 +84,14 @@ class WebPageTest {
         inside(page(markdown, media = PageMedia(folder, asTheyAre, sounds = soundsFitting(markdown, folder, asTheyAre = asTheyAre))), "sounds")
 
     private fun picture(): ByteArray = ByteArrayOutputStream().also { javax.imageio.ImageIO.write(java.awt.image.BufferedImage(16, 12, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", it) }.toByteArray()
+
+    @Test
+    fun `a map's links to other maps, its id and its anchors go into its page as they're written`() {
+        // Its page shows a link to a map as its words (web/audience.test.ts); Download gives the map as it is.
+        val markdown = "---\norbitId: k7q2m9x4fd\n---\n\n# Trip\n\n## [Flights](orbit:a000000000#x3f9k2) <!-- orbit anchor: h7q2p1 -->\n\nSee [the budget](orbit:a000000000).\n"
+
+        assertEquals(markdown, dataOf(page(markdown)).getValue("markdown").jsonPrimitive.content)
+    }
 
     @Test
     fun aPageToPrintSaysWhatItsPictureShows() {
@@ -249,23 +261,24 @@ class WebPageTest {
     @Test
     fun picturesGoInsideThePageUpToTheirBudgetInTheMapsOrderEachAsManyTimesAsItsShown() {
         val picture = picture()
-        listOf("beach.png", "tram.png", "big.png", "fado.png").forEach { File(media, it).writeBytes(picture) }
-        // Room for the beach twice and the tram, not for the big one after them; the small one after it still fits.
-        java.io.RandomAccessFile(File(media, "big.png"), "rw").use { it.setLength(1_000_000) }
+        listOf("beach.png", "tram.png", "fado.png").forEach { File(media, it).writeBytes(picture) }
+        // Room for the beach twice and the tram, not for the big one after them, of noise; the small one after it still fits.
+        val noise = java.awt.image.BufferedImage(64, 64, java.awt.image.BufferedImage.TYPE_INT_RGB).apply { (0 until 64 * 64).forEach { setRGB(it % 64, it / 64, java.util.Random(it.toLong()).nextInt()) } }
+        File(media, "big.png").writeBytes(ByteArrayOutputStream().also { javax.imageio.ImageIO.write(noise, "png", it) }.toByteArray())
         val limit = picture.size * 4L
         val markdown = "# Trip\n![Beach](media/beach.png)\n## Again\n![Beach](media/beach.png)\n## Tram\n![Tram](media/tram.png)\n" +
             "## Big\n![Big](media/big.png)\n## Fado\n![Fado](media/fado.png)\n## Sound <!-- orbit audio: media/sound-1.mp3 -->\n"
 
-        assertEquals(setOf("beach.png", "tram.png", "fado.png"), picturesFitting(markdown, folder, limit))
+        assertEquals(setOf("beach.png", "tram.png", "fado.png"), pagePlan(markdown, folder, AsTheyAreFiles.NONE, stills = null, pictureLimit = limit).pictures.keys)
 
-        val page = page(markdown, media = PageMedia(folder, pictures = picturesFitting(markdown, folder, limit)))
+        val page = page(markdown, media = PageMedia(folder, pictureLimit = limit))
         val inside = markdownIn(page)
         assertEquals(4, Regex(Regex.escape("data:image/png;base64,")).findAll(inside).count())
         // The one that stays out keeps its place in the map, and its idea shows without it.
         assertTrue(inside, inside.contains("![Big](media/big.png)"))
 
         // A map's pictures within the budget, as every map before maps took a gigabyte was, all go.
-        assertEquals(setOf("beach.png", "tram.png", "big.png", "fado.png"), picturesFitting(markdown, folder))
+        assertEquals(setOf("beach.png", "tram.png", "big.png", "fado.png"), pagePlan(markdown, folder, AsTheyAreFiles.NONE, stills = null).pictures.keys)
         assertTrue(PAGE_PICTURES_LIMIT > 90_000_000L)
     }
 
@@ -335,7 +348,115 @@ class WebPageTest {
     }
 
     @Test
+    fun aPicturesRoomInAPageIsWhatItComesToAsItGoesThoughADrawnAgainHeicComesToMoreThanItsFile() {
+        // An iPhone's HEIC, drawn again as a noisy JPEG several times its size, shown twice.
+        val heic = File("src/test/resources/live/iphone-live.heic").copyTo(File(media, "photo.heic"))
+        val jpeg = TestMedia.picture(256, 256, noise = 7)
+        val stills = FirstFrames(File(folder, "frames"), drawn = { jpeg }) { null }
+        val goes = OutgoingMedia.picture(jpeg)!!.size.toLong()
+        val markdown = "# Trip\n![One](media/photo.heic)\n## Two\n![Two](media/photo.heic)\n"
+        assertTrue("HEIC ${heic.length()}, JPEG $goes", goes > heic.length() * 2)
+
+        // A room its file would fit twice, as the page counted it, holds none of what goes: it stays out, everywhere.
+        val small = heic.length() * 2
+        assertEquals(emptyMap<String, Long>(), pagePlan(markdown, folder, AsTheyAreFiles.NONE, stills, pictureLimit = small).pictures)
+        val left = markdownIn(page(markdown, media = PageMedia(folder, stills = stills, pictureLimit = small)))
+        assertEquals(0, Regex("data:image/").findAll(left).count())
+        assertTrue(left, left.contains("![One](media/photo.heic)"))
+
+        // Room for what it comes to, once for each place it shows: it goes into both, and no more than that room is used.
+        assertEquals(mapOf("photo.heic" to goes), pagePlan(markdown, folder, AsTheyAreFiles.NONE, stills, pictureLimit = goes * 2).pictures)
+        assertEquals(emptyMap<String, Long>(), pagePlan(markdown, folder, AsTheyAreFiles.NONE, stills, pictureLimit = goes * 2 - 1).pictures)
+        val inside = markdownIn(page(markdown, media = PageMedia(folder, stills = stills, pictureLimit = goes * 2)))
+        val carried = Regex("data:image/jpeg;base64,([A-Za-z0-9+/=]+)").findAll(inside).map { Base64.getDecoder().decode(it.groupValues[1]).size.toLong() }.toList()
+        assertEquals(listOf(goes, goes), carried)
+    }
+
+    @Test
+    fun aPicturesSizeIsMeasuredAgainOnlyOnceItsFileChangesOrItGoesAsItIs() {
+        val picture = File(media, "beach.jpg").apply { writeBytes(TestMedia.picture()) }
+        val sizes = PageSizes()
+        var measured = 0
+
+        val measure = {
+            measured += 1
+            picture.length()
+        }
+
+        // Planned again as the map changes, the same file is measured once.
+        assertEquals(picture.length(), sizes.of(picture, AsTheyAreFiles.NONE, measure))
+        assertEquals(picture.length(), sizes.of(picture, AsTheyAreFiles.NONE, measure))
+        assertEquals(1, measured)
+
+        // Written again, it's measured again.
+        picture.writeBytes(TestMedia.picture(64, 64, noise = 2))
+        assertEquals(picture.length(), sizes.of(picture, AsTheyAreFiles.NONE, measure))
+        assertEquals(2, measured)
+
+        // Chosen to go as it is, it comes to what it is: measured again.
+        sizes.of(picture, chosenAsTheyAreIn(folder, "beach.jpg"), measure)
+        assertEquals(3, measured)
+
+        // A plan made with what was kept is the plan made without it.
+        val markdown = "# Trip\n- Beach ![](media/beach.jpg)\n"
+        val kept = PageSizes()
+        assertEquals(pagePlan(markdown, folder, AsTheyAreFiles.NONE, stills = null).pictures, pagePlan(markdown, folder, AsTheyAreFiles.NONE, stills = null, sizes = kept).pictures)
+        assertEquals(pagePlan(markdown, folder, AsTheyAreFiles.NONE, stills = null).pictures, pagePlan(markdown, folder, AsTheyAreFiles.NONE, stills = null, sizes = kept).pictures)
+    }
+
+    @Test
+    fun aPagesPlanStopsAtTheNextPictureOnceItsCancelled() {
+        listOf("one.jpg", "two.jpg", "three.jpg").forEach { File(media, it).writeBytes(TestMedia.picture()) }
+        val markdown = "# Trip\n- One ![](media/one.jpg)\n- Two ![](media/two.jpg)\n- Three ![](media/three.jpg)\n"
+        val job = Job()
+        var measured = 0
+
+        // The map changed as the first picture was measured: the plan for the map as it was stops there.
+        assertThrows(CancellationException::class.java) {
+            picturesFitting(markdown, folder, goingOn = { job.ensureActive() }) {
+                measured += 1
+                job.cancel()
+                1L
+            }
+        }
+
+        assertEquals(1, measured)
+    }
+
+    @Test
+    fun aLivePhotosMotionStaysOutWithItsPictureAndTakesNoneOfTheMotionsRoom() {
+        // The lake's picture is far bigger than the pier's, and past the room the page has for pictures, which takes the pier's.
+        File(media, "picture-1.jpg").writeBytes(TestMedia.picture(128, 128, noise = 3))
+        File(media, "picture-2.jpg").writeBytes(TestMedia.picture())
+        File(media, "picture-1-motion.mp4").writeBytes(memo())
+        File(media, "picture-2-motion.mp4").writeBytes(memo())
+        val markdown = """
+            # Trip
+            - Lake <!-- orbit image: { src: media/picture-1.jpg, motion: media/picture-1-motion.mp4 } -->
+            - Pier <!-- orbit image: { src: media/picture-2.jpg, motion: media/picture-2-motion.mp4 } -->
+        """.trimIndent()
+        val room = OutgoingMedia.of(File(media, "picture-2.jpg"))!!.size
+
+        // The lake's motion stays out with its picture: the pier's goes, though the lake comes first and there's room for one.
+        val plan = pagePlan(markdown, folder, AsTheyAreFiles.NONE, stills = null, pictureLimit = room)
+        assertEquals(setOf("picture-2.jpg"), plan.pictures.keys)
+        assertEquals(listOf("picture-2-motion.mp4"), plan.motions.map { it.name })
+        assertEquals(listOf("picture-2-motion.mp4"), motionsFitting(markdown, folder, limit = memo().size.toLong(), stills = setOf("picture-2")).map { it.name })
+
+        // Written from that plan, or handed every motion, a page carries the pier's motion alone.
+        val planned = PageMedia(folder, pictures = plan.pictures, motions = plan.motions)
+        assertEquals(setOf("media/picture-2-motion.mp4"), inside(page(markdown, media = planned), "motions").keys)
+        val handed = PageMedia(folder, motions = motionsFitting(markdown, folder), pictureLimit = room)
+        assertEquals(setOf("media/picture-2-motion.mp4"), inside(page(markdown, media = handed), "motions").keys)
+
+        // Paper plays nothing.
+        assertEquals(emptyList<String>(), pagePlan(markdown, folder, AsTheyAreFiles.NONE, stills = null, plays = false).motions.map { it.name })
+    }
+
+    @Test
     fun liveMotionsGoInsideThePageWithoutWhatTheirFilesSayBeyondThem() {
+        File(media, "picture-1.jpg").writeBytes(TestMedia.picture())
+        File(media, "picture-2.jpg").writeBytes(TestMedia.picture())
         File(media, "picture-1-motion.mp4").writeBytes(memo())
         File(media, "picture-2-motion.mp4").writeBytes(TestMedia.movie(300))
         val markdown = """
@@ -403,7 +524,7 @@ class WebPageTest {
 
         // Each of its 300 places carries it as it goes, cleaned, in Base64: the page makes room for that, and no more.
         val withPictures = mostOf(markdown, PageMedia(folder))
-        val without = mostOf(markdown, PageMedia(folder, pictures = emptySet()))
+        val without = mostOf(markdown, PageMedia(folder, pictures = emptyMap()))
         assertEquals(300L * cleaned * 4 / 3, withPictures - without)
     }
 
@@ -419,8 +540,11 @@ class WebPageTest {
         // Never read whole, which memory can't hold: it can't go clean, so it stays out, and the page is written without it.
         assertTrue(markdownIn(page(markdown, media = PageMedia(folder))).contains("![Big](media/sketch-big.svg)"))
 
-        // Chosen to go as it is, all of it: the page makes room for that before writing any of it, and without the room starts nowhere.
-        val chosen = PageMedia(folder, asTheyAre = chosenAsTheyAreIn(folder, "sketch-big.svg"))
+        // Chosen to go as it is, past a page's room for pictures, it stays out too.
+        assertTrue(markdownIn(page(markdown, media = PageMedia(folder, asTheyAre = chosenAsTheyAreIn(folder, "sketch-big.svg")))).contains("![Big](media/sketch-big.svg)"))
+
+        // With room for all of it: the page makes room for that before writing any of it, and without the room starts nowhere.
+        val chosen = PageMedia(folder, asTheyAre = chosenAsTheyAreIn(folder, "sketch-big.svg"), pictureLimit = Long.MAX_VALUE)
         val none = ByteArrayOutputStream()
         var most = 0L
 
@@ -536,13 +660,18 @@ class WebPageTest {
 
     private val frames = ByteArray(200) { (it * 11).toByte() }
 
+    /** Where a memo's frames are, as its sample table says: one chunk at 32, after its type and its media data's header, of one sample, all of them. */
+    private val soundTable: ByteArray
+        get() = box("stbl", box("stsc", full(int(1), int(1), int(1), int(1))), box("stsz", full(int(frames.size), int(1))), box("stco", full(int(1), int(32))))
+
     /** A voice memo as a phone records it: AAC in MP4, when it was recorded in its headers, where in `udta`, and the phone's Android in its keys. */
     private fun memo(): ByteArray = box("ftyp", text("mp42"), int(0), text("isommp42")) +
         box("mdat", frames) +
         box(
             "moov",
             header("mvhd"),
-            box("trak", header("tkhd"), box("mdia", header("mdhd"), box("hdlr", full(int(0), text("soun"), ByteArray(12), text("SoundHandle\u0000"))))),
+            // Its one chunk of one sample, the frames, right after the media data's header.
+            box("trak", header("tkhd"), box("mdia", header("mdhd"), box("hdlr", full(int(0), text("soun"), ByteArray(12), text("SoundHandle\u0000"))), box("minf", soundTable))),
             box("udta", box("©xyz", text(place))),
             box("meta", full(box("hdlr", full(int(0), text("mdta"), ByteArray(13))), box("keys", full(int(1), int(27), text("mdta"), text("com.android.version"))))),
         )

@@ -8,6 +8,11 @@
     </plurals>
     <!-- A map was moved to the trash; Undo brings it back. %1$s is its title. -->
     <string name="home_deleted_map">Deleted “%1$s”</string>
+    <!-- Several maps were moved to the trash at once, as an Undo of the assistant's that made them; Undo brings them all back. Never fewer than 2. -->
+    <plurals name="home_deleted_maps">
+        <item quantity="one">Deleted %1$d map</item>
+        <item quantity="other">Deleted %1$d maps</item>
+    </plurals>
     <!-- A map Orbit couldn't move to the trash (storage that fails, say), from its card or its own screen: it's still among the maps, as it was. %1$s is its title, or a locked private map's cover. -->
     <string name="home_map_not_deleted">Orbit couldn’t delete “%1$s”. It’s still in your maps.</string>
     <!-- The same, for a locked private map without a cover, which isn't named. -->

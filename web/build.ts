@@ -19,12 +19,18 @@
 // the script from an address of its own (RELEASE.md, "The Cast receiver"),
 // and as one file with its script inside, orbit-cast-receiver.html.
 //
+// And Orbit's map tools as the app offers them to the AI people connect,
+// into app/src/main/assets/map/map-tools.json (map-tool-catalog.ts): their
+// definitions and how to use them, which the app reads without a page.
+//
 // And one of each message between the app and the pages, from
 // protocol-examples.ts, into the app's tests
 // (app/src/test/resources/page-protocol.json).
 import { join } from 'node:path';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parse } from 'acorn';
+import type { createMapTools } from '@restless-dreams/orbit';
+import { mapToolCatalogJson } from './map-tool-catalog';
 import { orbitBuild, orbitPath } from './orbit-build';
 import { protocolExamples } from './protocol-examples';
 import { ENGLISH_WORDS } from './words';
@@ -36,8 +42,10 @@ const receiver = join(import.meta.dir, 'dist/cast-receiver');
 // The Orbit the pages are built with: the about screen names it, and the receiver tells phones.
 const { version } = JSON.parse(readFileSync(join(orbitPath, 'package.json'), 'utf8')) as { version: string };
 const commit = Bun.spawnSync(['git', '-C', orbitPath, 'rev-parse', '--short', 'HEAD']).stdout.toString().trim();
-// The newest map format that Orbit reads, which the app's folder records say it reads (MAP_FORMAT, held to it by a test).
-const { SUPPORTED_SCHEMA_VERSION: format } = await import(orbitEntry) as { SUPPORTED_SCHEMA_VERSION: number };
+// The newest map format that Orbit reads, which the app's folder records say it reads (MAP_FORMAT, held to it by a test),
+// and its map tools.
+const orbit = await import(orbitEntry) as { SUPPORTED_SCHEMA_VERSION: number; createMapTools: typeof createMapTools };
+const format = orbit.SUPPORTED_SCHEMA_VERSION;
 
 /**
  * The newest JavaScript the bundles may be written in: WebViews from
@@ -121,11 +129,13 @@ if (/<\/?script/i.test(receiverScript)) {
 writeFileSync(join(receiver, 'orbit-cast-receiver.html'), waitingInEnglish.replace('<!-- scripts -->', () => `${castFramework}\n<script type="module">${receiverScript}</script>`));
 
 writeFileSync(join(import.meta.dir, '../app/src/main/assets/map/orbit.json'), `${JSON.stringify({ version, commit, format })}\n`);
-writeFileSync(join(import.meta.dir, '../app/src/test/resources/page-protocol.json'), protocolExamples());
+writeFileSync(join(assets, 'map-tools.json'), mapToolCatalogJson(orbit.createMapTools));
+writeFileSync(join(import.meta.dir, '../app/src/test/resources/page-protocol.json'), protocolExamples(orbit));
 const kilobytes = (size: number) => `${(size / 1024).toFixed(0)} KB`;
 console.log(`From Orbit ${version} at ${orbitPath}:`);
 console.log(`  app/src/main/assets/map/bridge.js (${kilobytes(sizes.bridge)}), audience.js (${kilobytes(sizes.audience)}) and audience.html`);
 console.log(`  app/src/main/assets/map/web-page.js (${kilobytes(sizes.webPage)}) and web-page.html`);
 console.log(`  app/src/main/assets/map/browser.js (${kilobytes(sizes.browser)}), browser.html and join.html`);
 console.log(`  web/dist/cast-receiver/index.html and receiver.js (${kilobytes(sizes.receiver)}), and both as orbit-cast-receiver.html`);
+console.log('  app/src/main/assets/map/map-tools.json');
 console.log('  app/src/test/resources/page-protocol.json');

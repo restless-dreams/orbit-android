@@ -1,8 +1,20 @@
 package com.hyuchia.orbit.map
 
 import androidx.compose.material3.DividerDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.hyuchia.orbit.map.ToolbarAction.Assistant
+import com.hyuchia.orbit.map.ToolbarAction.Details
+import com.hyuchia.orbit.map.ToolbarAction.Edit
+import com.hyuchia.orbit.map.ToolbarAction.FollowLink
+import com.hyuchia.orbit.map.ToolbarAction.Media
+import com.hyuchia.orbit.map.ToolbarAction.Outline
+import com.hyuchia.orbit.map.ToolbarAction.Search
+import com.hyuchia.orbit.map.ToolbarAction.Sound
+import com.hyuchia.orbit.map.ToolbarAction.Style
+import com.hyuchia.orbit.map.ToolbarAction.View
 import com.hyuchia.orbit.ui.MinimumMapWidth
 import com.hyuchia.orbit.ui.WideScreen
 import com.hyuchia.orbit.ui.isShort
@@ -13,11 +25,36 @@ internal val SidePanelWidth = 380.dp
 /** The map's text, beside the map, is wider than a panel by up to this much, as far as the map keeps its width ([MapLayout.sourceWidth]). */
 internal val SourceExtraWidth = 80.dp
 
-/** Under this width the toolbar leaves out Style and layout, which moves into the map's menu, so the idea's buttons fit. */
-private val RoomForStyle = 400.dp
-
-/** A button in the toolbar takes this much of its width. */
+/** A button in the toolbar takes this much of its length, its menu's (⋮) too, and so does one in the top bar. */
 private val ToolbarButtonWidth = 48.dp
+
+/** Material's floating toolbar keeps this much room inside its ends, both together. */
+private val ToolbarPadding = 16.dp
+
+/** The + after the toolbar takes this much of its length, with the gap before it: the smallest of Material's sizes for it, as it is while the toolbar is open. */
+private val ToolbarAddLength = 64.dp
+
+/** The line between the map's tools and the idea's buttons, with the room at its sides. */
+private val ToolbarDividerWidth = DividerDefaults.Thickness + 12.dp
+
+/** The toolbar keeps at least this far from the ends of the map's edge it floats over. */
+private val ToolbarEdge = 4.dp
+
+/** The top bar's room at its ends, both together, outside Back and the map's menu. */
+private val TopBarPadding = 8.dp
+
+/**
+ * What a short screen's top bar holds besides the idea's buttons, Present
+ * aside: Back, Undo and the map's menu. Redo, once something's undone, and
+ * the TV being cast to take from the breadcrumbs' room ([BreadcrumbsLeast]).
+ */
+private val TopBarButtons = ToolbarButtonWidth * 3
+
+/** Present, with its name, at its longest in the app's languages (Apresentar). */
+private val LabeledPresentLength = 160.dp
+
+/** On a short screen the way to the idea, in the top bar's title, keeps at least this much room. */
+private val BreadcrumbsLeast = 96.dp
 
 /** From this width the top bar's Present button says its name, and the bar has room for Redo and the lock ([MapLayout.roomyTopBar]). */
 private val LabeledPresentWidth = 600.dp
@@ -36,6 +73,15 @@ internal data class MapLayout(
 
     /** Style and layout has a button in the toolbar, rather than a place in the map's menu. */
     val styleInToolbar: Boolean,
+
+    /**
+     * The toolbar's buttons that wait in its menu (⋮), for want of room for
+     * them all: the rail's, on a short screen. None while they all fit.
+     */
+    val toolbarMenu: Set<ToolbarAction>,
+
+    /** On a short screen, the idea's buttons that wait in the map's menu, for want of room for them in the top bar. */
+    val topBarMenu: Set<ToolbarAction>,
 
     /** A sheet that stops halfway over the map lifts the map into the room above it. */
     val lifted: Boolean,
@@ -88,14 +134,81 @@ internal data class MapLayout(
 )
 
 /**
+ * A button the map's toolbar can hold, in the toolbar's order: the map's
+ * tools, then the idea in focus's own.
+ */
+internal enum class ToolbarAction {
+    Outline,
+    Search,
+
+    /** The orbit, or the whole map: whichever the map isn't showing. */
+    View,
+
+    Style,
+    Assistant,
+
+    /** Where the idea's link to another map goes. */
+    FollowLink,
+
+    /** Its picture, or its video. */
+    Media,
+
+    Sound,
+    Details,
+    Edit,
+}
+
+/**
+ * What gives way first where the toolbar can't hold every button. Style and
+ * layout goes first, to the map's menu: it changes how the map looks, not
+ * where you are on it. The map's tools go before the idea's own buttons, as
+ * the idea in focus is what's being looked at: the assistant first, which
+ * every idea's long-press menu asks too, then the overview and the outline.
+ * Of the idea's buttons, its sound goes first, which its long-press menu and
+ * the small player play too; then its link, which its details follow too;
+ * then what it holds, which a tap on what its planet shows opens; then its
+ * picture. Search, the way to anything on the map, and the idea's editor
+ * stay to the last.
+ */
+private val GivingWay = listOf(Style, Assistant, View, Outline, Sound, FollowLink, Details, Media, Search, Edit)
+
+/**
+ * What the system's bars and cutouts take of the window's edges, which the
+ * map reaches under: its toolbar, its rail and its top bar keep clear of
+ * them. `sides` is the left and the right together.
+ */
+internal data class WindowBars(val top: Dp = 0.dp, val bottom: Dp = 0.dp, val sides: Dp = 0.dp)
+
+/**
+ * Which of `buttons` wait in a menu, for want of room for them all in
+ * `room`: none where they fit, or else the first to give way ([GivingWay]),
+ * as many as leave room for the rest, and for the menu's own button where
+ * one comes with it (`menuButton`; the top bar has its menu already).
+ */
+internal fun givingWay(buttons: List<ToolbarAction>, room: Dp, menuButton: Boolean = true): Set<ToolbarAction> {
+    val fits = (room / ToolbarButtonWidth).toInt().coerceAtLeast(0)
+
+    if (buttons.size <= fits) {
+        return emptySet()
+    }
+
+    val kept = (fits - if (menuButton) 1 else 0).coerceAtLeast(0)
+    return buttons.sortedBy(GivingWay::indexOf).take(buttons.size - kept).toSet()
+}
+
+/**
  * The map screen's layout on a screen `width` by `height`, with what `ui`
  * has open, and whether a sheet or dialog with a field of its own is open
- * over the map (`fieldOver`: an idea's icon being picked, the map's tags).
+ * over the map (`fieldOver`: an idea's icon being picked, the map's tags),
+ * whether the toolbar has the assistant's button (`assistant`), and what the
+ * system's `bars` take of the window's edges.
  * What stands beside the map leaves it at least a phone's width
  * ([MinimumMapWidth]), and the toolbar, which floats over the map, fits the
- * map's width beside it rather than the screen's.
+ * map's width beside it rather than the screen's: what doesn't fit waits in
+ * its menu ([MapLayout.toolbarMenu]).
  */
-internal fun mapLayout(width: Dp, height: Dp, ui: MapUi, fieldOver: Boolean): MapLayout {
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun mapLayout(width: Dp, height: Dp, ui: MapUi, fieldOver: Boolean, assistant: Boolean = false, bars: WindowBars = WindowBars()): MapLayout {
     val short = isShort(height)
     val divider = DividerDefaults.Thickness
     val wide = width >= WideScreen || (width > height && width - SidePanelWidth - divider >= MinimumMapWidth)
@@ -110,17 +223,45 @@ internal fun mapLayout(width: Dp, height: Dp, ui: MapUi, fieldOver: Boolean): Ma
         else -> 0.dp
     }
 
-    // A map with pictures or videos keeps room for the button that shows them, whichever idea is in focus,
-    // so Style and layout doesn't come and go as the map is flown through.
-    val styleRoom = RoomForStyle + (if (ui.hasMedia) ToolbarButtonWidth else 0.dp) + (if (ui.hasSounds) ToolbarButtonWidth else 0.dp)
+    // The toolbar keeps room for every button an idea in focus has on this map, whichever is in focus, so none comes and
+    // goes from it as the map is flown through: a link's where one idea links to another map, a picture's where one has a
+    // picture or a video, a sound's where one has a sound. What an idea holds counts on every map, as most ideas hold a note.
+    val changeable = ui.readOnly == null
+    val tools = listOfNotNull(Outline, Search, View, Assistant.takeIf { assistant })
+    val ideaButtons = listOfNotNull(FollowLink.takeIf { ui.hasMapLinks }, Media.takeIf { ui.hasMedia }, Sound.takeIf { ui.hasSounds }, Details, Edit.takeIf { changeable })
 
-    // Nothing is open over the map but an idea's menu, or a panel lifts the map to keep its idea in view.
-    val panelMakesRoom = ui.panel == null || ui.panel is Panel.Menu || ui.panel.liftsMap()
+    // A map that can only be looked at has no + after its toolbar.
+    val frame = ToolbarEdge * 2 + ToolbarPadding + if (changeable) ToolbarAddLength else 0.dp
+    val toolbarRoom = width - beside - bars.sides - frame
+
+    // Style and layout stays in the toolbar only where every other button fits beside it, as an idea's buttons do.
+    val styleInToolbar = !short && givingWay(tools + Style + ideaButtons, toolbarRoom - ToolbarDividerWidth).isEmpty()
+
+    val toolbarMenu = when {
+        // The rail holds the map's tools alone, under the top bar.
+        short -> givingWay(tools, height - bars.top - TopAppBarDefaults.TopAppBarExpandedHeight - bars.bottom - frame)
+        styleInToolbar -> emptySet()
+        ui.focused -> givingWay(tools + ideaButtons, toolbarRoom - ToolbarDividerWidth)
+
+        // The whole map has no idea in focus, and its toolbar holds only the map's tools.
+        else -> givingWay(tools, toolbarRoom)
+    }
+
+    // A short screen's top bar has the idea's buttons, which wait in the map's menu where they'd crowd out the way to the idea.
+    val present = if (width >= LabeledPresentWidth) LabeledPresentLength else ToolbarButtonWidth
+    val topBarRoom = width - bars.sides - TopBarPadding - TopBarButtons - present - ToolbarDividerWidth - BreadcrumbsLeast
+    val topBarMenu = if (short) givingWay(ideaButtons, topBarRoom, menuButton = false) else emptySet()
+
+    // Nothing is open over the map but an idea's menu, or a panel lifts the map to keep its idea in view; the assistant's
+    // keyboard is its own field's, which it keeps above the keyboard itself.
+    val panelMakesRoom = ui.panel == null || ui.panel is Panel.Menu || ui.panel.liftsMap() && ui.panel !is Panel.Assistant
 
     return MapLayout(
         short = short,
         wide = wide,
-        styleInToolbar = width - beside >= styleRoom && !short,
+        styleInToolbar = styleInToolbar,
+        toolbarMenu = toolbarMenu,
+        topBarMenu = topBarMenu,
         lifted = !wide && ui.panel.liftsMap(),
         roomForKeyboard = panelMakesRoom && ui.source == null && !ui.sketching && !fieldOver,
         sourceBeside = sourceBeside,
@@ -151,11 +292,11 @@ internal fun keyboardElsewhere(before: Boolean, roomForKeyboard: Boolean, keyboa
 
 /** Sheets that stop halfway over the map, with the map lifted into the space above them. */
 internal fun Panel?.liftsMap(): Boolean =
-    this is Panel.Editor || this is Panel.Details || this is Panel.Outline || this is Panel.Style || this is Panel.History
+    this is Panel.Editor || this is Panel.Details || this is Panel.Outline || this is Panel.Style || this is Panel.History || this is Panel.Assistant
 
 /** Panels that sit beside the map on wide screens; menus and exports stay over it. */
 internal fun Panel?.showsBeside(): Boolean =
-    this is Panel.Outline || this is Panel.Editor || this is Panel.Details || this is Panel.Search || this is Panel.Style || this is Panel.History
+    this is Panel.Outline || this is Panel.Editor || this is Panel.Details || this is Panel.Search || this is Panel.Style || this is Panel.History || this is Panel.Assistant
 
 /**
  * How far messages keep from the map screen's end, to sit over the map: what's

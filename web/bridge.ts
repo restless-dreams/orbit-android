@@ -13,6 +13,7 @@
  * says itself (see words.ts). Orbit's own words follow the page's `lang`.
  */
 import {
+  createMapTools,
   createOrbitMap,
   exportOPML,
   getNodePath,
@@ -28,6 +29,7 @@ import type {
   OrbitDocumentOptions,
   OrbitFile,
   OrbitInsets,
+  OrbitMapTools,
   OrbitNewNode,
   OrbitNode,
   OrbitNodeInput,
@@ -37,11 +39,15 @@ import type {
   OrbitViewMode,
 } from '@restless-dreams/orbit';
 import { attempt, changeable, refused } from './changing';
+import { anchorFor, findFragment, ideaAt, keptLinks, linkedId, linkTarget, named, ORBIT_ID, withoutTakenAnchors } from './map-links';
+import type { LinkEdit, Linked } from './map-links';
 import type { Lock } from './changing';
 import { mergeAttributes, readGoal, stepGoal } from './goal';
 import { aboutAppSettings, automaticRings, knownStyle, nodeTypeFor, nodeTypes, refreshRings, tagsOf, themeOption, withAutomaticRings, withTags } from './look';
 import type { AppTheme } from './look';
 import { editedMap } from './map-edits';
+import { ANOTHER_MAP, carry, changesMap, LOCKED, needing, PRESENTED, READ_FROM_VERSION, refusedCall, toolOnText, tryCall, VERSION_ON_SHOW, withRenames, wouldCarry } from './map-tools';
+import type { Carried, ToolAnswer, ToolCall } from './map-tools';
 import { MEDIA_KEYS, mergedMedia, stillOnto } from './media';
 import { importFile } from './other-apps';
 import { reportErrors } from './page-errors';
@@ -49,6 +55,8 @@ import { caughtIdea, mapFromText, pastedIdeas, pastedText } from './paste';
 import { readingOf } from './reading';
 import type { Reading } from './reading';
 import { renamings } from './renaming';
+import { splitOf } from './split';
+import type { Split, SplitRequest } from './split';
 import type { Renamed } from './renaming';
 import { study } from './study';
 import type { StudyCommand } from './study';
@@ -206,7 +214,7 @@ interface SnapshotJob {
  */
 export type Command =
   | { type: 'language'; words: Partial<PageWords> }
-  | { type: 'load'; markdown: string; theme: AppTheme; settings: MapSettings; insets?: OrbitInsets | null; baseUrl?: string | null; focus?: string | null; view?: OrbitViewMode | null; mapId?: string | null; revision?: number }
+  | { type: 'load'; markdown: string; theme: AppTheme; settings: MapSettings; insets?: OrbitInsets | null; baseUrl?: string | null; focus?: string | null; view?: OrbitViewMode | null; mapId?: string | null; revision?: number; fragment?: string | null; place?: IdeaPlace | null }
   | { type: 'insets'; insets: OrbitInsets; glide?: boolean }
   | { type: 'unload' }
   | { type: 'theme'; theme: AppTheme }
@@ -227,7 +235,7 @@ export type Command =
   | { type: 'view'; mode: OrbitViewMode }
   | { type: 'zoom'; factor: number }
   | { type: 'fit' }
-  | { type: 'restore'; markdown: string; revision?: number }
+  | { type: 'restore'; markdown: string; revision?: number; keep?: KeepLinks | null }
   | { type: 'preview'; markdown: string; editable: boolean }
   | { type: 'source'; text: string }
   | { type: 'options'; options: MapOptions }
@@ -238,7 +246,12 @@ export type Command =
   | { type: 'check'; job: number; text: string }
   | { type: 'importFile'; job: number; data: string; name: string | null }
   | { type: 'addIdeas'; job: number; markdown: string; text: string; parentId: string | null; baseUrl?: string | null }
-  | { type: 'editMap'; job: number; markdown: string; title: string | null; tags: string[] | null }
+  | { type: 'editMap'; job: number; markdown: string; title: string | null; tags: string[] | null; link?: LinkEdit | null }
+  | ({ type: 'link'; job: number } & LinkEdit)
+  | { type: 'keepLinks'; job: number; markdown: string; from: string[] }
+  | { type: 'find'; job: number; fragment: string }
+  | ({ type: 'planSplit'; job: number } & SplitRequest)
+  | { type: 'split'; job: number; forget?: boolean }
   | { type: 'copy'; job: number; id: string }
   | { type: 'paste'; job: number; parentId: string; text: string }
   | { type: 'dropOver'; x: number; y: number }
@@ -246,6 +259,8 @@ export type Command =
   | { type: 'dropAt'; job: number; x: number; y: number }
   | { type: 'addNodes'; job: number; parentId: string; nodes: Record<string, unknown>[] }
   | { type: 'mapFromText'; job: number; text: string; subject: string | null }
+  | ({ type: 'tool'; job: number; mapId: string; unchangeable: string | null; allowed: string[]; trial: boolean } & ToolCall)
+  | ({ type: 'mapTool'; job: number; markdown: string; allowed: string[] } & ToolCall)
   | { type: 'cancel'; job: number }
   | { type: 'spotlight'; id: string; insets: OrbitInsets; share: number | null }
   | { type: 'endSpotlight' }
@@ -257,8 +272,9 @@ type Job = Extract<Command, { job: number }>;
 /** What the page tells the app (`MapMessage` in the app's page/): protocol-examples.ts has one of each, which the app's tests read. */
 export type Message =
   | { type: 'hello' }
-  | { type: 'ready'; state: MapState }
-  | { type: 'saved'; kind: string; markdown: string; state: MapState; added: string | null; renamed: Renamed | null; removed: string | null; revision: number }
+  | { type: 'ready'; state: MapState; fragment?: FoundFragment; place?: { id: string | null } }
+  | { type: 'kept'; step: number }
+  | { type: 'saved'; kind: string; markdown: string; state: MapState; added: string | null; renamed: Renamed | null; removed: string | null; revision: number; kept?: number }
   | { type: 'state'; state: MapState }
   | { type: 'focus'; path: string[]; mode: OrbitViewMode }
   | { type: 'context'; id: string; x: number; y: number }
@@ -298,6 +314,47 @@ interface Spotlight {
 
 /** What Ctrl+C, Ctrl+X and Ctrl+V ask the app for: it has the clipboard. */
 type ClipboardAction = 'copy' | 'cut' | 'paste';
+
+/**
+ * Earlier text of the map coming back with `restore` keeps the anchors and
+ * the link id the map had: in `from`, the map as it was, and as it was before
+ * restores still waiting to be kept, the latest first; the ideas undo or redo
+ * renames, by their Orbit ids (`renames`, from the earlier text's to the
+ * restored one's); and the app's count of its restores, `step`, which the
+ * answer says: a save of kind `kept`, or `kept` when nothing needed putting
+ * back, or the map can't be changed.
+ */
+interface KeepLinks {
+  from: string[];
+  renames?: Record<string, string> | null;
+  step: number;
+}
+
+/** The idea a link's fragment named as the map opened (its Orbit id), or null when the map has none it names. */
+interface FoundFragment {
+  fragment: string;
+  id: string | null;
+}
+
+/**
+ * An idea to open the map at by its place, as the app's light reading has
+ * it, for a link to this map followed back to the idea that holds it: its
+ * place among its parent's ideas at each level from the center's, and its
+ * name there, which it still has to have.
+ */
+interface IdeaPlace {
+  path: number[];
+  name: string;
+}
+
+/**
+ * A split worked out on the map on screen (`planSplit`), until the app asks
+ * for it (`split`): made only on the map as it was then, `before`.
+ */
+let plannedSplit: { before: string; split: Split; id: string } | null = null;
+
+/** Whether the split last asked for was made, until the next is worked out: what a `split` that forgets one answers. */
+let splitMade = false;
 
 declare global {
   interface Window {
@@ -356,6 +413,17 @@ let draggedOut = false;
  * keeps it by that id).
  */
 let typingInto: string | null = null;
+/**
+ * Orbit's map tools on the map on the page, for the assistant (`tool`): made
+ * once for each map loaded, so the ids its calls renamed or removed still
+ * find their ideas, or say what came of them, in the calls after.
+ */
+let mapTools: OrbitMapTools | null = null;
+/** The ids `mapTools`' calls renamed on the map loaded, from the old to the new: a fresh copy, to try a call on, follows them as they do. */
+const toolRenames = new Map<string, string>();
+
+/** The kind of save a call of the assistant's makes: one step to undo for each. */
+const ASSISTANT_KIND = 'assistant';
 
 const post = (message: Message): void => {
   window.orbitNative?.postMessage(JSON.stringify(currentMap === null ? message : { ...message, map: currentMap }));
@@ -557,6 +625,273 @@ const postSaved = (kind: string, node: OrbitNode | null = null): void => {
   }
 };
 
+/**
+ * Says the map's text after a restore put back its anchors and link id
+ * (`kept`, the restore's `step`), for the app to save: not a change of its
+ * own to undo.
+ */
+const postKept = (step: number): void => {
+  const state = map ? stateOf(map) : null;
+
+  if (map && state && canChange()) {
+    post({ type: 'saved', kind: 'kept', markdown: map.toMarkdown(), state, added: null, renamed: null, removed: null, revision, kept: step });
+  } else {
+    post({ type: 'kept', step });
+  }
+};
+
+/**
+ * `markdown`, a map's text no screen shows (an Update from a zip, the folder's
+ * version), with the anchors and link id `from`, the map as it was, gave ideas
+ * still there, as orbit-md; null when nothing needs putting back, or Orbit can
+ * only show the map.
+ */
+const keepLinks = (markdown: string, from: string[]): { markdown: string | null } => {
+  const parsed = parse(markdown);
+
+  if (readingOf(parsed, markdown).lock !== null) {
+    return { markdown: null };
+  }
+
+  const kept = keptLinks(parsed, from.map(parse));
+  return { markdown: kept ? serializeOrbitMarkdown(kept) : null };
+};
+
+/**
+ * Gives the map on the page a link's id and its idea an anchor, as a link to
+ * it is made from the app (`link`): one change, saved as `link`, which the
+ * app doesn't make a step to undo. The anchor merges into the idea's
+ * attributes, and an idea with one keeps it.
+ */
+const link = (renderer: OrbitSVGRenderer, edit: LinkEdit): Linked => {
+  const current = renderer.getDocument();
+
+  if (!current || !canChange()) {
+    throw new Error('This map can\'t be changed');
+  }
+
+  let anchor: string | null = null;
+  let orbitId: string | null = null;
+  let changed = false;
+  batching = true;
+
+  try {
+    if (edit.path !== null || edit.id) {
+      const node = linkTarget(current.root, edit);
+
+      if (!node || (edit.name !== null && !named(node, edit.name))) {
+        return { orbitId: null, anchor: null, refused: 'idea' };
+      }
+
+      const chosen = anchorFor(current.root, node, edit.anchor);
+      anchor = chosen.anchor;
+
+      if (chosen.isNew) {
+        renderer.updateNode(node.id, { attrs: mergeAttributes(node.attrs, { anchor }) });
+        changed = true;
+      }
+    }
+
+    const document = renderer.getDocument();
+    orbitId = linkedId(document?.extra?.[ORBIT_ID], edit);
+
+    if (orbitId !== null && document && document.extra?.[ORBIT_ID] !== orbitId) {
+      renderer.render({ ...document, extra: { ...document.extra, [ORBIT_ID]: orbitId } });
+      changed = true;
+    }
+  } finally {
+    batching = false;
+  }
+
+  if (changed) {
+    postSaved('link');
+  }
+
+  return { orbitId, anchor, refused: null };
+};
+
+/**
+ * Works out the split of an idea's branch into a map of its own on the map
+ * on screen (see `splitOf`), without changing it: the new map's text, for
+ * the app to write first, and how many ideas go with the idea; or why it
+ * can't be made, as `refused`: `idea`, `center` or `leaf`, or `locked` on a
+ * map that can't be changed now.
+ */
+const planSplit = (renderer: OrbitSVGRenderer, request: SplitRequest): { markdown: string | null; count: number; refused: string | null } => {
+  const current = renderer.getDocument();
+  plannedSplit = null;
+  splitMade = false;
+
+  if (!current || !editable()) {
+    return { markdown: null, count: 0, refused: 'locked' };
+  }
+
+  const before = renderer.toMarkdown();
+  const split = splitOf(current, request, before);
+
+  if ('refused' in split) {
+    return { markdown: null, count: 0, refused: split.refused };
+  }
+
+  plannedSplit = { before, split, id: request.id };
+  return { markdown: split.markdown, count: split.count, refused: null };
+};
+
+/**
+ * Makes the split `planSplit` worked out on the map on screen, once the app
+ * wrote the new map: one change, saved as `split`, one step to undo. Only on
+ * the map as it was then: one that changed since, or can't be changed now,
+ * is left as it is, `changed`, and so is one with no split worked out. With
+ * `forget`, as the app stopped waiting for an answer, a split still waiting
+ * is never made, and the answer says whether the last one was.
+ */
+const split = (renderer: OrbitSVGRenderer | null, forget = false): { refused: string | null } => {
+  const planned = plannedSplit;
+  plannedSplit = null;
+
+  if (forget) {
+    return { refused: splitMade && !planned ? null : 'changed' };
+  }
+
+  if (!renderer || !planned || !editable() || renderer.toMarkdown() !== planned.before) {
+    return { refused: 'changed' };
+  }
+
+  batching = true;
+
+  try {
+    for (const { id, changes } of planned.split.changes) {
+      renderer.updateNode(id, changes);
+    }
+
+    for (const id of planned.split.removed) {
+      renderer.removeNode(id);
+    }
+
+    const document = renderer.getDocument();
+
+    if (planned.split.orbitId !== null && document) {
+      renderer.render({ ...document, extra: { ...document.extra, [ORBIT_ID]: planned.split.orbitId } });
+    }
+  } finally {
+    batching = false;
+  }
+
+  const root = renderer.getDocument()?.root;
+  splitMade = true;
+  postSaved('split', root ? findNode(root, planned.id) : null);
+  return { refused: null };
+};
+
+/**
+ * Why the map on the page can't be changed now, in words for the AI, or null
+ * when it can: `app`, the app's reason (a map presented, studied, sketched
+ * on or made into a path), else the page's own.
+ */
+const whyUnchangeable = (app: string | null): string | null => {
+  const locked = lock();
+
+  if (app !== null) {
+    return app;
+  }
+
+  if (locked !== null) {
+    return LOCKED[locked];
+  }
+
+  if (showingVersion) {
+    return VERSION_ON_SHOW;
+  }
+
+  return presenting ? PRESENTED : null;
+};
+
+/** Saves the map as a call of the assistant's left it: one save, one step to undo, with the idea it gave a new id, if any. */
+const postToolSaved = (renamed: Renamed | null): void => {
+  const state = map && canChange() ? stateOf(map) : null;
+
+  if (map && state) {
+    post({ type: 'saved', kind: ASSISTANT_KIND, markdown: map.toMarkdown(), state, added: null, renamed, removed: null, revision });
+  }
+};
+
+/**
+ * Carries out one of Orbit's map tools on the map on the page, for the
+ * assistant (`tool`), when it's the map the call is for: the page answers
+ * `map` for another one, which the app runs on that map's text. Each change
+ * animates as any edit does, and the call is saved once, as one step to
+ * undo, with the idea it gave a new id, before the answer. What's being
+ * typed on the map is saved first, as a change of its own, before a call
+ * that changes the map (the app saves it before the call, so this is for
+ * typing begun since). A map that can't be changed now answers reads, and
+ * refuses changes saying why; while an earlier version is on show, what's
+ * read is that version, which the answer says. A change is tried first on a
+ * fresh copy of the map: one that fails there is refused, and one that
+ * would fetch from addresses elsewhere that the app hasn't allowed waits for
+ * it to, the map on screen untouched. With `trial`, a change is only tried,
+ * and the answer says whether it would change the map.
+ */
+const runTool = (renderer: OrbitSVGRenderer, command: Extract<Command, { type: 'tool' }>): ToolAnswer => {
+  if (command.mapId !== currentMap) {
+    return ANOTHER_MAP;
+  }
+
+  const tools = mapTools ?? createMapTools(renderer);
+  mapTools = tools;
+  const carrying = { unchangeable: whyUnchangeable(command.unchangeable), allowed: command.allowed };
+  const changes = changesMap(tools, command.name);
+  const refused = refusedCall(tools, command, carrying);
+
+  if (refused !== null) {
+    return refused;
+  }
+
+  // Tried first on a fresh copy of the map: nothing on screen draws what it would fetch until the app allows it, and a
+  // call that fails there is refused with what Orbit said, whatever the map's own tools would make of it.
+  if (changes) {
+    const now = parse(renderer.toMarkdown());
+    const tried = tryCall(now, withRenames(command, toolRenames, now.root), carrying);
+
+    if (tried.failed !== null) {
+      return tried.failed;
+    }
+
+    if (tried.needs.needs.length > 0) {
+      return needing(tried.needs);
+    }
+
+    // Only tried, as the app asks before it saves what's being typed and keeps the map as it was.
+    if (command.trial) {
+      return wouldCarry(tried.changes);
+    }
+  }
+
+  if (changes && typingInto !== null) {
+    renderer.stopEditing(true);
+  }
+
+  batching = true;
+  let carried: Carried;
+
+  try {
+    carried = carry(tools, command, () => renderer.getDocument()?.root ?? null, carrying);
+  } finally {
+    batching = false;
+  }
+
+  const { answer, renamed } = carried;
+
+  for (const { from, to } of renamed) {
+    toolRenames.set(from, to);
+  }
+
+  if (answer.changed) {
+    postToolSaved(renamed[0] ?? null);
+  }
+
+  return !changes && answer.ok && showingVersion ? { ...answer, text: `${answer.text}\n${READ_FROM_VERSION}` } : answer;
+};
+
 /** The map's state after a change that isn't saved, such as new colors from the app. */
 const postState = (): void => {
   const state = map ? stateOf(map) : null;
@@ -620,6 +955,14 @@ const load = (command: Extract<Command, { type: 'load' }>): void => {
   const parsed = parse(command.markdown);
   reading = readingOf(parsed, command.markdown);
   ringsOn = automaticRings(parsed);
+  // Opened from a link to one of its ideas: at that idea, or, when the map has none the link names, at its center. Or,
+  // following a link back to the idea that holds it, at that idea by its place, when it's still there by that name.
+  const fragment = command.fragment ?? null;
+  const place = fragment === null ? command.place ?? null : null;
+  const placed = place === null ? null : ideaAt(parsed.root, place.path);
+  const found = fragment !== null ? findFragment(parsed.root, fragment) : placed !== null && place !== null && named(placed, place.name) ? placed : null;
+  const opening = fragment !== null || place !== null;
+  const focus = opening ? (found ?? parsed.root).id : command.focus;
   map = createOrbitMap(element, parsed, {
     showControls: false,
     showDetailSheet: false,
@@ -630,8 +973,8 @@ const load = (command: Extract<Command, { type: 'load' }>): void => {
     // With a keyboard, Tab and Shift+Enter add ideas and Delete removes them, as in mind-map apps.
     editingKeys: true,
     // Where the reader left the map: the app remembers it, the file doesn't.
-    focus: command.focus ?? undefined,
-    view: command.view ?? undefined,
+    focus: focus ?? undefined,
+    view: opening ? 'focus' : command.view ?? undefined,
     baseUrl,
     theme: themeOption(appTheme, knownStyle(parsed.options.theme)),
     spin: spinOptions(),
@@ -701,7 +1044,13 @@ const load = (command: Extract<Command, { type: 'load' }>): void => {
   const state = stateOf(map);
 
   if (state) {
-    post({ type: 'ready', state });
+    if (fragment !== null) {
+      post({ type: 'ready', state, fragment: { fragment, id: found?.id ?? null } });
+    } else if (place !== null) {
+      post({ type: 'ready', state, place: { id: found?.id ?? null } });
+    } else {
+      post({ type: 'ready', state });
+    }
   }
 };
 
@@ -716,6 +1065,10 @@ const unload = (): void => {
   dropTarget = null;
   draggedIdea = null;
   typingInto = null;
+  plannedSplit = null;
+  splitMade = false;
+  mapTools = null;
+  toolRenames.clear();
   document.getElementById('map')?.replaceChildren();
 };
 
@@ -828,7 +1181,9 @@ const duplicate = (renderer: OrbitSVGRenderer, id: string): OrbitNode | null => 
   }
 
   const copyUnder = (original: OrbitNode, parentId: string, index?: number): OrbitNode | null => {
-    const copy = renderer.addNode(parentId, nodeInput(original), index);
+    // An anchor names one idea of its map: the original keeps its own.
+    const [input] = withoutTakenAnchors([nodeInput(original)], current?.root ?? null);
+    const copy = renderer.addNode(parentId, input, index);
 
     if (copy) {
       for (const child of original.children) {
@@ -891,7 +1246,8 @@ const paste = (renderer: OrbitSVGRenderer, parentId: string, text: string): { co
   }
 
   const pasted = pastedText(text);
-  const ideas = pastedIdeas(pasted, parse(pasted.markdown)).map(newNode);
+  // An anchor names one idea of its map: an idea pasted where another has its anchor arrives without it.
+  const ideas = withoutTakenAnchors(pastedIdeas(pasted, parse(pasted.markdown)).map(newNode), current.root);
 
   batch('add', () => {
     let first: OrbitNode | null = null;
@@ -1089,7 +1445,8 @@ const language = (words: Partial<PageWords>): void => {
  * The jobs at work that take a while, pictures of maps, each with what
  * calls it off: the app sends `cancel` for a job no one waits for any more,
  * as a thumbnail that scrolled away or one it gave up on. Its pictures stop
- * loading, it stops at its next step, and it answers nothing.
+ * loading, it stops at its next step, or at once while it waits on a
+ * picture, and it answers nothing.
  */
 const working = new Map<number, AbortController>();
 
@@ -1098,6 +1455,39 @@ const goOn = (signal?: AbortSignal): void => {
   if (signal?.aborted) {
     throw new Error('Called off');
   }
+};
+
+/**
+ * Waits for `work`, unless the app calls the job off first: then it stops
+ * at once, after `stop` (what lets go of the work), rather than waiting for
+ * work that may never end, as a picture a WebView never finishes reading.
+ */
+const unlessCalledOff = <T>(work: Promise<T>, signal: AbortSignal | undefined, stop?: () => void): Promise<T> => {
+  goOn(signal);
+
+  if (!signal) {
+    return work;
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const callOff = (): void => {
+      stop?.();
+      reject(new Error('Called off'));
+    };
+
+    signal.addEventListener('abort', callOff, { once: true });
+
+    work.then(resolve, reject).finally(() => {
+      signal.removeEventListener('abort', callOff);
+    });
+  });
+};
+
+/** Reads `image` until it can be drawn, unless the app calls the job off first: then it stops loading it, and stops here. */
+const decoded = (image: HTMLImageElement, signal?: AbortSignal): Promise<void> => {
+  return unlessCalledOff(image.decode(), signal, () => {
+    image.removeAttribute('src');
+  });
 };
 
 // A node up close, to sketch on
@@ -1134,14 +1524,13 @@ const pictureShown = async (src: string, signal?: AbortSignal): Promise<boolean>
   picture.src = new URL(src, baseUrl ?? location.href).href;
 
   try {
-    await picture.decode();
+    await decoded(picture, signal);
   } catch {
     return false;
   }
 
-  goOn(signal);
   // The map draws it on its next frame, and shows it on the one after.
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  await unlessCalledOff(new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))), signal);
   goOn(signal);
   return true;
 };
@@ -1260,13 +1649,17 @@ const rasterize = async (svg: string, own: string | undefined, width: number, he
   try {
     const image = new Image();
     image.src = url;
-    await image.decode();
-    // Called off while the picture was read: it isn't drawn.
+    await decoded(image, signal);
+    // Called off as the picture was read: it isn't drawn.
     goOn(signal);
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
-    const context = canvas.getContext('2d');
+
+    // Drawn in memory, never on the GPU: every page in the app shares Chromium's one GPU thread and one renderer, and
+    // a picture drawn there, then read back, held the renderer for seconds on a slow GPU, as Home's thumbnails did
+    // while the map they're of opened, with the map's frames queued behind it on the GPU thread.
+    const context = canvas.getContext('2d', { willReadFrequently: true });
 
     if (!context) {
       throw new Error('No canvas to draw the picture on');
@@ -1396,7 +1789,8 @@ const addIdeas = (markdown: string, text: string, parentId: string | null, baseU
     }
 
     const caught = pastedText(text);
-    const ideas = pastedIdeas(caught, parse(caught.markdown));
+    // An anchor names one idea of its map: one caught with an anchor the map has arrives without it.
+    const ideas = withoutTakenAnchors(pastedIdeas(caught, parse(caught.markdown)).map(newNode), capture.getDocument()?.root ?? null);
 
     // Text in which Orbit reads no idea, as frontmatter alone, adds none: the map's text comes back as it was, which
     // the app takes for that (QuickCapture.kt), and says so in its own language, keeping the text.
@@ -1404,7 +1798,7 @@ const addIdeas = (markdown: string, text: string, parentId: string | null, baseU
       return markdown;
     }
 
-    for (const idea of ideas.map(newNode).map(caughtIdea)) {
+    for (const idea of ideas.map(caughtIdea)) {
       if (!capture.addNode(parent, idea)) {
         throw new Error(`No idea ${parent} to add to`);
       }
@@ -1460,10 +1854,16 @@ const runJob = async (command: Job): Promise<void> => {
         value = addIdeas(command.markdown, command.text, command.parentId, command.baseUrl ?? null);
         break;
       case 'editMap':
-        value = editedMap(command.markdown, { title: command.title, tags: command.tags }, pageWords().untitledMap);
+        value = editedMap(command.markdown, { title: command.title, tags: command.tags, link: command.link ?? null }, pageWords().untitledMap);
+        break;
+      case 'keepLinks':
+        value = keepLinks(command.markdown, command.from);
         break;
       case 'mapFromText':
         value = mapFromText(command.text, command.subject);
+        break;
+      case 'mapTool':
+        value = toolOnText(command.markdown, command, command.allowed, pageWords().untitledMap);
         break;
       case 'pictureShown':
         value = await pictureShown(command.src, calling.signal);
@@ -1482,6 +1882,26 @@ const runJob = async (command: Job): Promise<void> => {
     working.delete(command.job);
   }
 };
+
+/**
+ * What the page answers the app's jobs with, by the command each answers, for
+ * the jobs whose answer is more than text or a yes or no: protocol-examples.ts
+ * has examples of each, which the app's ProtocolTest reads.
+ */
+export interface JobAnswers {
+  check: ReturnType<typeof check>;
+  importFile: ReturnType<typeof importFile>;
+  editMap: ReturnType<typeof editedMap>;
+  keepLinks: ReturnType<typeof keepLinks>;
+  link: ReturnType<typeof link>;
+  find: { id: string | null };
+  planSplit: ReturnType<typeof planSplit>;
+  split: ReturnType<typeof split>;
+  copy: ReturnType<typeof copyIdea>;
+  paste: ReturnType<typeof paste>;
+  addNodes: ReturnType<typeof addNodes>;
+  dropAt: { id: string | null };
+}
 
 // Commands from the app
 
@@ -1502,7 +1922,9 @@ const handle = (command: Command): void => {
     case 'importFile':
     case 'addIdeas':
     case 'editMap':
+    case 'keepLinks':
     case 'mapFromText':
+    case 'mapTool':
     case 'pictureShown':
       void runJob(command);
       return;
@@ -1537,6 +1959,46 @@ const handle = (command: Command): void => {
       });
 
       return;
+    case 'link':
+      answer(command.job, () => {
+        if (!map) {
+          throw new Error('No map to link to');
+        }
+
+        return link(map, command);
+      });
+
+      return;
+    case 'planSplit':
+      answer(command.job, () => {
+        if (!map) {
+          throw new Error('No map to split');
+        }
+
+        return planSplit(map, command);
+      });
+
+      return;
+    case 'split':
+      answer(command.job, () => split(map, command.forget ?? false));
+      return;
+    case 'find':
+      answer(command.job, (): JobAnswers['find'] => {
+        const root = map?.getDocument()?.root;
+        return { id: root ? findFragment(root, command.fragment)?.id ?? null : null };
+      });
+
+      return;
+    case 'tool':
+      answer(command.job, () => {
+        if (!map) {
+          throw new Error('No map to run the tool on');
+        }
+
+        return runTool(map, command);
+      });
+
+      return;
     case 'addNodes':
       answer(command.job, () => {
         if (!map || !editable()) {
@@ -1548,7 +2010,7 @@ const handle = (command: Command): void => {
 
       return;
     case 'dropAt':
-      answer(command.job, () => {
+      answer(command.job, (): JobAnswers['dropAt'] => {
         // Let go: the light goes out, and the app adds what was dropped where it says.
         const place = dropPlace(command.x, command.y);
         showDropTarget(null);
@@ -1740,11 +2202,24 @@ const handle = (command: Command): void => {
       showingVersion = false;
       revision = command.revision ?? revision;
       reading = read;
-      ringsOn = automaticRings(parsed);
-      renderer.setOptions({ theme: themeOption(appTheme, knownStyle(parsed.options.theme)), editable: editable() });
-      renderer.render(parsed);
+      // Earlier text keeps the anchors and the link id the map had, on ideas still there (see map-links.ts): links to
+      // them hold through an undo past their making. That's a change Orbit writes, which the app saves as it saves any.
+      const keep = command.keep ?? null;
+      const kept = keep && canChange() ? keptLinks(parsed, keep.from.map(parse), keep.renames ?? {}) : null;
+      const drawn = kept ?? parsed;
+      ringsOn = automaticRings(drawn);
+      renderer.setOptions({ theme: themeOption(appTheme, knownStyle(drawn.options.theme)), editable: editable() });
+      renderer.render(drawn);
       postState();
       postFocus();
+
+      // Every restore that asks is answered, so the app never waits on one: with the text to save, or that there's none.
+      if (keep && kept) {
+        postKept(keep.step);
+      } else if (keep) {
+        post({ type: 'kept', step: keep.step });
+      }
+
       break;
     }
     case 'preview': {

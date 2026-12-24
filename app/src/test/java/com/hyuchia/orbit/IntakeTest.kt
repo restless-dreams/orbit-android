@@ -11,6 +11,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.hyuchia.orbit.data.DroppedClipItem
 import com.hyuchia.orbit.data.ImportProgress
 import com.hyuchia.orbit.data.ImportResult
 import com.hyuchia.orbit.data.Importer
@@ -36,6 +37,13 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -381,6 +389,71 @@ class IntakeTest {
     }
 
     @Test
+    fun `a workbook's sheets made just before Android stopped Orbit, before the import kept them, aren't made again`() = runBlocking {
+        val importer = Importer(maps, PagePool(context, File(files, "maps")), words)
+        val sheets = listOf(ImportedFileMap("# Lisbon\n\n- Alfama\n"), ImportedFileMap("# Porto\n\n- Ribeira\n"))
+
+        // Android stops Orbit right as the sheets' maps are there, before the import keeps them.
+        try {
+            importer.addMaps(sheets, original = null, name = "trips.xmind", progress = ImportProgress(making = { throw CancellationException("Stopped") }, key = "import-1"))
+        } catch (stopped: CancellationException) {
+            Unit
+        }
+
+        // The import, run again, finds what it made where they were noted.
+        val noted = maps.published("import-1")!!
+        val ids = importer.addMaps(sheets, original = null, name = "trips.xmind", progress = ImportProgress(noted, key = "import-1"))
+
+        assertEquals(noted, ids)
+        assertEquals(2, ids.size)
+        assertEquals(2, maps.maps.value.orEmpty().size)
+    }
+
+    @Test
+    fun `a file opened with Orbit as Android stops it, its map there before the import kept it, opens that map rather than make another`() = runBlocking {
+        Lent.texts["lisbon"] = LISBON
+        val first = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val running = intake(first)
+        val id = running.importFile(address("lisbon"))
+        val made = ((firstOutcome(running) as IntakeOutcome.Imported).result as ImportResult.Imported).id
+
+        // Android stopped Orbit as the map was there, before the import kept it: its record says it made nothing yet.
+        first.cancel()
+        val request = File(files, "requests/$id.json")
+        val kept = Json.parseToJsonElement(request.readText()).jsonObject
+        request.writeText(JsonObject(kept + mapOf("made" to JsonArray(emptyList()), "done" to JsonPrimitive(false), "map" to JsonNull)).toString())
+
+        val again = loaded()
+        val next = intake(scope, again)
+        next.resumeImports(listOf(id))
+        val shown = firstOutcome(next) as IntakeOutcome.Imported
+
+        assertEquals(made, (shown.result as ImportResult.Imported).id)
+        assertEquals(listOf(made), again.maps.value.orEmpty().map { it.id })
+    }
+
+    @Test
+    fun `a file opened with Orbit as it starts waits for the maps to be read, and never goes into a newer Orbit's layout`() = runBlocking {
+        val cold = File(files, "cold/maps")
+        File(cold, "existing").mkdirs()
+        File(cold, "existing/map.md").writeText("# Existing\n")
+        File(cold, ".layout.json").writeText("""{"version":99,"compatible":99}""")
+        val repository = MapRepository(cold, File(files, "cold/trash"), starters, words)
+        val intake = Intake(repository, Importer(repository, PagePool(context, cold), words), context.contentResolver, scope, words, ImportRequests(File(files, "cold/requests")))
+        Lent.texts["trip"] = "# Trip\n- Lisbon\n"
+
+        intake.importFile(address("trip"))
+        // Nothing comes of it while the maps haven't been read.
+        assertEquals(null, withTimeoutOrNull(1_000) { firstOutcome(intake) })
+
+        repository.load()
+        val outcome = firstOutcome(intake)
+
+        assertTrue((outcome as IntakeOutcome.Imported).result is ImportResult.Failed)
+        assertEquals(listOf("existing"), cold.list()!!.filterNot { it.startsWith(".") })
+    }
+
+    @Test
     fun `a new map for shared files that goes to the trash isn't kept as made, and a run again makes another`() = runBlocking {
         val importer = Importer(maps, PagePool(context, File(files, "maps")), words)
         val made = mutableListOf<String>()
@@ -399,6 +472,220 @@ class IntakeTest {
 
         assertFalse(again.id in made)
         assertEquals(listOf(again.id), maps.maps.value.orEmpty().map { it.id })
+    }
+
+    /** Waits until `done`, or fails after ten seconds. */
+    private suspend fun until(done: suspend () -> Boolean) {
+        withTimeout(10_000) {
+            while (!done()) {
+                delay(20)
+            }
+        }
+    }
+
+    /** The screen's saved state as Android keeps it while Orbit is stopped, and gives it back to the screen made again. */
+    private fun keptByAndroid(saved: SavedStateHandle) = SavedStateHandle(saved.keys().associateWith { saved.get<Any>(it) })
+
+    /** Import `id`'s record as a finished import left it, come to `outcome`, `shown` by a screen already, as Android stopped Orbit. */
+    private fun finished(id: String, outcome: ImportRequests.Outcome, shown: Boolean = false) {
+        ImportRequests(File(files, "requests")).start(id, ImportRequests.Request(ImportRequests.FILE, done = true, map = outcome.map, outcome = outcome, shown = shown))
+    }
+
+    @Test
+    fun `a file that couldn't be imported says why on the screen Android brings back, until that's closed`() = runBlocking {
+        // Nothing of it can be read.
+        val first = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val running = intake(first)
+        val id = running.importFile(address("gone"))
+        val failed = (firstOutcome(running) as IntakeOutcome.Imported).result as ImportResult.Failed
+
+        // Android stops Orbit before any screen said why.
+        first.cancel()
+        val next = intake(scope, loaded())
+        next.resumeImports(listOf(id))
+        val again = firstOutcome(next) as IntakeOutcome.Imported
+        assertEquals(failed, again.result)
+        assertFalse(again.shown)
+
+        // Said, then Android stops Orbit with the message on screen: it's said again, and only that.
+        next.take(again)
+        until { ImportRequests(File(files, "requests")).read(id)?.shown == true }
+        val third = intake(scope, loaded())
+        third.resumeImports(listOf(id))
+        val shown = firstOutcome(third) as IntakeOutcome.Imported
+        assertEquals(failed, shown.result)
+        assertTrue(shown.shown)
+
+        // Closed: nothing asks for it again.
+        third.take(shown)
+        third.said(id)
+        until { !File(files, "requests/$id.json").exists() }
+    }
+
+    @Test
+    fun `what a zip of maps that stopped partway brought, and a map's notes, come back whole after Android stops Orbit`() = runBlocking {
+        val stopped = ImportResult.ImportedMany(
+            added = 3,
+            alreadyHere = 2,
+            notes = listOf("2 files were left out"),
+            privateAlreadyHere = 1,
+            filledIn = 4,
+            privateFilledIn = 1,
+            pastRoom = 2,
+            privatePastRoom = 1,
+            stopped = "The storage is full",
+        )
+        val map = maps.add(LISBON)
+        val noted = ImportResult.Imported(map, "Trip to Lisbon", notes = listOf("3 floating ideas were moved"))
+        finished("zip", ImportRequests.Outcome.of(stopped)!!)
+        finished("noted", ImportRequests.Outcome.of(noted)!!, shown = true)
+
+        val next = intake(scope, loaded())
+        next.resumeImports(listOf("zip", "noted"))
+        until { next.outcomes.value.size == 2 }
+        val outcomes = next.outcomes.value.map { it as IntakeOutcome.Imported }.associateBy { it.request }
+
+        assertEquals(stopped, outcomes.getValue("zip").result)
+        assertFalse(outcomes.getValue("zip").shown)
+        // Its map opened already before Android stopped Orbit: only its notes are left to show.
+        assertEquals(noted, outcomes.getValue("noted").result)
+        assertTrue(outcomes.getValue("noted").shown)
+    }
+
+    @Test
+    fun `a message about an import stays listed while it's on screen, comes back on the screen Android makes again, and goes once closed`() = runBlocking {
+        // Finished as Android stopped Orbit, its screen listing it.
+        finished("gone", ImportRequests.Outcome.of(ImportResult.Failed("That file can't be read"))!!)
+        val saved = SavedStateHandle(mapOf("requests" to arrayListOf("gone")))
+
+        // The screen made again with it listed says it, as the screen's dialog does.
+        val restored = intake(scope)
+        val restoredState = keptByAndroid(saved)
+        val again = withContext(Dispatchers.Main) { Arrivals(maps.waitingArrivals, restored, restoredState, mapsRead = {}) }
+        val outcome = firstOutcome(restored) as IntakeOutcome.Imported
+
+        withContext(Dispatchers.Main) {
+            restored.take(outcome)
+            again.took(outcome.request, says = true)
+            again.showProblem((outcome.result as ImportResult.Failed).reason, outcome.request)
+        }
+
+        assertEquals(listOf("gone"), restoredState.get<ArrayList<String>>("requests"))
+        until { ImportRequests(File(files, "requests")).read("gone")?.shown == true }
+
+        // Android stops Orbit with it on screen: the screen it brings back says it again.
+        val third = intake(scope)
+        withContext(Dispatchers.Main) { Arrivals(maps.waitingArrivals, third, keptByAndroid(restoredState), mapsRead = {}) }
+        val shown = firstOutcome(third) as IntakeOutcome.Imported
+        assertEquals("That file can't be read", (shown.result as ImportResult.Failed).reason)
+        assertTrue(shown.shown)
+
+        // Closed: the record goes, and the saved state no longer lists it.
+        withContext(Dispatchers.Main) { again.problem = null }
+        assertEquals(emptyList<String>(), restoredState.get<ArrayList<String>>("requests"))
+        until { !File(files, "requests/gone.json").exists() }
+    }
+
+    @Test
+    fun `a record an earlier version kept still opens its map, and one of a kind this version doesn't know is left as it is`() = runBlocking {
+        val map = maps.add(LISBON)
+        File(files, "requests").mkdirs()
+        File(files, "requests/earlier.json").writeText("""{"kind":"file","addresses":["content://$AUTHORITY/lisbon"],"done":true,"map":"$map","made":["$map"]}""")
+        File(files, "requests/newer.json").writeText("""{"kind":"hologram","addresses":["content://$AUTHORITY/lisbon"]}""")
+
+        val next = intake(scope, loaded())
+        next.resumeImports(listOf("earlier", "newer"))
+        val opened = firstOutcome(next) as IntakeOutcome.Imported
+
+        assertEquals(map, (opened.result as ImportResult.Imported).id)
+        delay(300)
+        assertEquals(1, next.outcomes.value.size)
+        assertEquals(1, maps.maps.value.orEmpty().size)
+        assertTrue(File(files, "requests/newer.json").isFile)
+    }
+
+    @Test
+    fun `a field a newer version wrote in an import's record stays as this version writes the record`() {
+        val requests = ImportRequests(File(files, "requests"))
+        File(files, "requests").mkdirs()
+        File(files, "requests/trip.json").writeText("""{"kind":"file","addresses":["content://$AUTHORITY/lisbon"],"hologram":{"depth":3}}""")
+
+        requests.made("trip", listOf("lisbon-map"))
+        requests.finish("trip", "lisbon-map")
+
+        val text = File(files, "requests/trip.json").readText()
+        assertTrue(text, "\"hologram\":{\"depth\":3}" in text)
+        assertEquals(listOf("lisbon-map"), requests.read("trip")?.made)
+        assertEquals(true, requests.read("trip")?.done)
+    }
+
+    @Test
+    fun `maps let go on the list come in whatever happens to the screen, their files lent until they're in`() = runBlocking {
+        Lent.texts["lisbon"] = LISBON
+        Lent.held = "lisbon"
+        val released = CountDownLatch(1)
+        val id = intake.importDrop(listOf(DroppedClipItem(address = address("lisbon").toString())), type = null) { released.countDown() }
+
+        // The screen it was let go on is made again while the file is read: the import goes on, and the files stay lent.
+        assertTrue("The file was never read", Lent.opened.await(10, TimeUnit.SECONDS))
+        assertTrue(id in intake.importing.value)
+        assertEquals(1L, released.count)
+        Lent.release.countDown()
+
+        val imported = (firstOutcome(intake) as IntakeOutcome.Imported).result as ImportResult.Imported
+        assertEquals(LISBON, maps.read(imported.id))
+        assertTrue(released.await(10, TimeUnit.SECONDS))
+        until { id !in intake.importing.value }
+    }
+
+    @Test
+    fun `maps let go on the list as Android stops Orbit are brought in by the screen it brings back, none twice`() = runBlocking {
+        Lent.texts["lisbon"] = LISBON
+        Lent.texts["porto"] = "# Porto\n\n- Ribeira\n"
+        Lent.held = "porto"
+        val first = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val id = intake(first).importDrop(listOf(address("lisbon"), address("porto")).map { DroppedClipItem(address = it.toString()) }, type = null)
+
+        // Lisbon is in when Android stops Orbit, reading Porto.
+        assertTrue("The second file was never read", Lent.opened.await(10, TimeUnit.SECONDS))
+        until { ImportRequests(File(files, "requests")).read(id)?.madeFor?.get("0")?.size == 1 }
+        first.cancel()
+        Lent.held = null
+        Lent.release.countDown()
+        delay(200)
+
+        val again = loaded()
+        val next = intake(scope, again)
+        next.resumeImports(listOf(id))
+        firstOutcome(next)
+
+        assertEquals(listOf("Porto", "Trip to Lisbon"), again.maps.value.orEmpty().map { it.title }.sorted())
+    }
+
+    @Test
+    fun `the maps a drop made are kept by their item's place in the drag`() = runBlocking {
+        Lent.texts["lisbon"] = LISBON
+        Lent.texts["porto"] = "# Porto\n\n- Ribeira\n"
+        Lent.held = "porto"
+        val first = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        // A note dragged with the maps comes first; only the maps are brought in.
+        val items = listOf(DroppedClipItem(text = "Pack light")) + listOf(address("lisbon"), address("porto")).map { DroppedClipItem(address = it.toString()) }
+        val id = intake(first).importDrop(items, type = null)
+
+        assertTrue("The second file was never read", Lent.opened.await(10, TimeUnit.SECONDS))
+        until { ImportRequests(File(files, "requests")).read(id)?.madeFor?.get("1")?.size == 1 }
+        assertEquals(setOf("1"), ImportRequests(File(files, "requests")).read(id)?.madeFor?.keys)
+        first.cancel()
+        Lent.held = null
+        Lent.release.countDown()
+        delay(200)
+
+        val again = loaded()
+        val next = intake(scope, again)
+        next.resumeImports(listOf(id))
+        firstOutcome(next)
+
+        assertEquals(listOf("Porto", "Trip to Lisbon"), again.maps.value.orEmpty().map { it.title }.sorted())
     }
 
     private fun zip(vararg entries: Pair<String, ByteArray>): ByteArray = ByteArrayOutputStream().also { output ->

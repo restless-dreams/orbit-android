@@ -13,10 +13,14 @@ import com.hyuchia.orbit.journeys.Orbit.start
 import com.hyuchia.orbit.journeys.Phone.device
 import com.hyuchia.orbit.journeys.Phone.eventually
 import com.hyuchia.orbit.journeys.Phone.shell
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+
+/** The longest Time to take action Android's accessibility settings offer: two minutes. */
+private const val TIME_TO_TAKE_ACTION_MILLISECONDS = 120_000
 
 /**
  * The welcome map presented on the phone alone, on the build installed, from a fresh install: Present starts it on
@@ -33,9 +37,20 @@ class PresentationJourney {
         // Android 10 tells of full screen the first time an app goes full screen, over the presentation's controls,
         // until it's dismissed: as on a phone where that was seen once.
         shell("settings put secure immersive_mode_confirmations confirmed")
+
+        // The presentation's controls step aside a few seconds after a touch, and a tap brings them back or sends them
+        // away: a phone busy enough could hide them before the journey reads them. Android's Time to take action, set
+        // as long as its settings offer, keeps them up as it does for whoever needs that long.
+        shell("settings put secure accessibility_interactive_ui_timeout_ms $TIME_TO_TAKE_ACTION_MILLISECONDS")
         clear()
         start()
         home()
+    }
+
+    /** The phone's Time to take action as it was before, Android's default, for the journeys after this one. */
+    @After
+    fun timeToTakeActionAsBefore() {
+        shell("settings delete secure accessibility_interactive_ui_timeout_ms")
     }
 
     @Test

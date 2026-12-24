@@ -3,6 +3,8 @@ package com.hyuchia.orbit.data
 import com.hyuchia.orbit.BuildConfig
 import com.hyuchia.orbit.FileWords
 import com.hyuchia.orbit.nearby.DeviceReads
+import com.hyuchia.orbit.page.PagePlan
+import com.hyuchia.orbit.page.pagePlan
 import com.hyuchia.orbit.sketch.Sketch
 import com.hyuchia.orbit.sketch.SketchStroke
 import com.hyuchia.orbit.sketch.SketchSvg
@@ -68,6 +70,18 @@ class MapRepositoryTest {
     private suspend fun loaded(): MapRepository = repository().also { it.load() }
 
     @Test
+    fun `a map's first version, kept in the millisecond its file came in, stays apart from that file`() = runTest {
+        val repository = loaded()
+        val id = repository.add("# Trip\n- Current at import\n", original = "# Trip\n- Imported original\n")
+        repository.write(id, "# Trip\n- First checkpoint\n", checkpoint = Checkpoint.Always)
+        val versions = repository.versions(id)
+
+        assertEquals(2, versions.map { it.time }.distinct().size)
+        assertEquals("# Trip\n- Imported original\n", repository.readVersion(id, versions.single { it.original }.time))
+        assertEquals("# Trip\n- Current at import\n", repository.readVersion(id, versions.single { !it.original }.time))
+    }
+
+    @Test
     fun `a map whose original can't be kept, on a full disk say, is added all the same`() = runTest {
         val repository = loaded()
         // The history can't be written: where its folder goes, there's a file.
@@ -121,8 +135,8 @@ class MapRepositoryTest {
     fun `a pasted idea shows its own picture, beside one of the map's by the same name`() = runTest {
         val repository = loaded()
         val from = repository.add("# Trip\n")
-        // Its own photo.jpg, from a zip, and an IMG_1234.jpg still on its way from the folder maps are kept in.
-        val to = repository.add("# Plans\n- ![](media/photo.jpg)\n- ![](media/IMG_1234.jpg)\n")
+        // Its own photo.jpg, from a zip, an IMG_1234.jpg still on its way from the folder maps are kept in, and a picture pasted before.
+        val to = repository.add("# Plans\n- ![](media/photo.jpg)\n- ![](media/IMG_1234.jpg)\n- ![](media/picture-1.jpg)\n")
         File(maps, "$from/media").mkdirs()
         File(maps, "$to/media").mkdirs()
         // Another picture of the same name and size; one the pasted ideas point at too; one pasted before; a live photo's motion.
@@ -158,6 +172,32 @@ class MapRepositoryTest {
 
         // The map's own still on its way keeps its name for when it comes.
         assertFalse(File(maps, "$to/media/IMG_1234.jpg").exists())
+    }
+
+    @Test
+    fun `the same ideas pasted twice before the first lands each bring their own files, so the first taken back leaves the second's`() = runTest {
+        val repository = loaded()
+        val from = repository.add("# Trip\n")
+        val to = repository.add("# Plans\n")
+        File(maps, "$from/media").mkdirs()
+        File(maps, "$from/media/picture-1.jpg").writeBytes(ByteArray(1_000) { 7 })
+        val markdown = "- ![](media/picture-1.jpg)\n"
+
+        // Pasted, and pasted again while the first is still on its way: the map's text points at neither yet.
+        val first = repository.copyMedia(from, to, markdown)
+        val second = repository.copyMedia(from, to, markdown)
+        assertEquals(listOf("media/picture-1.jpg"), first.copied)
+        val shown = MediaNames.references(second.text).single()
+        assertEquals(listOf("media/$shown"), second.copied)
+        assertNotEquals("picture-1.jpg", shown)
+
+        // The first doesn't happen after all, as one whose idea went: its file goes, and the second's stays for its paste.
+        repository.letGo(to, first.copied)
+        repository.takeBack(to, first.copied)
+
+        assertFalse(File(maps, "$to/media/picture-1.jpg").exists())
+        assertArrayEquals(ByteArray(1_000) { 7 }, File(maps, "$to/media/$shown").readBytes())
+        assertEquals(1_000L, repository.mediaSizeNow(to))
     }
 
     @Test
@@ -431,6 +471,28 @@ class MapRepositoryTest {
     }
 
     @Test
+    fun `a save made before the map changed elsewhere that the history can't take isn't written, nor said to be kept`() = runTest {
+        val repository = loaded()
+        val id = repository.add("# Plan\n")
+        repository.write(id, "# Plan\n- From the laptop\n")
+
+        // The storage that keeps the history fails: the save is nowhere but with whoever wrote it, which the result says.
+        history.deleteRecursively()
+        history.writeText("A file where the history should be")
+        assertEquals(WriteResult.NotWritten, repository.write(id, "# Plan\n- From the phone\n", base = "# Plan\n"))
+        assertFalse(repository.keepAside(id, "# Plan\n- Typed before the laptop's came\n"))
+        assertEquals("# Plan\n- From the laptop\n", repository.read(id))
+
+        // Tried again once it's back, it's kept.
+        history.delete()
+        assertEquals(WriteResult.Changed, repository.write(id, "# Plan\n- From the phone\n", base = "# Plan\n"))
+        assertTrue(repository.keepAside(id, "# Plan\n- Typed before the laptop's came\n"))
+        assertTrue(repository.versions(id).any { repository.readVersion(id, it.time) == "# Plan\n- From the phone\n" })
+        assertTrue(repository.versions(id).any { repository.readVersion(id, it.time) == "# Plan\n- Typed before the laptop's came\n" })
+        assertEquals("# Plan\n- From the laptop\n", repository.read(id))
+    }
+
+    @Test
     fun `a version that can't be read is left out of the history, rather than stopping it`() = runTest {
         val repository = loaded()
         val id = repository.add("# Plan\n")
@@ -551,6 +613,41 @@ class MapRepositoryTest {
         assertEquals(listOf<VersionReason?>(VersionReason.Editing), restarted.versions(id).map { it.reason })
         assertTrue(restarted.trash.value.isEmpty())
         assertNotNull(trashed)
+    }
+
+    @Test
+    fun `a save from a screen whose map went to the trash in the millisecond it opened goes into that map's history`() = runTest {
+        val repository = loaded()
+        val id = repository.add("# Plan\n")
+
+        // Opened, then deleted from the list beside it, all in one millisecond: the clock doesn't move.
+        val opened = repository.trashMark(id)
+        val trashed = requireNotNull(repository.delete(id))
+        assertEquals(opened.time, trashed.deleted)
+
+        assertTrue(repository.keepAsideInTrash(id, "# Plan\n- Typed\n", since = opened))
+        assertTrue(File(trashed.folder, TRASHED_HISTORY).listFiles().orEmpty().any { it.readText() == "# Plan\n- Typed\n" })
+    }
+
+    @Test
+    fun `an older map in the trash with the same id takes nothing of a save, though it went in the millisecond the screen opened`() = runTest {
+        val repository = loaded()
+        val id = repository.add("# Plan\n")
+
+        // Another map, deleted just before the screen opened, in the same millisecond, under this map's id, as one whose id
+        // was taken again after it went might leave it.
+        val other = requireNotNull(repository.delete(repository.add("# Someday\n")))
+        val older = File(other.folder.parentFile, "$id-${other.deleted}")
+        assertTrue(other.folder.renameTo(older))
+        val reloaded = loaded()
+        val opened = reloaded.trashMark(id)
+        assertEquals(opened.time, reloaded.trash.value.single { it.id == id }.deleted)
+
+        // Its folder gone without going to the trash, as storage taken away can leave it: the save finds it missing.
+        assertTrue(reloaded.folder(id).deleteRecursively())
+
+        assertFalse(reloaded.keepAsideInTrash(id, "# Plan\n- Typed\n", since = opened))
+        assertFalse(File(older, TRASHED_HISTORY).exists())
     }
 
     @Test
@@ -986,6 +1083,42 @@ class MapRepositoryTest {
     }
 
     @Test
+    fun `a field cleared here stays cleared, though this version couldn't read it, and one left alone keeps what it had`() = runTest {
+        val repository = loaded()
+        val id = repository.add("# Journal\n- Today\n")
+        val meta = File(File(maps, id), "meta.json")
+
+        // A newer version wrote its pin, cover, path and place in shapes this one can't read, and a field it doesn't know.
+        val newer = mapOf(
+            "pinned" to """{"at":3}""",
+            "cover" to "\"📓 Journal\"",
+            "path" to """{"steps":["today"]}""",
+            "focus" to """{"idea":"today"}""",
+            "view" to """{"zoom":2}""",
+        )
+
+        meta.writeText("""{"created":5,"private":true,"futureField":"x",${newer.entries.joinToString(",") { (name, value) -> "\"$name\":$value" }}}""")
+        val reloaded = loaded()
+
+        fun fields() = Json.parseToJsonElement(meta.readText()).jsonObject
+
+        // Opened, which sets none of them: each goes back as it came.
+        reloaded.markOpened(id)
+        assertEquals(newer.mapValues { (_, value) -> Json.parseToJsonElement(value) }, fields().filterKeys { it in newer })
+
+        // Each cleared here, as this version clears it: gone, and the rest still as they came.
+        reloaded.setCover(id, null)
+        assertEquals(newer.keys - "cover", fields().keys.filter { it in newer }.toSet())
+        reloaded.savePath(id, emptyList())
+        assertEquals(setOf("pinned", "focus", "view"), fields().keys.filter { it in newer }.toSet())
+        reloaded.setPinned(id, false)
+        reloaded.savePlace(id, focus = null, view = null)
+        assertEquals(emptySet<String>(), fields().keys.filter { it in newer }.toSet())
+        assertEquals("x", fields().getValue("futureField").jsonPrimitive.content)
+        assertTrue(reloaded.summary(id)!!.metadata.isPrivate)
+    }
+
+    @Test
     fun `studying keeps its progress in the map's details, never its text or its history`() = runTest {
         val repository = loaded()
         val id = repository.add("# Verbs\n## Ser\n- soy\n")
@@ -1086,6 +1219,29 @@ class MapRepositoryTest {
         val writable = loaded()
         assertTrue(writable.writable.value)
         writable.changeStudy("gone", answer)
+    }
+
+    @Test
+    fun `an answer for a map in the trash goes to the copy that went there after it was given, never an older one with its id`() = runTest {
+        val repository = loaded()
+        val id = repository.add("# Verbs\n## Ser\n- soy\n")
+        val newer = repository.delete(id)!!
+        // Another map that had the same id went to the trash a while before.
+        val older = File(newer.folder.parentFile, "$id-${newer.deleted - 60_000}")
+        newer.folder.copyRecursively(older)
+        val trash = loaded()
+        assertEquals(2, trash.trash.value.size)
+        val given = newer.deleted - 30_000
+        val answer = StudyChange.Answer("ser", StudyCard(box = 1, due = 20_001, first = 20_000), before = null)
+
+        trash.changeStudy(id, answer, made = given)
+        assertEquals(setOf("ser"), MetadataFile.decode(File(newer.folder, "meta.json").readText()).study?.keys)
+        assertNull(MetadataFile.decode(File(older, "meta.json").readText()).study)
+
+        // The map it was given for gone for good, the older one with its id takes none of it.
+        assertTrue(trash.deleteForever(trash.trash.value.first { it.folder == newer.folder }))
+        trash.changeStudy(id, answer, made = given)
+        assertNull(MetadataFile.decode(File(older, "meta.json").readText()).study)
     }
 
     @Test
@@ -1986,7 +2142,7 @@ class MapRepositoryTest {
         File(maps, "$id/media/video-mf2k1x.mp4").writeBytes(TestMedia.movie(100))
 
         assertEquals(MediaSummary(videos = 1, audio = 1, bytes = 200), repository.mediaSummary(id))
-        assertEquals(setOf("memo-mf2k1x.mp4"), repository.soundsInPage(id))
+        assertEquals(listOf("memo-mf2k1x.mp4"), pagePlan(repository.read(id), repository.folder(id), AsTheyAreFiles.NONE, stills = null).sounds.map { it.file.name })
     }
 
     @Test
@@ -2031,7 +2187,8 @@ class MapRepositoryTest {
         assertEquals(yaml, repository.read(id))
         assertEquals(MediaSummary(videos = 1, audio = 1, bytes = 160), repository.mediaSummary(id))
         assertEquals(Uncleaned(sounds = setOf("memo-mf2k1x.mp4")), repository.uncleaned(id).copy(stamps = emptyMap()))
-        assertEquals(setOf("memo-mf2k1x.mp4"), repository.soundsInPage(id, asTheyAre = chosenAsTheyAreIn(repository.folder(id), "memo-mf2k1x.mp4")))
+        val chosen = chosenAsTheyAreIn(repository.folder(id), "memo-mf2k1x.mp4").lasting()
+        assertEquals(listOf("memo-mf2k1x.mp4"), pagePlan(repository.read(id), repository.folder(id), chosen, stills = null).sounds.map { it.file.name })
     }
 
     @Test
@@ -2110,6 +2267,117 @@ class MapRepositoryTest {
         // Declined, what it unpacked to goes at once.
         repository.discard(bundle)
         assertEquals(emptyList<String>(), File(files, "unpacking").list().orEmpty().toList())
+    }
+
+    @Test
+    fun `a map's zip holds the text it's given, the map as its screen has it, with that text's pictures, and its file's very bytes when that's the same`() = runTest {
+        val repository = loaded()
+        val id = repository.add("# Trip\n- Beach ![](media/beach.jpg)\n")
+        File(maps, "$id/media").mkdirs()
+        File(maps, "$id/media/beach.jpg").writeBytes(TestMedia.picture())
+        File(maps, "$id/media/pier.jpg").writeBytes(TestMedia.picture(32, 24))
+
+        // Its save still on its way, or not taken by the storage: the zip is the map as it is now, the pier's picture in it.
+        val newest = "# Trip\n- Beach ![](media/beach.jpg)\n- Pier ![](media/pier.jpg)\n"
+        val output = ByteArrayOutputStream()
+        repository.writeZip(id, output, markdown = newest)
+        val entries = unzipped(output.toByteArray()).toMap()
+        assertEquals(newest, entries.getValue("map.md").decodeToString())
+        assertEquals(setOf("map.md", "media/beach.jpg", "media/pier.jpg", "orbit.json"), entries.keys)
+
+        // The same text as its file's, in the file's own encoding and line ends: the file goes as it is, byte for byte.
+        val written = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "# Trip\r\n- Beach ![](media/beach.jpg)\r\n".toByteArray()
+        File(maps, "$id/map.md").writeBytes(written)
+        val same = ByteArrayOutputStream()
+        repository.writeZip(id, same, markdown = repository.read(id))
+        assertArrayEquals(written, unzipped(same.toByteArray()).toMap().getValue("map.md"))
+    }
+
+    @Test
+    fun `a file the map names only in code doesn't count toward what older versions of Orbit open, as it isn't in the zip`() = runTest {
+        val repository = loaded()
+        val id = repository.add("# Trip\nHow to show a video:\n\n```\n![](media/video-1.mp4)\n```\n")
+        val media = File(maps, "$id/media").apply { mkdirs() }
+        RandomAccessFile(File(media, "video-1.mp4"), "rw").use { it.setLength(ZIP_ENTRY_LIMIT_UP_TO_0_4_0 + 1) }
+
+        assertFalse(repository.pastOlderZips(id))
+        val output = ByteArrayOutputStream()
+        repository.writeZip(id, output)
+        assertEquals(listOf("map.md", "orbit.json"), unzipped(output.toByteArray()).map { it.first })
+
+        // Shown, it's in the zip, and older versions refuse it.
+        assertTrue(repository.pastOlderZips(id, markdown = "# Trip\n- A video ![](media/video-1.mp4)\n"))
+    }
+
+    @Test
+    fun `a file that can't go clean and stays here doesn't count toward what older versions of Orbit open`() = runTest {
+        val repository = loaded()
+        val id = repository.add("# Trip\n- Scan <!-- orbit files: [media/file-scan.pdf] -->\n")
+        val media = File(maps, "$id/media").apply { mkdirs() }
+        RandomAccessFile(File(media, "file-scan.pdf"), "rw").use { it.setLength(ZIP_ENTRY_LIMIT_UP_TO_0_4_0 + 1) }
+        val uncleaned = repository.uncleaned(id)
+        assertEquals(setOf("file-scan.pdf"), uncleaned.names)
+
+        // Not chosen to go as it is, it isn't in the zip, so older versions open it.
+        assertFalse(repository.pastOlderZips(id, leavingOut = uncleaned.names))
+        val output = ByteArrayOutputStream()
+        repository.writeZip(id, output)
+        assertEquals(listOf("map.md", "orbit.json"), unzipped(output.toByteArray()).map { it.first })
+
+        // Chosen, it goes, and older versions refuse it.
+        assertTrue(repository.pastOlderZips(id))
+    }
+
+    @Test
+    fun `a map's zip makes room for files that don't compress, which come out bigger`() = runTest {
+        val repository = loaded()
+        val id = repository.add("# Trip\n- Scan <!-- orbit files: [media/file-scan.pdf] -->\n")
+        val media = File(maps, "$id/media").apply { mkdirs() }
+        // Random bytes, as an encrypted or already compressed file is: what DEFLATE writes of them is longer than they are.
+        val noise = ByteArray(64 * 1024 * 1024).also { java.util.Random(5).nextBytes(it) }
+        File(media, "file-scan.pdf").writeBytes(noise)
+
+        val counted = object : java.io.OutputStream() {
+            var size = 0L
+
+            override fun write(byte: Int) {
+                size += 1
+            }
+
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                size += length
+            }
+        }
+
+        var most = 0L
+
+        repository.writeZip(id, counted, chosenAsTheyAreIn(repository.folder(id), "file-scan.pdf"), room = { most = it })
+
+        assertTrue("${counted.size} of ${noise.size} bytes", counted.size > noise.size)
+        assertTrue("${counted.size} of $most", counted.size <= most)
+    }
+
+    @Test
+    fun `what stays out of a page counts its pictures that go but don't fit, and the motions of pictures that go without them`() = runTest {
+        val repository = loaded()
+        val id = repository.add(
+            "# Trip\n- Lake <!-- orbit image: { src: media/picture-1.jpg, motion: media/picture-1-motion.mp4 } -->\n" +
+                "- Pier <!-- orbit image: { src: media/picture-2.jpg, motion: media/picture-2-motion.mp4 } -->\n- Beach ![](media/beach.jpg)\n",
+        )
+        val media = File(maps, "$id/media").apply { mkdirs() }
+        listOf("picture-1.jpg", "picture-2.jpg", "beach.jpg").forEach { File(media, it).writeBytes(TestMedia.picture()) }
+        listOf("picture-1-motion.mp4", "picture-2-motion.mp4").forEach { File(media, it).writeBytes(TestMedia.movie(100)) }
+
+        // The page carries the pier with its motion and the lake without its motion; the beach stays out.
+        val plan = PagePlan(mapOf("picture-1.jpg" to 1L, "picture-2.jpg" to 1L), emptyList(), motionsFitting(repository.read(id), repository.folder(id), stills = setOf("picture-2")))
+        assertEquals(OutOfPage(pictures = 1, motions = 1), repository.outOfPage(id, plan))
+
+        // The lake out too, its motion stays out with it, counted with its picture.
+        val pierAlone = PagePlan(mapOf("picture-2.jpg" to 1L), emptyList(), plan.motions)
+        assertEquals(OutOfPage(pictures = 2, motions = 0), repository.outOfPage(id, pierAlone))
+
+        // One left out of every way out, as a file that can't go clean and wasn't chosen, isn't counted as left out of the page.
+        assertEquals(OutOfPage(pictures = 1, motions = 0), repository.outOfPage(id, pierAlone, leavingOut = setOf("picture-1.jpg", "picture-1-motion.mp4")))
     }
 
     @Test
@@ -2427,9 +2695,8 @@ class MapRepositoryTest {
 
     @Test
     fun `a percent-encoded reference keeps the file it names`() {
-        assertTrue(pointsAtMedia("![](media/caf%C3%A9.jpg)", "café.jpg"))
-        assertTrue(pointsAtMedia("![](media/picture%2D1.jpg)", "picture-1.jpg"))
-        assertFalse(pointsAtMedia("![](media/picture%2D1.jpg)", "picture-2.jpg"))
+        assertEquals(setOf("café.jpg"), mediaPointedAt("![](media/caf%C3%A9.jpg)", listOf("café.jpg")))
+        assertEquals(setOf("picture-1.jpg"), mediaPointedAt("![](media/picture%2D1.jpg)", listOf("picture-1.jpg", "picture-2.jpg")))
     }
 
     @Test

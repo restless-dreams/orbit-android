@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hyuchia.orbit.OrbitApplication
 import com.hyuchia.orbit.data.MapTags
+import com.hyuchia.orbit.data.directorySynced
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -108,5 +109,29 @@ class HomeNewMapTagTest {
         val id = made { model.create("Another secret", it) }
 
         assertEquals(listOf("classified"), tags(id))
+    }
+
+    @Test
+    fun `a lock that comes as the map's files are written leaves it as one made just before`() {
+        val model = pickedThenLocked()
+        app.container.privateMaps.lock.unlock()
+
+        // Asked for with the tag showing; the screen goes off as the new map's folder is being filled.
+        directorySynced = { folder ->
+            if (folder.name.startsWith(".new-")) {
+                app.container.privateMaps.lock.screenOff()
+            }
+        }
+
+        val id = try {
+            made { model.create("Another secret", it) }
+        } finally {
+            directorySynced = null
+        }
+
+        // As a map made just before the lock: it carries the tag Home showed as it was asked for, and nothing more.
+        assertTrue(app.container.privateMaps.view.value.locked)
+        assertEquals(listOf("classified"), tags(id))
+        assertFalse(app.container.maps.summary(id)!!.metadata.isPrivate)
     }
 }

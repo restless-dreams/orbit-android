@@ -10,16 +10,33 @@ import androidx.lifecycle.viewModelScope
 import com.hyuchia.orbit.Logs
 import com.hyuchia.orbit.PendingShares
 import com.hyuchia.orbit.R
+import com.hyuchia.orbit.SharedFiles
+import com.hyuchia.orbit.assistant.Revision
+import com.hyuchia.orbit.assistant.ScreenIdea
+import com.hyuchia.orbit.assistant.ScreenMapTools
+import com.hyuchia.orbit.assistant.ScreenSplit
+import com.hyuchia.orbit.assistant.revisionOf
+import com.hyuchia.orbit.data.ANCHOR_KEY
 import com.hyuchia.orbit.data.AsTheyAreFiles
+import com.hyuchia.orbit.data.Backlink
 import com.hyuchia.orbit.data.Checkpoint
 import com.hyuchia.orbit.data.CopiedMedia
 import com.hyuchia.orbit.data.FileChanged
+import com.hyuchia.orbit.data.IdeaDate
+import com.hyuchia.orbit.data.LinkResult
+import com.hyuchia.orbit.data.LinkTarget
+import com.hyuchia.orbit.data.MAP_LINK_SCHEME
 import com.hyuchia.orbit.data.MEDIA_DIRECTORY
+import com.hyuchia.orbit.data.MapEditResult
+import com.hyuchia.orbit.data.MapLink
+import com.hyuchia.orbit.data.MapLinks
+import com.hyuchia.orbit.data.MapOrbitId
 import com.hyuchia.orbit.data.MapRepository
 import com.hyuchia.orbit.data.MapSummary
 import com.hyuchia.orbit.data.MapText
 import com.hyuchia.orbit.data.MediaRefusedException
 import com.hyuchia.orbit.data.MediaSummary
+import com.hyuchia.orbit.data.ScreenLinking
 import com.hyuchia.orbit.data.SettingsRepository
 import com.hyuchia.orbit.data.Uncleaned
 import com.hyuchia.orbit.data.VersionReason
@@ -35,7 +52,12 @@ import com.hyuchia.orbit.page.AppTheme
 import com.hyuchia.orbit.page.AudienceCommand
 import com.hyuchia.orbit.page.CheckedMap
 import com.hyuchia.orbit.page.CopiedIdea
+import com.hyuchia.orbit.page.FoundIdea
+import com.hyuchia.orbit.page.IdeaPlace
 import com.hyuchia.orbit.page.ImportedFile
+import com.hyuchia.orbit.page.KeptText
+import com.hyuchia.orbit.page.LinkEdit
+import com.hyuchia.orbit.page.LinkedIdea
 import com.hyuchia.orbit.page.MapCommand
 import com.hyuchia.orbit.page.MapFile
 import com.hyuchia.orbit.page.MapInsets
@@ -45,17 +67,23 @@ import com.hyuchia.orbit.page.MapPage
 import com.hyuchia.orbit.page.MapPrinter
 import com.hyuchia.orbit.page.MapSettings
 import com.hyuchia.orbit.page.MapState
+import com.hyuchia.orbit.page.MapToolAnswer
 import com.hyuchia.orbit.page.Media
 import com.hyuchia.orbit.page.PageException
+import com.hyuchia.orbit.page.PageSizes
 import com.hyuchia.orbit.page.PastedIdeas
 import com.hyuchia.orbit.page.PictureRequest
+import com.hyuchia.orbit.page.PlannedSplit
 import com.hyuchia.orbit.page.PrintRequest
+import com.hyuchia.orbit.page.SplitMade
 import com.hyuchia.orbit.page.ViewMode
 import com.hyuchia.orbit.page.WebPage
 import com.hyuchia.orbit.page.mapBaseUrl
 import com.hyuchia.orbit.present.Audience
 import com.hyuchia.orbit.present.BrowserRoom
 import com.hyuchia.orbit.privacy.PrivateView
+import com.hyuchia.orbit.privacy.conceals
+import com.hyuchia.orbit.reminders.anchorForDate
 import com.hyuchia.orbit.reminders.ideaAmong
 import com.hyuchia.orbit.sketch.SketchSession
 import com.hyuchia.orbit.study.NEW_CARDS_A_DAY
@@ -69,6 +97,7 @@ import com.hyuchia.orbit.ui.noteBoxOn
 import com.hyuchia.orbit.ui.pictureAddress
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -85,11 +114,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.serializer
@@ -105,6 +139,7 @@ import java.io.OutputStream
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Whether a save the page made at `revision` (null from a page before
@@ -145,6 +180,36 @@ private const val CLOSED_SAVE_TRIES = 40
 /** How long leaving a map waits for the page to keep what was being typed. */
 private const val FINISH_EDITING_MILLISECONDS = 1_000L
 
+/** The kind of the page's save of a call of the assistant's map tools. */
+private const val KIND_ASSISTANT = "assistant"
+
+/** How many times a share whose page stopped as it was added is tried: one that stops the next page too may be what stops it. */
+private const val MAP_SHARE_TRIES = 2
+
+/** What the AI is told of a change whose save crossed another change to the map: it's in the map's history, not on the map. */
+private const val SAVE_SET_ASIDE = "The map changed meanwhile (the person undid something, or a change came from elsewhere), so this change went into the map's history instead of onto the map. Read the map again before you change it."
+
+/** What the AI is told of a change the screen didn't save, as the map can only be looked at by then: it's nowhere. */
+private const val SAVE_NOT_TAKEN = "The map can't be changed right now, so this change wasn't saved. Read the map again before you change it."
+
+/** What became of the page's save of a call of the assistant's: the map's text now, set aside into the map's history, or dropped. */
+private enum class SaveFate { Taken, SetAside, Dropped }
+
+/**
+ * What became of a share the map took: added, for a save to hold; refused,
+ * or nothing to add, which was said and lasts; to be taken again, as the
+ * map can't take it now; or lost with its page, which stopped or didn't
+ * answer before it said, taken again once ([MAP_SHARE_TRIES]).
+ */
+private enum class ShareTaken { Added, Refused, Again, Lost }
+
+/**
+ * Whether a save written with `result` is held, and so what it added: in the
+ * map's file, its history, or the one it took to the trash. Not one the
+ * storage didn't take, nor one refused, as text that would empty the map.
+ */
+private fun holdsSave(result: WriteResult): Boolean = result == WriteResult.Written || result == WriteResult.Changed || result == WriteResult.Missing
+
 /**
  * How long a closing map waits for its page to answer, everything it said
  * before with it, before the page goes back; and as long again for it to
@@ -154,6 +219,9 @@ private const val LAST_WORD_MILLISECONDS = 2_000L
 
 /** A rehearsal shorter than this was stopped at once, and keeps nothing. */
 private const val REHEARSAL_MINIMUM_MILLISECONDS = 3_000L
+
+/** How long what links to a map is worked out after nothing shows it any more: a menu opened again soon has it at once. */
+private const val BACKLINKS_KEPT_MILLISECONDS = 5_000L
 
 /**
  * Map `id` on its screen: the page drawing it, what's said and done on it,
@@ -165,6 +233,23 @@ class MapViewModel(
     private val maps: MapRepository,
     private val appSettings: SettingsRepository,
     private val app: MapApp,
+
+    /**
+     * A link's fragment the map opens at, followed from another map: the idea
+     * with that anchor, else that Orbit id, else its center; [MapUi.fragment]
+     * says which the page found.
+     */
+    fragment: String? = null,
+
+    /** Opens at its center, in focus, rather than where it was left: a link to the whole map led here. */
+    opensAtCenter: Boolean = false,
+
+    /**
+     * Without a fragment, the idea it opens at by its place and name: a link
+     * from it to the map it was opened from, followed back from there ("Linked
+     * from"); [MapUi.placed] says which the page found.
+     */
+    place: IdeaPlace? = null,
 ) : ViewModel() {
     private val state = MutableStateFlow(MapUi())
     private val events = Channel<MapEvent>(Channel.BUFFERED)
@@ -179,12 +264,32 @@ class MapViewModel(
     /** Bumped when the page is replaced, so the screen shows the new one. */
     val pageGeneration = MutableStateFlow(0)
 
+    private val moving = MutableStateFlow(0)
+
+    /** Where the assistant last flew the map, following a turn, until the page says it's there: that flight isn't the person's. */
+    private var assistantFlight: String? = null
+
+    /** The assistant's map tools running on the page now: whatever the map does meanwhile (show_node's flight, an idea in focus renamed) is theirs. */
+    private val assistantCalls = AtomicInteger(0)
+
+    /**
+     * How many times the person has moved the map or touched it: a tap, a
+     * drag or a pinch on it, a key pressed on it, or a way to an idea from
+     * the screen (the outline, search, a breadcrumb, a link, a step of the
+     * assistant's). The assistant follows a turn's changes only while this
+     * stays as it was when the turn began ([followTurns]).
+     */
+    val moves: StateFlow<Int> = moving.asStateFlow()
+
     /** The map as it is now. */
     private var markdown = ""
 
     /** The map's file as this screen last wrote or read it: a save is only written while the file is still that. */
     @Volatile
     private var written = ""
+
+    /** The text a write is putting in the map's file, while it does: the file may be it already, before [written] is. */
+    private var writing: String? = null
 
     private var deleted = false
 
@@ -197,6 +302,11 @@ class MapViewModel(
      * Orbit) is the map's then too. Closing goes by this one.
      */
     private var readOnlyNow: ReadOnly? = null
+        set(value) {
+            field = value
+            // Under the storage's lock, the map's own reason is hidden, and nothing restored could be written there anyway.
+            state.update { it.copy(restoresVersions = value != ReadOnly.Newer && value != ReadOnly.Storage) }
+        }
 
     /** Whether the screen is going: what it writes from then on is its last. */
     @Volatile
@@ -209,17 +319,40 @@ class MapViewModel(
     private val undoStack = ArrayDeque<String>()
     private val redoStack = ArrayDeque<String>()
 
+    /** Each step's number, beside it on the undo stack and the redo stack: it goes with its step from one to the other. */
+    private val undoSteps = ArrayDeque<Long>()
+
+    private val redoSteps = ArrayDeque<Long>()
+
+    /** The number the last step to undo was given. */
+    private var lastStep = 0L
+
     /** The ideas each step of undo renamed, which undo takes back and redo makes again. */
     private val undoRenames = UndoRenames()
 
     /** The saves being written one after another, until the screen goes: its newest text, and texts set aside, none of them lost. */
     private val saves = SaveQueue(viewModelScope, write = ::write, keepAside = ::keepAside)
 
+    /**
+     * Texts set aside that the map's history couldn't take, as its storage
+     * was full, the oldest first: this screen holds their only copy, and
+     * keeps them with its next try at saving (see [MapUi.unsaved]).
+     */
+    private val asidesNotKept = ArrayDeque<String>()
+
+    /**
+     * What the screen says once a text set aside is in the history, for the
+     * texts that don't say the map changed elsewhere ([MapEvent.KeptInHistory]):
+     * nothing for the text on screen as a version replaced it, which the
+     * restore's own message covers, or that YAML Orbit couldn't make a map of.
+     */
+    private val asideWords = HashMap<String, MapEvent?>()
+
     /** Goes up whenever the screen catches up with a change made elsewhere: saves made before it aren't written. */
     private var generation = 0
 
-    /** When the screen opened the map, by the clock the trash dates deletions by: only one made since is this map's to keep a save in. */
-    private val opened = maps.now()
+    /** The trash as the screen opened the map: only a map deleted under its id since, not one there already, is this one, to keep a save in. */
+    private val opened = maps.trashMark(id)
 
     /**
      * Why the next save keeps the map as it was in its history first, when
@@ -241,6 +374,98 @@ class MapViewModel(
 
     /** The map before the source editor opened, to undo it in one step. */
     private var sourceStart: String? = null
+
+    /** The fragment of the link the map opens at, until the page has drawn the map at it. */
+    private var openingAt: String? = fragment
+
+    /** Whether the map opens at its center, until the page has drawn it there: drawn again later, it opens where it was left. */
+    private var openingAtCenter = opensAtCenter
+
+    /** The idea the map opens at by its place, until the page has drawn the map at it. */
+    private var openingPlace: IdeaPlace? = place
+
+    /** How many saves the screen has made, to tell a split's from the ones before it ([SplitWrite]). */
+    private var saveCount = 0
+
+    /** The newest save in the map's file, or in its history: the shares added before it are held there. */
+    private var settledSave = 0
+
+    /** Where this screen takes shares from ([takeShares]). */
+    private var sharesFrom: PendingShares? = null
+
+    /** The shares this screen took, by id, each with the number of the save that holds it once it's added (null until then). */
+    private val sharesTaken = mutableMapOf<String, Int?>()
+
+    /** How many times a page said it's ready: a share whose page stopped as it was added is taken again by the next. */
+    private val pagesReady = MutableStateFlow(0)
+
+    /** A branch being made a map of its own: one at a time. */
+    private var splitting = false
+
+    /** The split's change to this map, while it waits to hear how its write went. */
+    private var splitWrite: SplitWrite? = null
+
+    /** The latest branches made maps of their own here, for their Undo and Redo, the latest last. */
+    private val splits = ArrayDeque<SplitRecord>()
+
+    /** Undo and Redo of splits, one after the other. */
+    private val splitWork = Mutex()
+
+    /** The writes of texts an Undo of a split brought back, waited for before the split's map goes to the trash. */
+    private val restoreWaits = ArrayList<WriteWait>()
+
+    /** The writes of a talk's changes, waited for before their ideas count as joined (see [SpokenIdeas]). */
+    private val talkWrites = ArrayList<WriteWait>()
+
+    /** The map's link id and anchors, kept as earlier text comes back (see [LinkKeeping]). */
+    private val linkKeeping = LinkKeeping()
+
+    /** Links made to this map while it shows here are written through its page, on the map as the screen has it (see [ScreenLinking]). */
+    private val screenLinking = object : ScreenLinking {
+        override suspend fun text(): String = withContext(Dispatchers.Main) { markdown }
+
+        override suspend fun link(edit: LinkEdit): LinkedIdea = withContext(Dispatchers.Main) { linkThroughPage(edit) }
+    }
+
+    /** The assistant's map tools run on this map through its page while it shows here, each change saved as any edit (see [ScreenMapTools]). */
+    private val screenTools = object : ScreenMapTools {
+        override suspend fun text(): String? = withContext(Dispatchers.Main) { markdown.takeIf { state.value.ready } }
+
+        override suspend fun takesChanges(): Boolean = withContext(Dispatchers.Main) { state.value.let { it.ready && it.takesEdits && it.keptFromChanges == null } }
+
+        override suspend fun saveTyping(): Boolean = withContext(Dispatchers.Main) { typingSaved() }
+
+        override suspend fun trial(name: String, input: JsonObject, allowed: List<String>): MapToolAnswer = withContext(Dispatchers.Main) { runMapTool(name, input, allowed, trial = true) }
+
+        override suspend fun run(name: String, input: JsonObject, allowed: List<String>): MapToolAnswer = withContext(Dispatchers.Main) { runMapTool(name, input, allowed, trial = false) }
+
+        override suspend fun idea(given: String): ScreenIdea? = withContext(Dispatchers.Main) {
+            val nodes = state.value.map?.nodes?.takeIf { state.value.ready } ?: return@withContext null
+            val node = ideaNamed(nodes, given) ?: return@withContext null
+            ScreenIdea(node.id, pathOf(nodes, node), listOfNotNull(node.icon, node.text).joinToString(" "), node.childCount)
+        }
+
+        override suspend fun link(id: String, url: String): MapToolAnswer = withContext(Dispatchers.Main) { linkForAssistant(id, url) }
+
+        override suspend fun split(id: String, private: Boolean): ScreenSplit = withContext(Dispatchers.Main) { splitForAssistant(id, private) }
+
+        override suspend fun attach(id: String, file: MapFile): MapToolAnswer = withContext(Dispatchers.Main) { attachForAssistant(id, file) }
+
+        override suspend fun busy(): Boolean = withContext(Dispatchers.Main) { state.value.presentation != null || state.value.study != null }
+    }
+
+    /** What became of the page's last save of a call of the assistant's; null while none came since the call was sent. */
+    private var assistantSave: SaveFate? = null
+
+    /**
+     * The map's text the page's last change of the assistant's was made on,
+     * as this screen had it as that change's save came: what the turn's Undo
+     * checks nothing else changed the map between the assistant's changes.
+     */
+    private var assistantBase: String? = null
+
+    /** How many of the page's saves this screen has taken onto its map: what tells a change's own save from others that came meanwhile ([baseSince]). */
+    private var savesTaken = 0
 
     /**
      * Boxes of notes' checklists checked or unchecked here, by idea and line,
@@ -270,6 +495,14 @@ class MapViewModel(
             save(text)
         },
         keepAside = { text -> saves.setAside(text) },
+        keepUnread = { text ->
+            asideWords[text] = MapEvent.Snackbar(
+                ShownText.Resource(R.string.map_source_kept_in_history),
+                other = ShownText.Resource(R.string.common_version_history),
+                onOther = ::openHistory,
+            )
+            saves.setAside(text)
+        },
     )
 
     /** The version history, while it's open. */
@@ -296,11 +529,6 @@ class MapViewModel(
         clock = app::elapsedRealtime,
         focus = { idea -> page.send(MapCommand.Focus(idea)) },
         map = { presentation -> theme?.let { AudienceCommand.Show(markdown, it, mapBaseUrl(id), presentation.current, presentation.captions) } },
-        leaving = { presentation, now ->
-            if (presentation.rehearsing) {
-                rehearsed[presentation.index] = (rehearsed[presentation.index] ?: 0L) + now - presentation.stepStartedAt
-            }
-        },
         length = ::videoLength,
     )
 
@@ -336,9 +564,6 @@ class MapViewModel(
         keep = { path -> viewModelScope.launch { remembering { maps.savePath(id, path) } } },
         say = { event -> events.trySend(event) },
     )
-
-    /** A rehearsal's time on each step of its path so far, by place, in milliseconds: an idea the path comes back to has a time for each visit. */
-    private val rehearsed = mutableMapOf<Int, Long>()
 
     /** Where an idea being dragged came from: under which idea, to tell it moved somewhere else. */
     private var dragFrom: String? = null
@@ -410,10 +635,12 @@ class MapViewModel(
         change = { nodeId, key, value -> change(nodeId, mapOf(key to value)) },
         giveMotion = { nodeId, picture, motion -> change(nodeId, mapOf("image" to motion), onto = mapOf("image" to picture)) },
         pictures = pictureTurns,
+        changePicture = { nodeId, picture, image -> change(nodeId, mapOf("image" to image), onto = mapOf("image" to picture)) },
         addFiles = { nodeId, files -> addFilesToIdea(nodeId, files) },
         say = { event -> events.trySend(event) },
         untitled = ::untitled,
         ideas = followedIdeas,
+        stillTakes = ::copyLands,
     )
 
     /** Sketching on ideas' planets (sketch/): the canvas over a planet, and the drawing kept as its picture. */
@@ -441,10 +668,99 @@ class MapViewModel(
         locked = locked,
         page = { page },
         change = { nodeId, key, value -> change(nodeId, mapOf(key to value)) },
+        changePicture = { nodeId, picture, image -> change(nodeId, mapOf("image" to image), onto = mapOf("image" to picture)) },
         tell = { events.trySend(it) },
         pictures = pictureTurns,
         ideas = followedIdeas,
+        locksNow = ::locks,
+        lockedSince = ::lockedSince,
     )
+
+    /**
+     * Whether Settings hides private maps while they're locked, as it says now:
+     * links then find them as maps that aren't here. Hiding until it's read.
+     */
+    private val hidingPrivateMaps = MutableStateFlow(true).also { hiding ->
+        viewModelScope.launch { appSettings.settings.map { it.hideLockedPrivateMaps }.distinctUntilChanged().collect { hiding.value = it } }
+    }
+
+    /** Links between maps on this map: following one, linking an idea to another map, copying a link to an idea. */
+    internal val linking = MapLinking(
+        mapId = id,
+        links = app.links,
+        ui = ui,
+        scope = viewModelScope,
+        say = { event -> events.trySend(event) },
+        untitled = ::untitled,
+        change = { nodeId, changes -> change(nodeId, changes) },
+        focus = { nodeId -> focus(nodeId, point = true) },
+        findFragment = ::findFragment,
+        linkHere = ::linkHere,
+        copy = { label, text -> app.clipboard.copy(label, text, text, id, sensitive = isPrivate()) },
+        lockedSince = ::lockedSince,
+        locks = ::locks,
+        restore = maps::restore,
+        trash = { maps.trash.value },
+        summary = maps::summary,
+        hiding = { app.privateLock.view.value.conceals(hidingPrivateMaps.value) },
+    )
+
+    /**
+     * Where links between maps lead from this map now, as following them finds
+     * them: found again as maps change, go to the trash, lock and unlock, and
+     * as Settings hides private maps or shows them. The screen says by it where
+     * each goes, in presentations and study sessions too, which are drawn with
+     * this map alone.
+     */
+    internal val linkTargets: StateFlow<(String) -> LinkTarget> =
+        combine(maps.maps, maps.trash, app.privateLock.view, hidingPrivateMaps) { _, _, view, hiding -> linkTargets(view.conceals(hiding)) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, linkTargets(app.privateLock.view.value.conceals(hidingPrivateMaps.value)))
+
+    /** Where a link leads, with private maps hidden or not (`hidingPrivate`): see [linkTargets]. */
+    private fun linkTargets(hidingPrivate: Boolean): (String) -> LinkTarget = { url -> linking.target(url, hidingPrivate) }
+
+    /**
+     * The other maps' ideas that link to this map, or to its ideas ("Linked
+     * from"), as maps change, go to the trash, lock and unlock: a locked private
+     * map once, as its cover, and none of them while Settings hides private
+     * maps as they're locked. Null until someone looks: worked out only while
+     * the screen shows them.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal val backlinks: StateFlow<List<Backlink>?> =
+        (
+            app.links?.let { links ->
+                combine(app.privateLock.view, hidingPrivateMaps) { view, hiding -> view.conceals(hiding) }
+                    .distinctUntilChanged()
+                    .flatMapLatest { hiding -> links.backlinks(id, hidingPrivate = hiding) }
+            } ?: flowOf(emptyList())
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(BACKLINKS_KEPT_MILLISECONDS), null)
+
+    /** Opens "Linked from", the ideas on other maps that link here, in place of a panel; or closes it. Not under the map's lock. */
+    internal fun showLinkedFrom(open: Boolean) {
+        if (open && locked.value) {
+            return
+        }
+
+        state.update { it.copy(linkedFrom = open, panel = if (open) null else it.panel) }
+    }
+
+    /**
+     * Opens the map `backlink` is in, in this one's place, at its idea that
+     * holds the link (by its place and name; a locked private map at its
+     * center, through its lock), as following a link does: Back comes here,
+     * to the idea in focus. While this map is busy with something a new map
+     * would end, it stays, and says why.
+     */
+    internal fun openBacklink(backlink: Backlink) {
+        stayingBecause(state.value)?.let { why ->
+            events.trySend(MapEvent.Snackbar(ShownText.Resource(why)))
+            return
+        }
+
+        val at = backlink.path?.let { path -> backlink.ideaName?.let { IdeaPlace(path, it) } }
+        events.trySend(MapEvent.Follow(backlink.mapId, fragment = null, idea = state.value.sun?.id, at = at))
+    }
 
     /** The map's sounds, one at a time: they go on as panels and the viewer come and go, and stop with the map. */
     val sounds = app.soundPlayback(viewModelScope, ::mediaModel)
@@ -509,6 +825,8 @@ class MapViewModel(
         }
 
         maps.showing(id, true)
+        app.links?.showing(id, screenLinking)
+        app.mapTools?.showing(id, screenTools)
         viewModelScope.launch { remembering { maps.markOpened(id) } }
 
         // A newer version from elsewhere (another device, the folder, ideas caught on the go, a screen that closed on
@@ -516,7 +834,7 @@ class MapViewModel(
         // A file as this screen last wrote or read it came from nowhere else, and a save on its way stays good.
         viewModelScope.launch {
             maps.replaced.filter { it == id }.collect {
-                readSettled({ runCatching { maps.read(id) }.getOrNull() }, { written })?.takeIf { it != written }?.let { text ->
+                readSettled({ runCatching { maps.read(id) }.getOrNull() }, { written })?.takeIf { it != written && it != writing }?.let { text ->
                     sourceEditing.afterTyping { catchUp(text) }
                 }
             }
@@ -547,11 +865,18 @@ class MapViewModel(
             }
         }
 
-        // A newer Orbit keeps the app's files: maps are only shown.
+        // A newer Orbit keeps the app's files: maps are only shown. Orbit's own again, the lock goes, the map's own reasons
+        // to be only shown staying with the page, and what waited for the storage is saved at once.
         viewModelScope.launch {
             maps.writable.collect { writable ->
                 if (!writable) {
                     page.send(MapCommand.Lock(LOCK_STORAGE))
+                } else if (state.value.readOnly == ReadOnly.Storage) {
+                    page.send(MapCommand.Lock(if (maps.exists(id)) null else LOCK_DELETED))
+
+                    if (state.value.unsaved) {
+                        saveAgain()
+                    }
                 }
             }
         }
@@ -575,25 +900,59 @@ class MapViewModel(
      */
     private suspend fun write(save: Save) {
         if (save.generation != generation) {
-            keepAside(save.text)
+            splitWrite?.heard(save.generation, save.number, WriteResult.Changed)
+            restoreWaits.forEach { it.heard(save.generation, save.number, WriteResult.Changed) }
+            heardByTalk(save, WriteResult.Changed)
+
+            // The shares it holds are in the history once it's kept there: one it can't take yet, as it's full, holds none.
+            if (keepAside(save.text)) {
+                saveSettled(save.number)
+            }
+
             return
         }
 
         val reason = nextReason
         nextReason = null
         val checkpoint = if (reason != null) Checkpoint.Always else Checkpoint.Interval
+        writing = save.text
 
-        when (maps.write(id, save.text, base = written, checkpoint = checkpoint, reason = reason ?: VersionReason.Editing)) {
+        val result = try {
+            maps.write(id, save.text, base = written, checkpoint = checkpoint, reason = reason ?: VersionReason.Editing)
+        } finally {
+            writing = null
+        }
+
+        // A split waiting to hear its change here was written, and an Undo's restore, hear how the write went; over a change from
+        // elsewhere, only once the map is read as it is now, so they hear it in the same step as the screen catches up: a split over
+        // before then would leave its stub, whose new map goes to the trash, for the catch-up to keep for Undo. Storage only a newer
+        // Orbit can change now is tried again, as a full one is: that's not written yet.
+        val now = if (result == WriteResult.Changed) runCatching { maps.read(id) }.getOrNull() else null
+        val heard = if (result == WriteResult.Refused && !maps.writable.value) WriteResult.NotWritten else result
+        splitWrite?.heard(save.generation, save.number, heard)
+        restoreWaits.forEach { it.heard(save.generation, save.number, heard) }
+        heardByTalk(save, heard)
+
+        // What it holds is in the map's file, or its history, or the one it took to the trash; not when the storage didn't
+        // take it, which tries again, nor when the text was refused, as one that would empty the map: nothing was written.
+        if (holdsSave(result)) {
+            saveSettled(save.number)
+        }
+
+        when (result) {
             WriteResult.Written -> {
                 written = save.text
 
-                if (state.value.unsaved) {
+                // Saved after all once texts set aside are in the history too; until then, it's only those that wait.
+                if (state.value.unsaved && asidesNotKept.isEmpty()) {
                     savingAgain?.cancel()
-                    state.update { it.copy(unsaved = false) }
+                    state.update { it.copy(unsaved = false, unsavedAsides = false) }
                     events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.map_saved_after_all)))
+                } else if (state.value.unsaved) {
+                    state.update { it.copy(unsavedAsides = true) }
                 }
             }
-            WriteResult.NotWritten -> notWritten(reason)
+            WriteResult.NotWritten -> notWritten(reason, latest = true)
             WriteResult.Changed -> {
                 // Gone already, the screen can't say so: the one showing the map again does (see onCleared).
                 if (closing) {
@@ -601,22 +960,31 @@ class MapViewModel(
                 }
 
                 events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.map_changed_elsewhere)))
-                runCatching { maps.read(id) }.getOrNull()?.let(::catchUp)
+
+                // The screen caught up with the map as it is now already, as it heard of the change: what was done here since stays.
+                now?.takeIf { it != written }?.let(::catchUp)
             }
             WriteResult.Refused -> if (!maps.writable.value) {
                 // Storage only a newer Orbit can change now took nothing, as an idea typed as it locked: like a full
                 // storage, the text stays here, and is tried again, rather than taken for one that would empty the map.
-                notWritten(reason)
+                notWritten(reason, latest = true)
             } else {
-                // Text that would have emptied the map: the map stays as it was, and so does the screen.
-                events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.map_change_not_saved)))
-                runCatching { maps.read(id) }.getOrNull()?.let(::catchUp)
+                // The version the write would have kept first is kept by the next one, as the map's still as it was.
+                nextReason = nextReason ?: reason
+
+                // Text that would have emptied the map: the map stays as it was, and so does the screen, with no step to undo
+                // for that text, which would only be refused again. Typing that came after it on the screen holds all it
+                // did, and its own save follows: nothing goes back, nor is that typing set aside.
+                if (save.text == markdown) {
+                    events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.map_change_not_saved)))
+                    runCatching { maps.read(id) }.getOrNull()?.let { text -> catchUp(text, refused = true) }
+                }
             }
             WriteResult.Missing -> {
                 // Gone to the trash as it was made (by the folder, or from the list beside it), as an idea typed as it
                 // went: the text goes into the history the map took there, which restoring it brings back, and the
                 // screen says so. A map this screen deleted itself says nothing more.
-                if (maps.keepAsideInTrash(id, save.text, deletedSince = opened) && !deleted) {
+                if (maps.keepAsideInTrash(id, save.text, since = opened) && !deleted) {
                     events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.map_change_kept_in_trash)))
                 }
 
@@ -630,36 +998,84 @@ class MapViewModel(
         versionHistory.refresh()
     }
 
+    /** A talk's changes waiting for their writes hear how `save` was written: one written, or kept from the map, is done with. */
+    private fun heardByTalk(save: Save, written: WriteResult) {
+        talkWrites.forEach { it.heard(save.generation, save.number, written) }
+        talkWrites.removeAll { it.result.isCompleted }
+    }
+
     /**
      * The storage didn't take a save: its text stays here, the file as it
      * was, and the whole text is tried again a while later (see
-     * [MapUi.unsaved]), with `reason` for the version kept before it.
+     * [MapUi.unsaved]), with `reason` for the version kept before it:
+     * `latest` when it's the screen's newest text, not only one set aside.
      */
-    private fun notWritten(reason: VersionReason?) {
+    private fun notWritten(reason: VersionReason?, latest: Boolean) {
         nextReason = nextReason ?: reason
-        state.update { it.copy(unsaved = true) }
+        // The screen's newest text not written, or only a text set aside, as long as the newest one is.
+        state.update { it.copy(unsaved = true, unsavedAsides = !latest && (!it.unsaved || it.unsavedAsides)) }
         savingAgain?.cancel()
 
         savingAgain = viewModelScope.launch {
             delay(SAVE_RETRY_MILLISECONDS)
-            save(markdown)
+            saveWhatWaits()
         }
+    }
+
+    /** Saves the map's text again, after the texts set aside that the history couldn't take. */
+    private fun saveWhatWaits() {
+        while (asidesNotKept.isNotEmpty()) {
+            saves.setAside(asidesNotKept.removeFirst())
+        }
+
+        save(markdown)
     }
 
     /**
      * Keeps a text made on the map as it was before a change from elsewhere
      * in its history, and says so: it never goes over the map as it is. A
-     * text the map is now holds nothing more, and isn't kept again.
+     * text the map is now holds nothing more, and isn't kept again. Gone to
+     * the trash meanwhile, the map keeps it in the history it took there,
+     * which restoring it brings back. One the history can't take, as its
+     * storage is full, stays here, unsaved, and is tried again: nothing says
+     * it's in the history until it is. True once the map, its history, or
+     * the one it took to the trash holds it.
      */
-    private suspend fun keepAside(text: String) {
+    private suspend fun keepAside(text: String): Boolean {
         if (text == markdown) {
-            return
+            return true
         }
 
-        maps.keepAside(id, text)
-        events.trySend(MapEvent.KeptInHistory)
-        versionHistory.refresh()
+        return keepAsideNow(text)
     }
+
+    /** Keeps `text` set aside, as [keepAside] does, even when it's the text on screen. */
+    private suspend fun keepAsideNow(text: String): Boolean {
+        if (maps.keepAside(id, text)) {
+            (if (text in asideWords) asideWords.remove(text) else MapEvent.KeptInHistory)?.let(events::trySend)
+            versionHistory.refresh()
+            return true
+        }
+
+        if (!maps.exists(id)) {
+            // A map this screen deleted itself says nothing more; one gone for good takes nothing.
+            val kept = maps.keepAsideInTrash(id, text, since = opened)
+
+            if (kept && !deleted) {
+                events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.map_change_kept_in_trash)))
+            }
+
+            return kept
+        }
+
+        asidesNotKept.addLast(text)
+        notWritten(null, latest = false)
+        return false
+    }
+
+    /** Keeps `text` set aside in the map's history, or in the one it took to the trash: false when neither took it. */
+    private suspend fun keptAside(text: String): Boolean =
+        maps.keepAside(id, text) || (!maps.exists(id) && maps.keepAsideInTrash(id, text, since = opened))
 
     /**
      * The idea removed with ideas under it, going from `before` to `after`:
@@ -678,8 +1094,21 @@ class MapViewModel(
         return VersionReason.Removing(top.label(app.words.string(R.string.common_untitled)), gone.size - 1)
     }
 
-    /** Shows the map's file as it is now, after a change made elsewhere: what was on screen goes on the undo stack. */
-    private fun catchUp(text: String) {
+    /** The idea whose branch went to a map of its own, going from `before` to `after`, and how many ideas went with it. */
+    private fun splitBranch(before: List<MapNode>, after: List<MapNode>): VersionReason.Split? {
+        val left = after.mapTo(HashSet()) { it.id }
+        val gone = before.filter { it.id !in left }
+        val stub = gone.firstOrNull()?.parentId?.let { parent -> before.firstOrNull { it.id == parent } } ?: return null
+        return VersionReason.Split(stub.label(app.words.string(R.string.common_untitled)), gone.size)
+    }
+
+    /**
+     * Shows the map's file as it is now, after a change made elsewhere: what
+     * was on screen goes on the undo stack. Or, `refused`, after the text on
+     * screen wasn't written, as it would have emptied the map: it's no step
+     * to undo, and undo goes on from the map as it is.
+     */
+    private fun catchUp(text: String, refused: Boolean = false) {
         // Text the screen has already: saves made on it stay good, and the page's revision with them.
         if (text == markdown) {
             written = text
@@ -689,25 +1118,51 @@ class MapViewModel(
         generation += 1
         // A save still waiting was made on the map before the change: it goes into the history, not over the change.
         saves.caughtUp()
+        // A split whose change here wasn't written yet goes with it, and its new map to the trash: Undo doesn't bring back a
+        // stub of it, rather the map as it was before the split, as the step before it.
+        val splitLost = splitWrite?.let { it.saved && !it.landed } == true
+        splitWrite?.lost()
+        restoreWaits.forEach(WriteWait::lost)
+        talkWrites.forEach(WriteWait::lost)
+        talkWrites.clear()
 
-        remember(markdown)
-        markdown = text
+        if (splitLost) {
+            splitWrite?.record?.let(splits::remove)
+        } else if (refused) {
+            forgetStepTo(text)
+        } else {
+            remember(markdown)
+        }
+
+        // The change keeps the map's anchors and, when it has none, its link id, as a change made here would.
+        val restoring = linkKeeping.restoring(text, markdown, own = true)
+        markdown = restoring.text
         written = text
-        nextReason = VersionReason.Elsewhere
+
+        if (!refused) {
+            nextReason = VersionReason.Elsewhere
+        }
+
         // Boxes checked on the map as it was go into its history with the saves made on it: the notes show as they are now.
         checking.clear()
         // The page draws the map as it is now, over a version on show.
         versionHistory.stopShowing()
         state.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty(), history = it.history?.copy(showing = null), noteChecks = emptyMap()) }
-        page.send(MapCommand.Restore(text, revision = generation))
-        sourceEditing.follow(text)
+        page.send(restoring.command(generation))
+
+        // A map Orbit can only show is never written from here.
+        if (markdown != text && state.value.readOnly == null) {
+            save(markdown)
+        }
+
+        sourceEditing.follow(markdown)
         // The history, while it's open, has the versions the change kept, and says what the map is now.
         versionHistory.refresh()
     }
 
     /** Saves text the map has now: written soon, once the saves before it are. */
     private fun save(text: String) {
-        saves.save(Save(text, generation))
+        saves.save(Save(text, generation, ++saveCount))
     }
 
     /** The next try at saving changes the storage couldn't take (see [MapUi.unsaved]). */
@@ -727,10 +1182,102 @@ class MapViewModel(
         withTimeoutOrNull(FINISH_EDITING_MILLISECONDS) { state.first { !it.editing } }
     }
 
+    /**
+     * Writes a link's id and anchor on this map through its page, as a link
+     * to it is made while it's open ([ScreenLinking]): one save that isn't a
+     * change to undo, which comes before the page's answer. The map as it is
+     * now comes back first, over an earlier version on show. A map that can
+     * only be looked at refuses, saying why as its page says it; and a change
+     * that crossed a change from elsewhere, whose save went into the history
+     * rather than onto the map, is `changed`: the link isn't made.
+     */
+    private suspend fun linkThroughPage(edit: LinkEdit): LinkedIdea {
+        withTimeoutOrNull(FINISH_EDITING_MILLISECONDS) { state.first { it.ready } }
+        state.value.readOnly?.let { readOnly -> return LinkedIdea(refused = readOnly.name.lowercase()) }
+        versionHistory.showNow()
+        val answer = page.request(LinkedIdea.serializer()) { job -> MapCommand.Link(job, edit.orbitId, edit.replacing, edit.path, edit.id, edit.name, edit.anchor) }
+
+        // The page's save came before its answer: the map has the id and the anchor now, unless that save was set aside.
+        if (answer.refused == null && !hasLink(markdown, answer)) {
+            return LinkedIdea(refused = "changed")
+        }
+
+        return answer
+    }
+
+    /**
+     * Carries out one of the assistant's map tools on this map through its
+     * page ([MapCommand.Tool]), once the map's drawn: each change animates,
+     * and the page saves it as any edit, before it answers, so the answer
+     * carries the map's text as this screen saves it then. While the map
+     * can't take edits here, the page answers reads and refuses changes,
+     * saying why: its own reasons, and this screen's ([MapUi.keptFromChanges]).
+     */
+    private suspend fun runMapTool(name: String, input: JsonObject, allowed: List<String>, trial: Boolean): MapToolAnswer {
+        withTimeoutOrNull(FINISH_EDITING_MILLISECONDS) { state.first { it.ready } }
+
+        // Not drawn yet, or the page gone: nothing reaches the map here, and the call runs on its text.
+        if (!state.value.ready || state.value.pageProblem != null) {
+            return MapToolAnswer(ok = false, text = "", refused = "map")
+        }
+
+        assistantSave = null
+        assistantBase = null
+        assistantCalls.incrementAndGet()
+
+        val answer = try {
+            page.request(MapToolAnswer.serializer()) { job -> MapCommand.Tool(job, id, name, input, state.value.keptFromChanges, allowed, trial) }
+        } finally {
+            assistantCalls.decrementAndGet()
+        }
+
+        // The save came before the answer. Set aside, as it crossed a change from elsewhere or an undo, it's in the history,
+        // not on the map; dropped, as the map can only be looked at now, or never sent, it's nowhere.
+        return when {
+            trial || !answer.changed -> answer
+            assistantSave == SaveFate.Taken -> answer.copy(markdown = markdown, base = assistantBase)
+            assistantSave == SaveFate.SetAside -> answer.copy(ok = false, changed = false, nodes = emptyList(), text = SAVE_SET_ASIDE)
+            else -> answer.copy(ok = false, changed = false, nodes = emptyList(), text = SAVE_NOT_TAKEN)
+        }
+    }
+
+    /** Whether `text` has the id and anchor the page says a link's target has now. */
+    private fun hasLink(text: String, answer: LinkedIdea): Boolean =
+        answer.orbitId != null && MapOrbitId.read(text) == answer.orbitId && (answer.anchor == null || MapText.places(text).any { it.anchor == answer.anchor })
+
+    /**
+     * A link to this map, or to its idea `ideaId`, as "Copy link to this
+     * idea" and a split make one: the map and the idea get the id and anchor
+     * it names first, through this map's page. An idea gone meanwhile is
+     * [LinkResult.IdeaChanged].
+     */
+    suspend fun linkHere(ideaId: String? = null): LinkResult {
+        val links = app.links ?: return LinkResult.NotLinked(MapEditResult.Refused)
+
+        if (ideaId == null) {
+            return links.linkTo(id)
+        }
+
+        val nodes = state.value.map?.nodes ?: return LinkResult.IdeaChanged
+        val node = nodes.firstOrNull { it.id == ideaId } ?: return LinkResult.IdeaChanged
+        return links.linkTo(id, pathOf(nodes, node), listOfNotNull(node.icon, node.text).joinToString(" "), ideaId = ideaId)
+    }
+
+    /**
+     * The Orbit id of the idea a link's fragment names on this map (its
+     * anchor, else its Orbit id), as a link to this same map flies there;
+     * null when none does, or the page didn't answer.
+     */
+    suspend fun findFragment(fragment: String): String? = try {
+        page.request(FoundIdea.serializer()) { job -> MapCommand.Find(job, fragment) }.id
+    } catch (failed: PageException) {
+        null
+    }
+
     /** Tries again now to save changes the storage couldn't take. */
     fun saveAgain() {
         savingAgain?.cancel()
-        save(markdown)
+        saveWhatWaits()
     }
 
     /**
@@ -787,13 +1334,17 @@ class MapViewModel(
      * Draws the map from its file. A change made elsewhere that the screen
      * catches up with meanwhile, as the file is read or as the screen waits
      * to say what it covers, is newer than what was read: the map is drawn
-     * as that change left it, at the revision the screen is on then.
+     * as that change left it, at the revision the screen is on then. Drawn
+     * `again` on a new page, the map is the screen's own text, its newest
+     * edits included, while the file is what the screen wrote or is writing:
+     * a write that hadn't landed as the file was read doesn't take the
+     * screen back to the text before it.
      */
-    private suspend fun load() {
+    private suspend fun load(again: Boolean = false) {
         val caughtUp = generation
 
         val text = try {
-            maps.read(id)
+            readSettled({ maps.read(id) }, { written }) ?: return
         } catch (missing: FileNotFoundException) {
             state.update { it.copy(error = ShownText.Resource(R.string.map_missing)) }
             return
@@ -802,24 +1353,40 @@ class MapViewModel(
             return
         }
 
+        // The file as the screen last wrote it, or as a write is leaving it: no change from elsewhere.
+        val ours = text == written || text == writing
         val metadata = maps.summary(id)?.metadata
         val pathMaking = state.value.pathMaking
 
-        if (!pathMaking) {
+        // A presentation keeps to its path as it followed the map, an idea renamed elsewhere included, which the map's
+        // details know nothing of: the page drawn again goes on along it.
+        if (!pathMaking && state.value.presentation == null) {
             presentationPath.set(metadata?.path.orEmpty())
         }
 
         // Drawn before the screen says what it covers, the map would glide out from under the toolbar once it did.
         withTimeoutOrNull(INSETS_WAIT_MILLISECONDS) { insetsKnown.await() }
 
-        if (generation == caughtUp) {
+        val own = again && ours
+
+        if (generation == caughtUp && !own) {
             markdown = text
             written = text
         }
 
         generation += 1
-        // A save still waiting was made on the map as the page drew it before: it goes into the history, as the map's drawn anew.
-        saves.caughtUp()
+
+        if (own) {
+            // The screen's text goes on: what it hasn't written yet, or a write landing now may leave behind, is saved on
+            // the new page's revision.
+            if (markdown != written || writing != null) {
+                save(markdown)
+            }
+        } else {
+            // A save still waiting was made on the map as the page drew it before: it goes into the history, as the map's drawn anew.
+            saves.caughtUp()
+        }
+
         nextReason = VersionReason.Opened
         // The map drawn anew is the map as it is now, over a version that was on show.
         versionHistory.stopShowing()
@@ -831,16 +1398,21 @@ class MapViewModel(
                 settings = settings ?: return,
                 insets = insets,
                 baseUrl = mapBaseUrl(id),
-                focus = metadata?.focus,
-                view = metadata?.view,
+                focus = metadata?.focus.takeUnless { openingAtCenter },
+                view = if (openingAtCenter) ViewMode.FOCUS else metadata?.view,
                 mapId = id,
                 revision = generation,
+                fragment = openingAt,
+                place = openingPlace.takeIf { openingAt == null },
             ),
         )
 
         if (!maps.writable.value) {
             page.send(MapCommand.Lock(LOCK_STORAGE))
         }
+
+        // Anchors a restore asked the page before to put back, which it never answered as its process stopped, are asked again.
+        linkKeeping.drawnAgain(markdown)?.let { page.send(it.command(generation)) }
 
         // A page drawn again while the path is made stays still to edits, like the one before it.
         if (pathMaking) {
@@ -871,7 +1443,7 @@ class MapViewModel(
         versionHistory.stopShowing()
         versionHistory.closeSummaries()
         state.update { it.copy(pageProblem = null, ready = false, drawn = false, editing = false, panel = null, history = null) }
-        viewModelScope.launch { load() }
+        viewModelScope.launch { load(again = true) }
         control.loadScreenAgain()
     }
 
@@ -888,13 +1460,24 @@ class MapViewModel(
                 // A page that loads the map again has none of the boxes on their way to the one before it.
                 checking.clear()
 
-                // Loaded anew, after Load again say, the map may have lost ideas meanwhile.
+                // Loaded anew, after Load again say, the map may have lost ideas meanwhile, or have other pictures on them.
                 if (!state.value.showingVersion) {
                     ideasLeft(message.state)
+                    picturesReplaced(message.state)
                 }
 
-                state.update { it.copy(ready = true, map = message.state, error = null, noteChecks = emptyMap()).reading(message.state) }
+                // Opened at a link's idea: the page says which it found, once; drawn again later, the map opens where it was left.
+                message.fragment?.let { openingAt = null }
+                message.place?.let { openingPlace = null }
+                openingAtCenter = false
+
+                state.update {
+                    it.copy(ready = true, map = message.state, error = null, noteChecks = emptyMap(), fragment = message.fragment ?: it.fragment, placed = message.place ?: it.placed)
+                        .reading(message.state)
+                }
+
                 readOnlyNow = state.value.readOnly
+                pagesReady.update { it + 1 }
                 studying.pageLoaded()
                 presentationFollowsMap()
 
@@ -917,9 +1500,11 @@ class MapViewModel(
             is MapMessage.Saved -> saved(message)
             // While an earlier version is on show, only whether the map can be changed is the map's: the rest is the version's.
             is MapMessage.State -> {
-                // The map drawn anew (undo, redo, a version brought back, a change from elsewhere) may leave ideas out.
+                // The map drawn anew (undo, redo, a version brought back, a change from elsewhere) may leave ideas out, or give
+                // them other pictures.
                 if (!state.value.showingVersion) {
                     ideasLeft(message.state)
+                    picturesReplaced(message.state)
                 }
 
                 state.update { ui ->
@@ -940,6 +1525,12 @@ class MapViewModel(
                 }
             }
             is MapMessage.Focus -> {
+                val before = state.value.map
+
+                if (before != null && byPerson(before, message)) {
+                    moved()
+                }
+
                 state.update { ui -> ui.copy(map = ui.map?.copy(path = message.path, mode = message.mode)) }
 
                 // Where the reader is on an earlier version on show isn't where the map as it is reopens.
@@ -1009,6 +1600,8 @@ class MapViewModel(
             is MapMessage.DragOut -> drops.draggedOut(message.id)
             is MapMessage.Spotlight -> sketching.spotlight(message)
             // Only an audience's screen says how its video goes.
+            // A restore that asked to keep anchors needed nothing put back.
+            is MapMessage.Kept -> linkKeeping.answered(message.step)
             is MapMessage.Result, is MapMessage.MediaState -> Unit
         }
     }
@@ -1017,8 +1610,21 @@ class MapViewModel(
     private fun takesEdits(): Boolean = state.value.takesEdits
 
     private fun saved(message: MapMessage.Saved) {
+        // The step to undo this save makes, if it makes one: a split's record names it.
+        val stepBefore = lastStep
+
+        // A call of the assistant's hears what became of its save: dropped, unless it gets past what follows.
+        if (message.kind == KIND_ASSISTANT) {
+            assistantSave = SaveFate.Dropped
+        }
+
         // The page never saves a map that can't be changed; this screen doesn't either.
         if (message.state.readOnly != null || state.value.readOnly != null) {
+            return
+        }
+
+        // Anchors put back for a restore before the last, or before a change from elsewhere: the map as it is now is another.
+        if (message.kind == KIND_KEPT && (isStale(message.revision, generation) || !linkKeeping.answered(message.kept))) {
             return
         }
 
@@ -1026,17 +1632,46 @@ class MapViewModel(
         // (see write), and the screen stays on the map as it is now, which the page is drawing.
         if (isStale(message.revision, generation)) {
             saves.setAside(message.markdown)
+
+            if (message.kind == KIND_ASSISTANT) {
+                assistantSave = SaveFate.SetAside
+            }
+
+            if (message.kind == KIND_SPLIT) {
+                splitWrite?.lost()
+            }
+
             return
         }
 
-        // A talk's ideas go back with one undo: only its first save keeps the map as it was before them.
-        if (spokenIdeas.keepsUndo(message.kind)) {
-            remember(markdown)
+        if (message.kind == KIND_ASSISTANT) {
+            assistantSave = SaveFate.Taken
+            assistantBase = assistantBase ?: markdown
         }
+
+        // A link's id and anchor written on the map, and anchors put back as earlier text came back, aren't changes of the
+        // map's to undo: undo keeps them anyway. A save that kept anchors for an earlier restore than the last is passed by.
+        val linking = message.kind == KIND_LINK || message.kind == KIND_KEPT
+
+        if (!linking) {
+            linkKeeping.changed()
+        }
+
+        if (message.kind == KIND_LINK) {
+            nextReason = nextReason ?: VersionReason.Linked
+        }
+
+        // A talk's ideas go back with one undo: only its first save keeps the map as it was before them.
+        val talkWrite = if (linking) null else spokenIdeas.taken(message.kind) { remember(markdown) }
 
         // An idea removed with ideas under it: the map as it was goes into the history first, saying which.
         if (message.kind == "remove") {
             removedBranch(state.value.map?.nodes.orEmpty(), message.state.nodes)?.let { nextReason = it }
+        }
+
+        // A branch made a map of its own: the map as it was goes into the history first, saying which.
+        if (message.kind == KIND_SPLIT) {
+            splitBranch(state.value.map?.nodes.orEmpty(), message.state.nodes)?.let { nextReason = it }
         }
 
         ideasLeft(message.state, renamedFrom = message.renamed?.from)
@@ -1050,7 +1685,22 @@ class MapViewModel(
         // What undo brings back now: the map before this change, while it's still the last change.
         val before = undoStack.lastOrNull()
         markdown = message.markdown
+        savesTaken += 1
         save(message.markdown)
+
+        // A talk's change counts once this save, or a later one holding it, is written: not when the file changed meanwhile.
+        talkWrite?.let { writing ->
+            writing.saving(generation, saveCount)
+            talkWrites += writing
+        }
+
+        // The split waiting for its save hears which it is, and its step to undo has its record at once.
+        if (message.kind == KIND_SPLIT) {
+            splitWrite?.let { writing ->
+                writing.saving(generation, saveCount)
+                writing.record = lastStep.takeIf { it != stepBefore }?.let { step -> SplitRecord(step, writing.newMap, writing.newText, writing.idea).also(::keepSplit) }
+            }
+        }
 
         if (message.kind == "add") {
             events.trySend(MapEvent.Added)
@@ -1189,12 +1839,29 @@ class MapViewModel(
     }
 
     /**
-     * An open panel, the path, the presentation, the rehearsal and the study keep their idea when new text gives the idea
-     * a new id, and so do pictures, videos, sounds and files still on their way to it.
+     * Ideas the map drawn anew (`next`) gives another picture, or none, as an
+     * undo or a change from elsewhere does: a picture still copying in for
+     * them is older than that one, and stays out ([PictureTurns]). The
+     * screen's own changes end those turns as they're made ([change]).
+     */
+    private fun picturesReplaced(next: MapState) {
+        val before = state.value.map?.nodes ?: return
+        val pictures = next.nodes.associate { it.id to it.image?.src }
+        val replaced = before.filter { it.id in pictures && pictures[it.id] != it.image?.src }.map { it.id }
+
+        if (replaced.isNotEmpty()) {
+            pictureTurns.replaced(replaced)
+        }
+    }
+
+    /**
+     * An open panel, the path, the presentation, the rehearsal, the study and a sketch keep their idea when new text gives
+     * the idea a new id, and so do pictures, videos, sounds and files still on their way to it.
      */
     private fun follow(from: String, to: String) {
         followedIdeas.renamed(from, to)
         pictureTurns.renamed(from, to)
+        sketching.renamed(from, to)
 
         if (from in presentationPath.path) {
             presentationPath.set(presentationPath.path.map { if (it == from) to else it })
@@ -1211,6 +1878,7 @@ class MapViewModel(
                 is Panel.Editor -> if (current.id == from) current.copy(id = to) else current
                 is Panel.Details -> if (current.id == from) Panel.Details(to) else current
                 is Panel.Menu -> if (current.id == from) current.copy(id = to) else current
+                is Panel.Assistant -> if (current.subject == from) current.copy(subject = to) else current
                 else -> current
             }
 
@@ -1225,19 +1893,94 @@ class MapViewModel(
         }
 
         undoStack.addLast(version)
+        undoSteps.addLast(++lastStep)
         trimUndo(undoStack)
+
+        while (undoSteps.size > undoStack.size) {
+            undoSteps.removeFirst()
+        }
+
         redoStack.clear()
+        redoSteps.clear()
         undoRenames.changed(undoStack)
     }
 
+    /** Takes the last step to undo off its stack when it's `version`, the map as it is again: undoing to it would change nothing. */
+    private fun forgetStepTo(version: String) {
+        if (undoStack.lastOrNull() != version) {
+            return
+        }
+
+        undoStack.removeLast()
+        undoSteps.removeLastOrNull()
+    }
+
+    /** Where the reader is, the idea in focus and the view, as the page said it last. */
+    private class ReaderPlace(val focus: String?, val view: String)
+
     private var placeJob: Job? = null
 
+    /** Where the reader is, waiting for its pause to be written ([rememberPlace]): null once it's on its way. */
+    private var placeWaiting: ReaderPlace? = null
+
+    /** The last place [keepPlace] wrote, or is writing: the next waits for it, so the newest place is written last. */
+    private var placeKept: Job? = null
+
+    /** Whether the map's screen is in front ([inFront]). */
+    private var screenInFront = true
+
+    /**
+     * Writes where the reader is, for the map to reopen there, once they've
+     * stayed a moment: flying on through the map writes only where it stops.
+     * Out of the front, or as the map closes, it's written at once
+     * ([keepPlace]).
+     */
     private fun rememberPlace(focus: String?, view: String) {
         placeJob?.cancel()
+        val place = ReaderPlace(focus, view)
+        placeWaiting = place
+
+        if (!screenInFront) {
+            keepPlace()
+            return
+        }
 
         placeJob = viewModelScope.launch {
             delay(600)
-            remembering { maps.savePlace(id, focus, view) }
+            remembering { maps.savePlace(id, place.focus, place.view) }
+
+            if (placeWaiting === place) {
+                placeWaiting = null
+            }
+        }
+    }
+
+    /**
+     * Whether the map's screen is in front, `front`, as Orbit comes back to
+     * it or starts to leave it. Out of it, where the reader is is written at
+     * once, the place waiting for its pause as Orbit leaves and any the page
+     * says after: from then on Android may stop Orbit at any moment. Left to
+     * the pause, a reader who answered a card in study mode, saw the next one
+     * and left at once would find the map back on the card before it.
+     */
+    fun inFront(front: Boolean) {
+        screenInFront = front
+
+        if (!front) {
+            keepPlace()
+        }
+    }
+
+    /** Writes where the reader is now, without waiting for its pause, on the app's scope, which the map closing doesn't stop. */
+    private fun keepPlace() {
+        val place = placeWaiting ?: return
+        placeWaiting = null
+        placeJob?.cancel()
+        val before = placeKept
+
+        placeKept = app.applicationScope.launch {
+            before?.join()
+            remembering { maps.savePlace(id, place.focus, place.view) }
         }
     }
 
@@ -1245,7 +1988,14 @@ class MapViewModel(
 
     fun send(command: MapCommand) = page.send(command)
 
-    fun focus(nodeId: String, point: Boolean = false) {
+    /** Flies the map to idea `nodeId`, pointing it out with `point`: the person's doing, unless it's the assistant's (`byAssistant`), following a turn's changes. */
+    fun focus(nodeId: String, point: Boolean = false, byAssistant: Boolean = false) {
+        if (byAssistant) {
+            assistantFlight = nodeId
+        } else {
+            moved()
+        }
+
         page.send(MapCommand.Focus(nodeId))
 
         if (point) {
@@ -1258,7 +2008,34 @@ class MapViewModel(
         }
     }
 
+    /** The person moved the map, or touched it ([moves]). */
+    fun moved() {
+        moving.update { it + 1 }
+    }
+
+    /**
+     * Whether the page's new focus, from `before`, is the person's doing: any
+     * other idea in focus or view, unless the assistant made it, flying the
+     * map after a change, or with one of its map tools running on the page.
+     * TalkBack's double tap and a mouse wheel reach the map only this way.
+     */
+    private fun byPerson(before: MapState, focus: MapMessage.Focus): Boolean {
+        val reached = focus.path.lastOrNull()
+
+        if (reached == before.path.lastOrNull() && focus.mode == before.mode) {
+            return false
+        }
+
+        if (reached != null && reached == assistantFlight && focus.mode == ViewMode.FOCUS) {
+            assistantFlight = null
+            return false
+        }
+
+        return assistantCalls.get() == 0
+    }
+
     fun goUp() {
+        moved()
         val ui = state.value
 
         if (!ui.focused) {
@@ -1269,6 +2046,7 @@ class MapViewModel(
     }
 
     fun toggleView() {
+        moved()
         page.send(MapCommand.View(if (state.value.focused) ViewMode.OVERVIEW else ViewMode.FOCUS))
     }
 
@@ -1303,6 +2081,18 @@ class MapViewModel(
     }
 
     fun update(nodeId: String, key: String, value: JsonElement?) = update(nodeId, mapOf(key to value))
+
+    /**
+     * Gives the idea `date`, its reminder's moment. An idea with another's
+     * name gets an anchor with it, if it has none, so its reminder opens it,
+     * and only it, wherever either moves ([anchorForDate]).
+     */
+    fun setDate(nodeId: String, date: IdeaDate) {
+        val nodes = state.value.map?.nodes.orEmpty()
+        val anchor = nodes.firstOrNull { it.id == nodeId }?.let { anchorForDate(nodes, it) }
+        val changes = mapOf("due" to JsonPrimitive(date.text)) + anchor?.let { mapOf("attrs" to JsonObject(mapOf(ANCHOR_KEY to JsonPrimitive(it)))) }.orEmpty()
+        update(nodeId, changes)
+    }
 
     /**
      * Sets attributes as [update] does, and waits for the page to say what
@@ -1379,6 +2169,31 @@ class MapViewModel(
     /** Whether map `mapId` is private and locked now. */
     private fun hiddenPrivate(mapId: String): Boolean = maps.summary(mapId)?.let { app.privateLock.view.value.hides(it) } == true
 
+    /** Whether map `mapId` is private and locked now, or locked since private maps had locked `locks` times, unlocked again or not. */
+    private fun hiddenSince(mapId: String, locks: Int): Boolean = maps.summary(mapId)?.metadata?.isPrivate == true && (hiddenPrivate(mapId) || locks() != locks)
+
+    /**
+     * Whether what's pasted now may still land once it's copied in, asked
+     * right before it does: the map takes it as it takes a drop
+     * ([takesDrops]), and, private, hasn't locked meanwhile, however quickly
+     * it was unlocked again.
+     */
+    private fun pasteLands(): () -> Boolean {
+        val locks = locks()
+        return { takesDrops(state.value, lockedNow()) && !lockedSince(locks) }
+    }
+
+    /**
+     * Whether what's copied in from the phone now, chosen in the editor or
+     * shared to Orbit, may still land once it's in, asked right before it
+     * does: not on a private map that locked meanwhile, however quickly it
+     * was unlocked again.
+     */
+    private fun copyLands(): () -> Boolean {
+        val locks = locks()
+        return { !lockedSince(locks) }
+    }
+
     /**
      * Copies an idea and everything under it, to paste here, in another map
      * or in another app; with `cut`, the idea goes too, with Undo. The root
@@ -1433,7 +2248,7 @@ class MapViewModel(
 
         when (val clip = app.clipboard.read()) {
             null -> events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.map_nothing_to_paste)))
-            is Clip.Picture -> addPicture(parentId, clip.uri, app.clipboard.resolver, pasted = true)
+            is Clip.Picture -> mediaAdding.addPicture(parentId, clip.uri, app.clipboard.resolver, pasted = true, takes = pasteLands())
             is Clip.Ideas -> pasteIdeas(parentId, clip)
         }
     }
@@ -1446,8 +2261,8 @@ class MapViewModel(
      * the message says so. The ideas go under `parentId` as it is once
      * they're copied: renamed meanwhile, under its new id; removed, nowhere,
      * which is said. Both maps' locks are asked again then, right before the
-     * paste lands: a private map that locked meanwhile takes nothing, and one
-     * they came from gives none of them.
+     * paste lands: a private map that locked meanwhile, unlocked again since
+     * or not, takes nothing, and one they came from gives none of them.
      */
     fun pasteIdeas(parentId: String, clip: Clip.Ideas) {
         if (!canPasteInto(parentId)) {
@@ -1455,6 +2270,8 @@ class MapViewModel(
         }
 
         val parent = followedIdeas.follow(parentId)
+        val lands = pasteLands()
+        val locks = locks()
 
         viewModelScope.launch {
             // The files copied in for the pasted text: taken back unless the page is asked to paste them, and let go of as
@@ -1469,9 +2286,9 @@ class MapViewModel(
                 copied = clip.sourceMap?.takeUnless { source -> hiddenPrivate(source) }?.let { source -> withContext(NonCancellable) { maps.copyMedia(source, id, clip.text) } }
                 currentCoroutineContext().ensureActive()
 
-                // The map they came from, locked meanwhile, gives them as text, as it would have locked to begin with: its files
-                // go before that text lands, which may point at them by the same names.
-                copied?.takeIf { clip.sourceMap?.let(::hiddenPrivate) == true }?.let { media ->
+                // The map they came from, locked meanwhile, unlocked again since or not, gives them as text, as it would have locked
+                // to begin with: its files go before that text lands, which may point at them by the same names.
+                copied?.takeIf { clip.sourceMap?.let { source -> hiddenSince(source, locks) } == true }?.let { media ->
                     copied = null
                     withContext(NonCancellable) { takeBack(media) }
                     currentCoroutineContext().ensureActive()
@@ -1479,7 +2296,7 @@ class MapViewModel(
 
                 // From here until the page has it, nothing waits: no lock can come between asking and pasting. This map, locked
                 // meanwhile, takes nothing.
-                if (!takesDrops(state.value, lockedNow())) {
+                if (!lands()) {
                     return@launch
                 }
 
@@ -1540,6 +2357,443 @@ class MapViewModel(
      */
     private fun canPasteInto(parentId: String): Boolean = takesDrops(state.value, lockedNow()) && state.value.nodes[parentId] != null
 
+    /**
+     * Makes idea `nodeId`'s branch a map of its own: the idea, with everything
+     * under it, moves into a new map, and stays here as a stub that links to
+     * it, its text, icon, color and anchor kept. The new map is written first,
+     * from the branch's lines as the map has them, with copies of the
+     * pictures, videos, sounds and files it points at, private as this map is;
+     * then this map's change, one step to undo. When that change can't be
+     * made, or isn't written, the new map goes to the trash, and the branch
+     * stays here as it was; leaving the map before the change is asked for
+     * does the same. The screen says how it went, with Open and Undo. Not for
+     * the center, an idea with nothing under it, or while the map takes no
+     * edits; one split at a time.
+     */
+    fun makeMapOfItsOwn(nodeId: String) {
+        val node = state.value.nodes[nodeId] ?: return
+
+        if (splitting || node.isRoot || node.childCount == 0 || !takesDrops(state.value, lockedNow())) {
+            return
+        }
+
+        splitting = true
+
+        viewModelScope.launch {
+            try {
+                split(node)
+            } finally {
+                splitting = false
+                splitWrite = null
+            }
+        }
+    }
+
+    /**
+     * Makes idea `nodeId`'s branch a map of its own for the assistant, as
+     * [makeMapOfItsOwn] does, the screen saying so with Open and Undo; the
+     * assistant hears what came of it, in words for the AI.
+     */
+    private suspend fun splitForAssistant(nodeId: String, private: Boolean): ScreenSplit {
+        val node = state.value.nodes[nodeId] ?: return ScreenSplit.NotMade(SPLIT_NO_IDEA)
+
+        when {
+            node.isRoot -> return ScreenSplit.NotMade(SPLIT_CENTER)
+            node.childCount == 0 -> return ScreenSplit.NotMade(SPLIT_LEAF)
+            splitting -> return ScreenSplit.NotMade(SPLIT_BUSY)
+            !takesDrops(state.value, lockedNow()) -> return ScreenSplit.NotMade(SPLIT_UNCHANGEABLE)
+        }
+
+        splitting = true
+
+        return try {
+            split(node, private = private, assistant = true)
+        } finally {
+            splitting = false
+            splitWrite = null
+        }
+    }
+
+    /**
+     * The map's text a change of the assistant's that Orbit's map tools
+     * don't make (a link, a file) was made on, for the turn's Undo
+     * ([MapToolAnswer.base]): `before`, the text as the change was sent,
+     * while its own save is the only one this screen took since, `taken`
+     * saves in; null once another came too, so the turn's Undo is never
+     * offered over what that one brought.
+     */
+    private fun baseSince(before: String, taken: Int): String? = before.takeIf { savesTaken - taken <= 1 }
+
+    /**
+     * Gives idea `nodeId` the link `url` for the assistant (to another map,
+     * or an idea in it), as the editor's Link section does: what's being
+     * typed on the map saved first, then the change, saved and undone as
+     * any. Answered with the map's text once it has it, and the text it was
+     * made on, so the turn's Undo takes it back with the rest.
+     */
+    private suspend fun linkForAssistant(nodeId: String, url: String): MapToolAnswer {
+        val ui = state.value
+
+        if (!ui.ready || ui.pageProblem != null) {
+            return MapToolAnswer(ok = false, text = "", refused = "map")
+        }
+
+        if (!ui.takesEdits || ui.keptFromChanges != null || lockedNow()) {
+            return MapToolAnswer(ok = false, text = LINK_UNCHANGEABLE)
+        }
+
+        val node = ui.nodes[nodeId] ?: return MapToolAnswer(ok = false, text = LINK_NO_IDEA)
+        val path = ui.map?.nodes?.let { pathOf(it, node) }
+        typingSaved()
+        val before = markdown
+        val taken = savesTaken
+
+        val linked = try {
+            change(node.id, mapOf("link" to JsonPrimitive(url)))
+        } catch (failed: PageException) {
+            false
+        }
+
+        return when {
+            !linked -> MapToolAnswer(ok = false, text = LINK_NOT_MADE)
+            // Its save set aside, as one that crossed a change from elsewhere is, the link is in the history, not on the map.
+            // Only that idea's own link counts: another idea may link to the same place already.
+            MapText.outline(markdown, app.words).links.none { !it.inNote && it.url == url && it.path == path } -> MapToolAnswer(ok = false, text = LINK_NOT_SAVED)
+            else -> MapToolAnswer(ok = true, text = "", changed = true, nodes = listOf(node.id), markdown = markdown, base = baseSince(before, taken))
+        }
+    }
+
+    /**
+     * Adds `file`, in the map's folder already, to idea `nodeId`'s files for
+     * the assistant, as adding one by hand does: what's being typed on the
+     * map saved first. It's a change of the turn's, which the turn's Undo
+     * takes back with the rest, so no message of its own offers Undo.
+     * Answered with the map's text once it has it, and the text it was made
+     * on.
+     */
+    private suspend fun attachForAssistant(nodeId: String, file: MapFile): MapToolAnswer {
+        val ui = state.value
+
+        if (!ui.ready || ui.pageProblem != null) {
+            return MapToolAnswer(ok = false, text = "", refused = "map")
+        }
+
+        // Refused before the page has it, the file is said to be no part of the map (`refused`), and goes from its folder.
+        if (!ui.takesEdits || ui.keptFromChanges != null || lockedNow()) {
+            return MapToolAnswer(ok = false, text = LINK_UNCHANGEABLE, refused = "map")
+        }
+
+        val node = ui.nodes[nodeId] ?: return MapToolAnswer(ok = false, text = LINK_NO_IDEA, refused = "map")
+        typingSaved()
+        val before = markdown
+        val taken = savesTaken
+
+        // A page that didn't answer may have added it yet.
+        val added = try {
+            filesOnIdea(node.id, listOf(file))
+        } catch (failed: PageException) {
+            null
+        }
+
+        return when {
+            added == null -> MapToolAnswer(ok = false, text = ATTACH_NOT_MADE)
+            !added -> MapToolAnswer(ok = false, text = ATTACH_NOT_MADE, refused = "map")
+            // Its save set aside, as one that crossed a change from elsewhere is, the file is in the history, not on the map.
+            file.src !in markdown -> MapToolAnswer(ok = false, text = ATTACH_NOT_SAVED)
+            else -> MapToolAnswer(ok = true, text = "", changed = true, nodes = listOf(node.id), markdown = markdown, base = baseSince(before, taken))
+        }
+    }
+
+    /**
+     * Makes `node`'s branch a map of its own, private when this map is or
+     * when `private` says so; for the assistant (`assistant`), its id with a
+     * random ending, so it says nothing of other maps' titles.
+     */
+    private suspend fun split(node: MapNode, private: Boolean = false, assistant: Boolean = false): ScreenSplit {
+        finishEditing()
+        val label = node.label(untitled())
+        val private = isPrivate() || private
+
+        // Made private meanwhile, this map makes the new one private too: as it's made, and after, before anything says its name.
+        fun privateNow(): Boolean = private || isPrivate()
+
+        val locks = locks()
+        // The new map's id, and the one links from it back into this map name this one by.
+        val (sourceId, replacing) = app.links?.ownId(id, markdown) ?: MapOrbitId.read(markdown).let { (it ?: MapLink.newOrbitId()) to it }
+        val orbitId = app.links?.newId() ?: MapLink.newOrbitId()
+
+        val planned = try {
+            page.request(PlannedSplit.serializer()) { job -> MapCommand.PlanSplit(job, node.id, orbitId, sourceId, replacing) }
+        } catch (failed: PageException) {
+            events.trySend(MapEvent.Snackbar(ShownText.Plain(failed.message.orEmpty())))
+            return ScreenSplit.NotMade(SPLIT_PAGE_FAILED)
+        }
+
+        val branch = planned.markdown
+
+        if (branch == null) {
+            events.trySend(MapEvent.Snackbar(splitRefusal(planned.refused, label), private = privateNow()))
+            return ScreenSplit.NotMade(splitRefusedForAssistant(planned.refused))
+        }
+
+        // The new map first, whole, even as the screen goes meanwhile: nothing here changes until it's there.
+        val made = try {
+            withContext(NonCancellable) { maps.addBranch(id, branch, private, randomId = assistant) }
+        } catch (refused: MediaRefusedException) {
+            events.trySend(MapEvent.Snackbar(ShownText.Plain(refused.message.orEmpty())))
+            return ScreenSplit.NotMade(SPLIT_NO_ROOM)
+        } catch (failed: IOException) {
+            Logs.warn("OrbitMap", "Couldn't make a branch a map of its own", failed)
+            events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.links_split_not_made, listOf(label)), private = privateNow()))
+            return ScreenSplit.NotMade(SPLIT_NOT_WRITTEN)
+        }
+
+        // Until the split is over, this map made private makes the new one private with it, at once (MapRepository.setPrivate);
+        // keepPrivate makes sure of it after, for one that came back under another id.
+        try {
+            // This map made private once the new one was there: so is the new one, before it's in the trash or said to be made.
+            suspend fun keepPrivate(map: String) {
+                if (privateNow()) {
+                    makePrivate(map)
+                }
+            }
+
+            // Left meanwhile, locked, or now presented, studied or read-only, the map takes no change: the branch stays here, and
+            // the new map goes to the trash, quietly under a lock or with the screen gone.
+            val gone = !currentCoroutineContext().isActive
+
+            if (gone || lockedSince(locks) || !takesDrops(state.value, lockedNow())) {
+                keepPrivate(made)
+                val trashed = trash(made)
+
+                if (!gone && !lockedSince(locks)) {
+                    events.trySend(MapEvent.Snackbar(splitUndone(ShownText.Resource(R.string.links_split_changed, listOf(label)), trashed), private = privateNow()))
+                }
+
+                return ScreenSplit.NotMade(SPLIT_CHANGED)
+            }
+
+            // Then this map's change, made only on the map as the page worked the split out, and heard whatever happens meanwhile.
+            val writing = SplitWrite(made, branch, label).also { splitWrite = it }
+            // The text it's made on, for the assistant's turn to take it back with the rest.
+            val before = markdown
+            val taken = savesTaken
+            val changed = withContext(NonCancellable) { askToSplit(writing) }
+
+            if (changed.refused != null) {
+                keepPrivate(made)
+                val trashed = trash(made)
+                events.trySend(MapEvent.Snackbar(splitUndone(ShownText.Resource(R.string.links_split_changed, listOf(label)), trashed), private = privateNow()))
+                return ScreenSplit.NotMade(SPLIT_CHANGED)
+            }
+
+            // A change the storage keeps not taking is waited for a while, then left as it is: both maps hold the branch then.
+            // The screen going meanwhile writes the change as it closes.
+            val written = withTimeoutOrNull(SPLIT_WRITE_MILLISECONDS) { writing.result.await() }
+            val record = writing.record
+
+            if (written != null && written != WriteResult.Written) {
+                record?.let(splits::remove)
+
+                // Undone meanwhile, the new map went to the trash with the Undo; brought back by a Redo, under the id it came back with.
+                if (record?.undone != true) {
+                    val newMap = record?.newMap ?: made
+                    keepPrivate(newMap)
+                    val trashed = trash(newMap)
+                    events.trySend(MapEvent.Snackbar(splitUndone(splitNotWritten(written, label), trashed), private = privateNow()))
+                }
+
+                return ScreenSplit.NotMade(if (written == WriteResult.Changed) SPLIT_CHANGED else SPLIT_NOT_WRITTEN)
+            }
+
+            // Undone before its change was written: the Undo said what it did, and its map goes to the trash as private as
+            // this one is now, for Redo to bring back so.
+            if (record?.undone == true) {
+                keepPrivate(record.newMap)
+                return ScreenSplit.NotMade(SPLIT_UNDONE)
+            }
+
+            keepPrivate(record?.newMap ?: made)
+
+            events.trySend(
+                MapEvent.Snackbar(
+                    ShownText.Plural(R.plurals.links_split_made, planned.count, listOf(planned.count, label)),
+                    undo = record != null,
+                    onUndo = record?.let { { undoSplit(it) } },
+                    private = privateNow(),
+                    other = ShownText.Resource(R.string.common_open),
+                    onOther = { linking.follow("${MAP_LINK_SCHEME}$orbitId", node.id, label) },
+                ),
+            )
+
+            return ScreenSplit.Made(made, planned.count, markdown, base = baseSince(before, taken))
+        } finally {
+            maps.branchMade(made)
+        }
+    }
+
+    /**
+     * Asks the page to make the split it worked out. A page that doesn't
+     * answer in time is asked to forget it, and says whether it made it after
+     * all; one that can't answer that either never made it, unless its save of
+     * it came.
+     */
+    private suspend fun askToSplit(writing: SplitWrite): SplitMade {
+        val asked = try {
+            page.request(SplitMade.serializer()) { job -> MapCommand.Split(job) }
+        } catch (failed: PageException) {
+            try {
+                page.request(SplitMade.serializer()) { job -> MapCommand.Split(job, forget = true) }
+            } catch (again: PageException) {
+                SplitMade(refused = "page")
+            }
+        }
+
+        return if (asked.refused != null && writing.saved) SplitMade() else asked
+    }
+
+    /** Makes map `map` private if it isn't, whatever happens meanwhile; storage that won't take it leaves it as it is. */
+    private suspend fun makePrivate(map: String) {
+        if (maps.summary(map)?.metadata?.isPrivate != false) {
+            return
+        }
+
+        try {
+            withContext(NonCancellable) { maps.setPrivate(map, true) }
+        } catch (failed: IOException) {
+            Logs.warn("OrbitMap", "Couldn't make a new map private as its map became", failed)
+        }
+    }
+
+    /** Sends the map a split made to the trash, whatever happens meanwhile: whether it went there. */
+    private suspend fun trash(map: String): Boolean = withContext(NonCancellable) { maps.delete(map) != null }
+
+    /** Keeps the record of a split, for its Undo and Redo: the latest few. */
+    private fun keepSplit(record: SplitRecord) {
+        splits.addLast(record)
+
+        while (splits.size > SPLITS_KEPT) {
+            splits.removeFirst()
+        }
+    }
+
+    /**
+     * The split's own Undo: the branch back here, and the new map to the
+     * trash, as long as neither changed since; otherwise it says why, and
+     * leaves both as they are.
+     */
+    private fun undoSplit(split: SplitRecord) {
+        // Undone already, from the top bar: there's nothing more to do.
+        if (split.undone) {
+            return
+        }
+
+        viewModelScope.launch {
+            if (undoSteps.lastOrNull() != split.step) {
+                events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.links_split_undo_changed_here, listOf(split.idea)), private = isPrivate()))
+                return@launch
+            }
+
+            if (!unchanged(split)) {
+                events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.links_split_undo_changed_there, listOf(split.idea)), private = isPrivate()))
+                return@launch
+            }
+
+            // Changed while the new map was read: that's no longer the step to undo.
+            if (split.undone || undoSteps.lastOrNull() != split.step) {
+                events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.links_split_undo_changed_here, listOf(split.idea)), private = isPrivate()))
+                return@launch
+            }
+
+            undo()
+        }
+    }
+
+    /** Whether the map a split made still has the text it was made with. */
+    private suspend fun unchanged(split: SplitRecord): Boolean =
+        maps.summary(split.newMap) != null && runCatching { maps.read(split.newMap) }.getOrNull() == split.newText
+
+    /**
+     * A split undone, its branch coming back here: once the text with the
+     * branch is written here (`restored`), the map the split made goes to the
+     * trash, for Redo to bring back, as the split wrote that map before this
+     * one. Unless it changed since, can't go there, or the text here wasn't
+     * written: then it stays, and the screen says so. Undo and Redo of splits
+     * run one after the other, to the end, even as the screen goes.
+     */
+    private fun unsplit(split: SplitRecord, restored: WriteWait) {
+        split.undone = true
+        restoreWaits += restored
+
+        app.applicationScope.launch(Dispatchers.Main) {
+            splitWork.withLock {
+                val written = withTimeoutOrNull(SPLIT_WRITE_MILLISECONDS) { restored.result.await() }
+                restoreWaits.remove(restored)
+
+                val why = when {
+                    written != WriteResult.Written -> R.string.links_split_map_kept_unsaved
+                    !unchanged(split) -> R.string.links_split_map_stays
+                    else -> {
+                        // As private as this map is now, so a Redo brings it back so.
+                        if (isPrivate()) {
+                            makePrivate(split.newMap)
+                        }
+
+                        // Only as it was made: an edit there since it was read keeps it, under the same lock as the edit's write.
+                        split.trashed = maps.delete(split.newMap, unlessChangedFrom = split.newText)
+
+                        when {
+                            split.trashed != null -> null
+                            !unchanged(split) -> R.string.links_split_map_stays
+                            else -> R.string.links_split_map_not_trashed
+                        }
+                    }
+                }
+
+                why?.let { events.trySend(MapEvent.Snackbar(ShownText.Resource(it, listOf(split.idea)), private = isPrivate())) }
+            }
+        }
+    }
+
+    /**
+     * A split redone: the map it made comes back from the trash, where its
+     * Undo sent it, and only then does the branch leave this map again, if
+     * that's still the step to redo. A map that can't come back keeps the
+     * branch here, and the screen says so.
+     */
+    private fun resplit(split: SplitRecord) {
+        app.applicationScope.launch(Dispatchers.Main) {
+            splitWork.withLock {
+                val trashed = split.trashed
+
+                if (trashed != null) {
+                    val back = maps.restore(trashed)
+
+                    if (back == null) {
+                        events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.links_split_not_back, listOf(split.idea)), private = isPrivate()))
+                        return@withLock
+                    }
+
+                    split.newMap = back
+                    split.trashed = null
+
+                    // This map made private since the Undo: so is the map back from the trash.
+                    if (isPrivate()) {
+                        makePrivate(back)
+                    }
+                }
+
+                if (!closing && split.undone && redoSteps.lastOrNull() == split.step) {
+                    split.undone = false
+                    redoNow()
+                } else if (trashed != null) {
+                    // Nothing to redo any more: the branch stays here, and its map goes back to the trash, unless it changed since.
+                    split.trashed = maps.delete(split.newMap, unlessChangedFrom = split.newText)
+                }
+            }
+        }
+    }
+
     fun duplicate(nodeId: String) {
         versionHistory.close()
         state.update { it.copy(panel = null) }
@@ -1566,9 +2820,16 @@ class MapViewModel(
         afterTypingOnTheMap {
             sourceEditing.afterTyping {
                 val version = undoStack.removeLastOrNull() ?: return@afterTyping
+                val step = undoSteps.removeLastOrNull()
                 redoStack.addLast(markdown)
+                step?.let(redoSteps::addLast)
+                val split = splits.lastOrNull { it.step == step && !it.undone }
                 val renames = undoRenames.undo(version, markdown)
-                restore(version)
+                restore(version, renames)
+
+                // Undoing a branch made a map of its own sends that map to the trash once the branch is written back here,
+                // unless it changed since.
+                split?.let { unsplit(it, WriteWait().apply { saving(generation, saveCount) }) }
                 // An idea renamed since has its old text, and so its old id, again: what follows it goes back with it.
                 renames.forEach { (from, to) -> follow(from, to) }
             }
@@ -1583,13 +2844,27 @@ class MapViewModel(
         // Text being typed on the map is saved first, a change of its own, after which there's nothing to redo.
         afterTypingOnTheMap {
             sourceEditing.afterTyping {
-                val version = redoStack.removeLastOrNull() ?: return@afterTyping
-                undoStack.addLast(markdown)
-                val renames = undoRenames.redo(version, markdown)
-                restore(version)
-                renames.forEach { (from, to) -> follow(from, to) }
+                // Redoing a branch made a map of its own brings that map back from the trash first.
+                val split = splits.lastOrNull { it.step == redoSteps.lastOrNull() && it.undone }
+
+                if (split != null) {
+                    resplit(split)
+                } else {
+                    redoNow()
+                }
             }
         }
+    }
+
+    /** Redoes the last step undone, now. */
+    private fun redoNow() {
+        val version = redoStack.removeLastOrNull() ?: return
+        val step = redoSteps.removeLastOrNull()
+        undoStack.addLast(markdown)
+        step?.let(undoSteps::addLast)
+        val renames = undoRenames.redo(version, markdown)
+        restore(version, renames)
+        renames.forEach { (from, to) -> follow(from, to) }
     }
 
     /**
@@ -1608,38 +2883,57 @@ class MapViewModel(
             return
         }
 
-        val typing = page
-
         viewModelScope.launch {
-            typing.send(MapCommand.StopEditing(true))
-
-            val heard = withTimeoutOrNull(FINISH_EDITING_MILLISECONDS) {
-                try {
-                    typing.request(CheckedMap.serializer()) { job -> MapCommand.Check(job, "") }
-                } catch (stopped: PageException) {
-                    // A page that stopped has nothing more to say.
-                }
-
-                true
-            }
-
             // A page too busy to answer in time may still save the typing later, at the revision the change would keep,
             // so over it: the change isn't made, and the typing stays the map's. Pressed again, it comes after it.
-            if (heard == true) {
+            if (typingSaved()) {
                 change()
             }
         }
     }
 
-    /** Makes `version` the map again: drawn, saved exactly as it is, and in the source editor if it's open. */
-    private fun restore(version: String) {
+    /**
+     * Closes the field for typing on the map, if one is open, and waits for
+     * what was typed to be saved, as the page answers a check only after
+     * everything it said before it: true once it's the map's, and at once with
+     * no field open; false when the page didn't answer in time.
+     */
+    private suspend fun typingSaved(): Boolean {
+        if (!state.value.editing) {
+            return true
+        }
+
+        val typing = page
+        typing.send(MapCommand.StopEditing(true))
+
+        val heard = withTimeoutOrNull(FINISH_EDITING_MILLISECONDS) {
+            try {
+                typing.request(CheckedMap.serializer()) { job -> MapCommand.Check(job, "") }
+            } catch (stopped: PageException) {
+                // A page that stopped has nothing more to say.
+            }
+
+            true
+        }
+
+        return heard == true
+    }
+
+    /**
+     * Makes `version` the map again: drawn, saved exactly as it is, and in the
+     * source editor if it's open. `renames`, the ideas going back to `version`
+     * renames, in order, by their Orbit ids, carry their anchors with them.
+     */
+    private fun restore(version: String, renames: List<Pair<String, String>> = emptyList()) {
         // The page draws it over a version on show: the history, if it's open, is on the map as it is now again.
         versionHistory.stopShowing()
         state.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty(), history = it.history?.copy(showing = null)) }
-        markdown = version
-        page.send(MapCommand.Restore(version, revision = generation))
-        save(version)
-        sourceEditing.follow(version)
+        // Undone past a link's making, the map keeps its link id and the anchors of ideas still there.
+        val restoring = linkKeeping.restoring(version, markdown, composed(renames))
+        markdown = restoring.text
+        page.send(restoring.command(generation))
+        save(restoring.text)
+        sourceEditing.follow(restoring.text)
     }
 
     fun show(panel: Panel?) {
@@ -1703,21 +2997,70 @@ class MapViewModel(
      * Makes a version the map again: the map as it is now goes into the
      * history first, and Undo brings it back. Text typed in the source
      * editor a moment ago is the map's first, and the editor then shows the
-     * version, so what's typed next is typed on it.
+     * version, so what's typed next is typed on it. So is what's typed on
+     * the map, its field closed first, as for an undo: its save, however late
+     * the page sends it, comes before the restore, never over it. A map a
+     * newer Orbit made is never replaced by one (see [MapUi.restoresVersions]).
      */
     fun restoreVersion(time: Long) {
+        if (!state.value.restoresVersions) {
+            return
+        }
+
         viewModelScope.launch {
             val text = versionHistory.read(time) ?: return@launch
-            sourceEditing.afterTyping { viewModelScope.launch { restoreVersionText(time, text) } }
+
+            afterTypingOnTheMap {
+                sourceEditing.afterTyping {
+                    viewModelScope.launch {
+                        // Found to be a newer Orbit's meanwhile, as its typing's save came, it stays as it is.
+                        if (state.value.restoresVersions) {
+                            restoreVersionText(time, text)
+                        }
+                    }
+                }
+            }
         }
     }
 
-    /** Makes `text`, version `time` as it was read, the map again (see [restoreVersion]). */
-    private suspend fun restoreVersionText(time: Long, text: String) {
+    /** The map as this screen has it now, its last edits included: what the assistant's Undo goes by. Null while the map isn't drawn. */
+    suspend fun assistantView(): AssistantMapView? = withContext(Dispatchers.Main) {
+        markdown.takeIf { state.value.ready }?.let { AssistantMapView(revisionOf(it)) }
+    }
+
+    /**
+     * Takes back a turn of the assistant's on this map: `version`, the map
+     * before the turn's first change to it, becomes the map again, as one
+     * change of its own that Undo takes back in turn, the map as it is now
+     * kept in its history first. Only while the map is still at `after`, the
+     * turn's last change, and takes changes: false otherwise. What's being
+     * typed on the map is the map's first, so it counts as a change since.
+     */
+    suspend fun undoAssistant(version: String, after: Revision): Boolean {
+        val time = version.removeSuffix(".md").toLongOrNull() ?: return false
+        val text = maps.readVersion(id, time) ?: return false
+        withContext(Dispatchers.Main) { finishEditing() }
+
+        return withContext(Dispatchers.Main) {
+            val ui = state.value
+
+            if (!ui.ready || !ui.takesEdits || ui.editing || ui.source != null || locked.value || revisionOf(markdown) != after) {
+                return@withContext false
+            }
+
+            restoreVersionText(time, text, ShownText.Resource(R.string.assistant_took_back_its_changes))
+            true
+        }
+    }
+
+    /** Makes `text`, version `time` as it was read, the map again (see [restoreVersion]), saying so, or `said`. */
+    private suspend fun restoreVersionText(time: Long, text: String, said: ShownText? = null) {
         if (text != markdown) {
-            // What's on screen and not written yet goes into the history too, so nothing is lost on the way.
+            // What's on screen and not written yet goes into the history too, so nothing is lost on the way: one the
+            // history can't take now waits on the screen, unsaved, and is tried again, said to be in it only once it is.
             if (written != markdown) {
-                maps.keepAside(id, markdown)
+                asideWords[markdown] = null
+                keepAsideNow(markdown)
             }
 
             maps.keepCurrentVersion(id, restoring = time)
@@ -1734,12 +3077,15 @@ class MapViewModel(
 
         remember(markdown)
         versionHistory.closeSummaries()
-        state.update { it.copy(panel = null, history = null, canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty()) }
-        markdown = text
-        page.send(MapCommand.Restore(text, revision = generation))
-        save(text)
-        sourceEditing.follow(text)
-        events.trySend(MapEvent.Snackbar(restoredMessage(time, app.timeWords()), undo = true))
+        // The history closes; the assistant's panel, which asked, stays.
+        state.update { it.copy(panel = it.panel.takeIf { said != null }, history = null, canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty()) }
+        // A version from before a link was made keeps the map's link id and the anchors of ideas still there.
+        val restoring = linkKeeping.restoring(text, markdown)
+        markdown = restoring.text
+        page.send(restoring.command(generation))
+        save(restoring.text)
+        sourceEditing.follow(restoring.text)
+        events.trySend(MapEvent.Snackbar(said ?: restoredMessage(time, app.timeWords()), undo = true))
     }
 
     fun stopEditing(save: Boolean = true) = page.send(MapCommand.StopEditing(save))
@@ -1810,44 +3156,123 @@ class MapViewModel(
      * idea `nodeId`'s, with one Undo. The editor shows how far along each
      * copy is.
      */
-    fun addFiles(nodeId: String, uris: List<Uri>, resolver: ContentResolver) = mediaAdding.addFiles(nodeId, uris, resolver)
+    fun addFiles(nodeId: String, uris: List<Uri>, resolver: ContentResolver): Job? = mediaAdding.addFiles(nodeId, uris, resolver)
 
     /** Stops the files being copied in: those copied so far join their idea. */
     fun cancelFiles() = mediaAdding.cancelFiles()
 
     /**
      * Takes what's shared to Orbit for this map ([PendingShares]) once the
-     * map is ready, however soon it came, each share once, for as long as
-     * this runs: files join its idea in focus ([addSharedFiles]), text
-     * becomes ideas under it ([addSharedText]), files read with `resolver`'s.
-     * Its screen runs it.
+     * map is ready, unlocked and taking changes, however soon it came, each
+     * share once, for as long as this runs: files join its idea in focus,
+     * text becomes ideas under it, files read with `resolver`'s. A share is
+     * settled once the map's file holds it, or it was refused, which is said,
+     * as by a map Orbit can't fully read; one the map can't take now, as
+     * it's presented, or whose page stopped as it was added, waits for the
+     * map to take changes again, and one this screen goes before then waits
+     * for the next ([onCleared]). Its screen runs it.
      */
     suspend fun takeShares(shares: PendingShares, resolver: () -> ContentResolver) {
-        // Each offer, and each change of the map, while it's ready: taking what waits is once only (PendingShares.take), and
-        // a share offered right as another was taken is never missed, as equal lists or skipped ones would make it.
-        combine(state, shares.offers) { ui, _ -> ui.ready }
+        sharesFrom = shares
+        val takes = combine(state, locked) { ui, locked -> takesShares(ui, locked) }.distinctUntilChanged()
+
+        // Each offer while the map takes shares, each time it comes to take them again, and each page that's ready:
+        // taking what waits is once only (PendingShares.take), and a share offered right as another was taken is never
+        // missed, as equal lists or skipped ones would make it. One that came while the map is locked, or presented,
+        // waits for it.
+        combine(takes, shares.offers, pagesReady) { takes, _, _ -> takes }
             .filter { it }
             .collect {
                 for (shared in shares.take(id)) {
-                    if (shared.text != null) {
-                        addSharedText(shared.text)
-                    } else {
-                        addSharedFiles(shared.uris, resolver())
-                    }
+                    takeShare(shared, resolver)
                 }
             }
     }
 
-    /** Files shared to Orbit while this map is open: they join its idea in focus, or its root, unless it takes no changes now, which is said. */
-    fun addSharedFiles(uris: List<Uri>, resolver: ContentResolver) {
+    /**
+     * Whether a map shown as `ui` takes what's shared to it now: one that
+     * takes changes, or one that never will, as Orbit can't fully read it,
+     * which says so.
+     */
+    private fun takesShares(ui: MapUi, locked: Boolean): Boolean =
+        ui.ready && !locked && (ui.readOnly != null || (takesDrops(ui, locked) && ui.takesEdits && ui.keptFromChanges == null))
+
+    /** Adds `shared` to the map, in this screen's scope, and settles it once a save that holds it is written. */
+    private fun takeShare(shared: SharedFiles, resolver: () -> ContentResolver) {
+        sharesTaken[shared.id] = null
+
+        viewModelScope.launch {
+            val taken = when {
+                state.value.readOnly != null -> {
+                    events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.drop_not_added_now)))
+                    ShareTaken.Refused
+                }
+                shared.text != null -> pasteShared(shared.text)
+                else -> addShared(shared.uris, resolver)
+            }
+
+            when (taken) {
+                // The page's save of what it added came before its answer: that save, or one after it, holds the share.
+                ShareTaken.Added -> {
+                    sharesTaken[shared.id] = saveCount
+                    settleShares()
+                }
+                ShareTaken.Refused -> {
+                    sharesTaken.remove(shared.id)
+                    sharesFrom?.settled(shared.id)
+                }
+                ShareTaken.Again -> {
+                    sharesTaken.remove(shared.id)
+                    sharesFrom?.release(listOf(shared.id), offer = false)
+                }
+                // Lost with the page again, it may be what stopped it, as a text too big for it: it goes, saying so.
+                ShareTaken.Lost -> if (shared.tries + 1 >= MAP_SHARE_TRIES) {
+                    events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.drop_nothing_to_add)))
+                    sharesTaken.remove(shared.id)
+                    sharesFrom?.settled(shared.id)
+                } else {
+                    sharesTaken.remove(shared.id)
+                    sharesFrom?.release(listOf(shared.id), offer = false, lost = true)
+                }
+            }
+        }
+    }
+
+    /** Settles the shares added here that a save written since holds ([settledSave]). */
+    private fun settleShares() {
+        val shares = sharesFrom ?: return
+        val held = sharesTaken.filterValues { it != null && it <= settledSave }.keys
+
+        for (share in held) {
+            sharesTaken.remove(share)
+            shares.settled(share)
+        }
+    }
+
+    /** Save `number`, and those before it, are in the map's file or its history now. */
+    private fun saveSettled(number: Int) {
+        settledSave = maxOf(settledSave, number)
+        settleShares()
+    }
+
+    /** Files shared to Orbit while this map is open: they join its idea in focus, or its root, once they're copied in. */
+    private suspend fun addShared(uris: List<Uri>, resolver: () -> ContentResolver): ShareTaken {
         val target = state.value.sun?.id ?: state.value.map?.root?.id
 
         if (target == null || !takesEdits() || locked.value) {
-            events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.drop_not_added_now)))
-            return
+            return ShareTaken.Again
         }
 
-        addFiles(target, uris, resolver)
+        var pageLost = false
+        var notTaken = false
+        val copying = mediaAdding.addFiles(target, uris, resolver(), shared = true, notTaken = { notTaken = true }, pageLost = { pageLost = true }) ?: return ShareTaken.Refused
+        copying.join()
+
+        return when {
+            notTaken -> ShareTaken.Refused
+            pageLost -> ShareTaken.Lost
+            else -> ShareTaken.Added
+        }
     }
 
     /**
@@ -1857,45 +3282,74 @@ class MapViewModel(
      * now, which is said.
      */
     fun addSharedText(text: String) {
-        val target = state.value.sun?.id ?: state.value.map?.root?.id
-
-        if (target == null || !canPasteInto(target)) {
-            events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.drop_not_added_now)))
-            return
-        }
-
         viewModelScope.launch {
-            try {
-                val pasted = page.request(PastedIdeas.serializer()) { job -> MapCommand.Paste(job, target, text) }
-                val label = state.value.nodes[target]?.label(untitled()) ?: untitled()
-
-                if (pasted.count == 0) {
-                    events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.drop_nothing_to_add)))
-                } else {
-                    events.trySend(MapEvent.Snackbar(ShownText.Plural(R.plurals.drop_added_ideas, pasted.count, listOf(pasted.count, label)), undo = true))
-                }
-            } catch (failed: PageException) {
-                events.trySend(MapEvent.Snackbar(ShownText.Plain(failed.message.orEmpty())))
+            if (pasteShared(text) in setOf(ShareTaken.Again, ShareTaken.Lost)) {
+                events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.drop_not_added_now)))
             }
         }
     }
 
     /**
-     * Adds files copied into the map to idea `nodeId`'s: the page adds them
-     * to the ones it has now, so none is lost, and says once they're there,
-     * when a message offers Undo. False when the map has no idea `nodeId`
-     * now; it throws [PageException] as [change] does.
+     * Pastes `text` shared to Orbit as [addSharedText] does, returning once
+     * the page has said how it went, its save first: [ShareTaken.Again] when
+     * the map takes no paste now, [ShareTaken.Lost] when the page stopped
+     * before it said.
+     */
+    private suspend fun pasteShared(text: String): ShareTaken {
+        val target = state.value.sun?.id ?: state.value.map?.root?.id
+
+        if (target == null || !canPasteInto(target)) {
+            return ShareTaken.Again
+        }
+
+        return try {
+            val pasted = page.request(PastedIdeas.serializer()) { job -> MapCommand.Paste(job, target, text) }
+            val label = state.value.nodes[target]?.label(untitled()) ?: untitled()
+
+            if (pasted.count == 0) {
+                events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.drop_nothing_to_add)))
+                ShareTaken.Refused
+            } else {
+                events.trySend(MapEvent.Snackbar(ShownText.Plural(R.plurals.drop_added_ideas, pasted.count, listOf(pasted.count, label)), undo = true))
+                ShareTaken.Added
+            }
+        } catch (failed: PageException) {
+            // Only the page's own no is said, and lasts: a page that stopped, or didn't answer, may not have pasted it.
+            if (failed.kind == PageException.Kind.Refused) {
+                events.trySend(MapEvent.Snackbar(ShownText.Plain(failed.message.orEmpty())))
+                ShareTaken.Refused
+            } else {
+                Logs.warn("OrbitMap", "The page didn't say whether it pasted what was shared", failed)
+                ShareTaken.Lost
+            }
+        }
+    }
+
+    /**
+     * Adds files copied into the map to idea `nodeId`'s ([filesOnIdea]), and
+     * once they're there, a message says so, offering Undo. False when the
+     * map has no idea `nodeId` now; it throws [PageException] as [change]
+     * does.
      */
     private suspend fun addFilesToIdea(nodeId: String, files: List<MapFile>): Boolean {
-        versionHistory.showNow()
-
-        if (!page.request(Boolean.serializer()) { job -> MapCommand.AddFiles(nodeId, files, job) }) {
+        if (!filesOnIdea(nodeId, files)) {
             return false
         }
 
         val label = state.value.nodes[nodeId]?.label(untitled()) ?: untitled()
         events.trySend(MapEvent.Snackbar(ShownText.Plural(R.plurals.files_added, files.size, listOf(label, files.size)), undo = true))
         return true
+    }
+
+    /**
+     * Adds files copied into the map to idea `nodeId`'s: the page adds them
+     * to the ones it has now, so none is lost, and says once they're there,
+     * its save posted first. False when the map has no idea `nodeId` now; it
+     * throws [PageException] as [change] does.
+     */
+    private suspend fun filesOnIdea(nodeId: String, files: List<MapFile>): Boolean {
+        versionHistory.showNow()
+        return page.request(Boolean.serializer()) { job -> MapCommand.AddFiles(nodeId, files, job) }
     }
 
     /** Takes `file` off idea `nodeId`, with Undo. Its copy stays in the map's folder while an earlier version points at it. */
@@ -2063,26 +3517,64 @@ class MapViewModel(
     }
 
     /**
-     * Ideas just said, into the orbit of the idea in focus: false when the
-     * map didn't take them. Behind its lock, or with the recorder open, it
-     * takes nothing said, however late a speech service says it, and nothing
-     * after the talk is over.
+     * Ideas just said, into the orbit of the idea in focus, or of `into`
+     * while the map still has it: false when the map didn't take them.
+     * Behind its lock, or with the recorder open, it takes nothing said,
+     * however late a speech service says it, and nothing after the talk is
+     * over. `joined` hears how many joined the map, once their change is made.
      */
-    fun addSpoken(ideas: List<String>): Boolean {
+    fun addSpoken(ideas: List<String>, into: String? = null, joined: (Int) -> Unit = {}): Boolean {
         if (!talkableNow()) {
             return false
         }
 
-        val parent = state.value.sun?.id ?: state.value.map?.root?.id ?: return false
-        return spokenIdeas.add(parent, ideas)
+        val parent = into?.takeIf { it in state.value.nodes } ?: talkingInto() ?: return false
+        return spokenIdeas.add(parent, ideas, joined)
     }
 
-    /** Adds what was said in a pause under `parent`, as one change: how many ideas joined, once their save is in. */
-    private suspend fun addSaid(parent: String, ideas: List<String>): Int = try {
+    /** The idea whose orbit what's said joins now: the one in focus, or else the map's center. */
+    fun talkingInto(): String? = state.value.sun?.id ?: state.value.map?.root?.id
+
+    /**
+     * What another app's listening screen heard, `ideas` (none when it was
+     * cancelled), for the orbit of `into`, the idea in focus as it opened:
+     * the talk that opened it takes them, unless it's over, and ends. When
+     * Android made Orbit again while the screen was up, this view model is a
+     * new one, with no talk: one begins once the map is read and drawn, for
+     * those ideas alone, where the map can be talked onto then, as it can't
+     * behind its lock.
+     */
+    fun heardOnScreen(ideas: List<String>, into: String?) {
+        if (spokenIdeas.begun) {
+            if (ideas.isNotEmpty()) {
+                addSpoken(ideas, into)
+            }
+
+            stopTalking()
+            return
+        }
+
+        if (ideas.isEmpty()) {
+            return
+        }
+
+        viewModelScope.launch {
+            maps.maps.filterNotNull().first()
+            state.first { it.ready && it.map != null }
+
+            if (!spokenIdeas.begun && startTalking()) {
+                addSpoken(ideas, into)
+                stopTalking()
+            }
+        }
+    }
+
+    /** Adds what was said in a pause under `parent`, as one change: how many ideas the page added, once their save is posted; null when it couldn't. */
+    private suspend fun addSaid(parent: String, ideas: List<String>): Int? = try {
         page.request(PastedIdeas.serializer()) { job -> MapCommand.AddNodes(job, parent, ideas.map { idea -> buildJsonObject { put("text", JsonPrimitive(idea)) } }) }.count
     } catch (failed: PageException) {
         Logs.warn("OrbitMap", "The page couldn't add what was said")
-        0
+        null
     }
 
     /** The talk is over: once its ideas are saved, a message says how many it brought, with a way to take them all back. */
@@ -2125,10 +3617,19 @@ class MapViewModel(
 
     /** Draws the map as Edit as text left it, once it's closed, with one step to undo it all, from `start`. */
     private fun drawFromSource(start: String?) {
-        // The map as the last text says, drawn; that text was saved as it was typed.
-        page.send(MapCommand.Restore(markdown, revision = generation))
+        // The map as the last text says, drawn; that text was saved as it was typed. The link id and anchors the map had
+        // before the editor opened stay, on ideas still there, however the text was typed.
+        val typed = markdown
+        val restoring = if (start != null) linkKeeping.restoring(typed, start, own = true) else Restoring(typed, null)
+        markdown = restoring.text
+        page.send(restoring.command(generation))
 
-        if (start != null && start != markdown) {
+        if (markdown != typed) {
+            save(markdown)
+            sourceEditing.follow(markdown)
+        }
+
+        if (start != null && start != typed) {
             remember(start)
             state.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty()) }
         } else if (nextReason == VersionReason.Text) {
@@ -2163,7 +3664,6 @@ class MapViewModel(
         sounds.stop()
         val order = presentationOrder(presentationPath.path, map.nodes.map { it.id })
         val start = if (fromStart || rehearse) 0 else order.indexOf(state.value.sun?.id).coerceAtLeast(0)
-        rehearsed.clear()
         val planned = if (rehearse) null else maps.summary(id)?.metadata?.rehearsal
 
         // Each presentation asks afresh what goes as it is.
@@ -2229,8 +3729,7 @@ class MapViewModel(
      * its own, and sums it up. A rehearsal stopped at once keeps nothing.
      */
     private fun finishRehearsal(presentation: Presentation) {
-        val index = presentation.index
-        rehearsed[index] = (rehearsed[index] ?: 0L) + app.elapsedRealtime() - presentation.stepStartedAt
+        val rehearsed = control.rehearsed(app.elapsedRealtime())
 
         if (rehearsed.values.sum() < REHEARSAL_MINIMUM_MILLISECONDS) {
             return
@@ -2400,6 +3899,12 @@ class MapViewModel(
             return
         }
 
+        // A map in the trash isn't studied, as nothing changes it there: a key that asks says so, with the way back.
+        if (state.value.readOnly == ReadOnly.Deleted) {
+            events.trySend(MapEvent.Snackbar(ShownText.Resource(R.string.study_map_in_trash), other = ShownText.Resource(R.string.common_restore), onOther = ::restoreFromTrash))
+            return
+        }
+
         val map = state.value.map ?: return
         versionHistory.close()
         stopEditing()
@@ -2486,23 +3991,31 @@ class MapViewModel(
     /** The map as OPML, for outliners and other mind map apps. */
     suspend fun opml(): String? = convert(currentMarkdown(), "opml")
 
-    /** What goes with the map when it's shared: its own pictures, videos and audio, but those `leavingOut`. */
-    suspend fun mediaSummary(leavingOut: Set<String> = emptySet()): MediaSummary = maps.mediaSummary(id, leavingOut)
+    /** What goes with the map, as it is now, when it's shared: its own pictures, videos and audio, but those `leavingOut`. */
+    suspend fun mediaSummary(leavingOut: Set<String> = emptySet()): MediaSummary = maps.mediaSummary(id, leavingOut, currentMarkdown())
 
-    /** Whether the map's zip is past what older versions of Orbit open (see [MapRepository.pastOlderZips]). */
-    suspend fun pastOlderZips(): Boolean = maps.pastOlderZips(id)
+    /** Whether the map's zip, as it is now, but those `leavingOut`, is past what older versions of Orbit open (see [MapRepository.pastOlderZips]). */
+    suspend fun pastOlderZips(leavingOut: Set<String> = emptySet()): Boolean = maps.pastOlderZips(id, currentMarkdown(), leavingOut)
 
-    /** How many of the map's pictures stay out of a web page of it, past what a page carries (see [MapRepository.picturesOutOfPage]). */
-    suspend fun picturesOutOfPage(): Int = maps.picturesOutOfPage(id)
+    /** The map's own files, as it is now, that can't go clean: see `MapRepository.uncleaned`. */
+    suspend fun uncleaned(): Uncleaned = maps.uncleaned(id, currentMarkdown())
 
-    /** The map's own files that can't go clean: see `MapRepository.uncleaned`. */
-    suspend fun uncleaned(): Uncleaned = maps.uncleaned(id)
+    /** What the map's pictures came to in its page, for Export's next plan of it to measure again only one that changed ([PageSizes]). */
+    private val pageSizes = PageSizes()
 
-    /** The map's sounds a web page of it carries inside, with those of `asTheyAre`: see `MapRepository.soundsInPage`. */
-    suspend fun soundsInPage(asTheyAre: AsTheyAreFiles = AsTheyAreFiles.NONE): Set<String> = maps.soundsInPage(id, asTheyAre)
-
-    /** The map's live photos' motions a web page of it carries inside, with those of `asTheyAre`: see `MapRepository.motionsInPage`. */
-    suspend fun motionsInPage(asTheyAre: AsTheyAreFiles = AsTheyAreFiles.NONE): Set<String> = maps.motionsInPage(id, asTheyAre)
+    /**
+     * What a web page of the map, as it is now, carries inside it, with the
+     * files of `asTheyAre` as they are, planned as the page is written
+     * ([WebPage.plan]): its pictures, sounds and live photos' motions; and
+     * what of the rest that goes, but those `leavingOut`, stays out of it
+     * ([MapRepository.outOfPage]). Export says from this what goes.
+     */
+    suspend fun pageInside(context: Context, asTheyAre: AsTheyAreFiles = AsTheyAreFiles.NONE, leavingOut: Set<String> = emptySet()): PageInside {
+        val markdown = currentMarkdown()
+        val plan = WebPage.plan(context, markdown, maps.folder(id), asTheyAre.lasting(), pageSizes)
+        val out = maps.outOfPage(id, plan, leavingOut, markdown)
+        return PageInside(pictures = plan.pictures.keys, sounds = plan.sounds.mapTo(LinkedHashSet()) { it.file.name }, motions = plan.motions.mapTo(LinkedHashSet()) { it.name }, out = out)
+    }
 
     /**
      * What Coil loads for a picture or thumbnail: a web address (an http one
@@ -2552,8 +4065,13 @@ class MapViewModel(
         events.trySend(MapEvent.Snackbar(text))
     }
 
-    /** The map's zip, with those of its files that can't go clean that are in `asTheyAre` going as they are; `room` hears the most it may come to first. */
-    suspend fun writeZip(output: OutputStream, asTheyAre: AsTheyAreFiles = AsTheyAreFiles.NONE, room: (Long) -> Unit = {}) = maps.writeZip(id, output, asTheyAre, room)
+    /**
+     * The map's zip, of the map as it is now, as every other way out writes
+     * it, its save still on its way or not ([currentMarkdown]), with those of
+     * its files that can't go clean that are in `asTheyAre` going as they
+     * are; `room` hears the most it may come to first.
+     */
+    suspend fun writeZip(output: OutputStream, asTheyAre: AsTheyAreFiles = AsTheyAreFiles.NONE, room: (Long) -> Unit = {}) = maps.writeZip(id, output, asTheyAre, currentMarkdown(), room)
 
     /** The map's folder, where its pictures are. */
     fun folder(): File = maps.folder(id)
@@ -2628,7 +4146,7 @@ class MapViewModel(
         deleted = true
 
         viewModelScope.launch {
-            app.pictures.forget(id)
+            app.forgetPictures(id)
             val item = maps.delete(id)
 
             if (item == null && maps.exists(id)) {
@@ -2642,6 +4160,34 @@ class MapViewModel(
             item?.let { app.deletedMaps.trySend(it) }
             events.send(MapEvent.Deleted)
         }
+    }
+
+    /**
+     * Moves the map to the trash for the assistant's Undo of the turn that
+     * made it, as [deleteMap] does, while it's still at `revision`, as the
+     * turn left it, on screen and in its file: the screen closes, and Home
+     * offers it back. False when it couldn't go, or changed since, the map
+     * staying open as it was.
+     */
+    suspend fun trashForAssistant(revision: Revision): Boolean {
+        // Changed on screen since, as while another map was put back: it stays.
+        if (!state.value.ready || revisionOf(markdown) != revision) {
+            return false
+        }
+
+        deleted = true
+        app.forgetPictures(id)
+        // Its file as its screen has it, as the turn left it: one that changed since stays.
+        val item = maps.delete(id, unlessChangedFrom = markdown)
+
+        if (item == null && maps.exists(id)) {
+            deleted = false
+            return false
+        }
+
+        item?.let { app.deletedMaps.trySend(it) }
+        events.send(MapEvent.Deleted)
+        return true
     }
 
     /**
@@ -2662,6 +4208,11 @@ class MapViewModel(
     override fun onCleared() {
         closing = true
         maps.showing(id, false)
+        app.links?.notShowing(id, screenLinking)
+        app.mapTools?.notShowing(id, screenTools)
+        // Where the reader was is written, as the answers still to be written are, on the app's scope: the map reopens
+        // there, though it closed before the place's pause was over.
+        keepPlace()
         // The answers still to be written are, on the app's scope: the last one given is kept as the map closes.
         studying.close()
         sounds.release()
@@ -2673,6 +4224,9 @@ class MapViewModel(
         val unchangeable = readOnly != null
         // A map Orbit couldn't read all of is changed only by hand, in its text: what was typed there is kept too.
         val typable = canEditText(readOnly)
+        // Under the storage's lock, the app's and not the map's, an edit the storage didn't take yet is the map's last one
+        // all the same: it's tried again, as with a full storage, until the storage is Orbit's again.
+        val lastEdit = typable || (readOnly == ReadOnly.Storage && markdown != written)
         val closing = page
 
         app.applicationScope.launch(Dispatchers.Main) {
@@ -2691,21 +4245,34 @@ class MapViewModel(
             }
 
             // Text typed in the source editor a moment ago, its pause not over or its YAML still converting, is
-            // saved now, while the page is still there to convert it.
-            if (!deleted && typable) {
-                withTimeoutOrNull(LAST_WORD_MILLISECONDS) { sourceEditing.flush() }
+            // saved now, while the page is still there to convert it; typed as the map went to the trash, it goes into
+            // the history the map took there.
+            if (!deleted && (typable || readOnly == ReadOnly.Deleted)) {
+                withTimeoutOrNull(LAST_WORD_MILLISECONDS) { sourceEditing.flush(last = true) }
+            }
+
+            // Closed with Edit as text open, the map keeps the anchors it had as the editor opened, on ideas still there.
+            val start = sourceStart
+
+            if (!deleted && !unchangeable && start != null && MapLinks.losesAnchors(markdown, start)) {
+                withTimeoutOrNull(LAST_WORD_MILLISECONDS) {
+                    try {
+                        closing.request(KeptText.serializer()) { job -> MapCommand.KeepLinksOf(job, markdown, listOf(start)) }.markdown?.let { markdown = it }
+                    } catch (stopped: PageException) {
+                        // A page that stopped keeps nothing: the text stays as it was typed.
+                    }
+                }
             }
 
             app.givePage(closing)
             // A save being written lands first: the last edit is written over it, from what it left.
             saves.job.join()
 
-            // Texts set aside and not kept yet go into the map's history, as they would have with the screen there.
-            if (!deleted) {
-                for (text in saves.takeAsides().filter { it != markdown }) {
-                    maps.keepAside(id, text)
-                }
-            }
+            // Texts set aside and not kept yet go into the map's history, as they would have with the screen there, or
+            // the one it took to the trash, deleted from here too, silently. Ones the history can't take now are tried
+            // again after the last edit. One that's the text the map closes with is written with it, unless it's gone.
+            val writes = !deleted && lastEdit && markdown.isNotEmpty()
+            var asides = (asidesNotKept + saves.takeAsides()).filter { !writes || it != markdown }.filterNot { keptAside(it) }
 
             val unsaved = markdown
             val base = written
@@ -2713,8 +4280,13 @@ class MapViewModel(
             val reason = nextReason
             val checkpoint = if (reason != null) Checkpoint.Always else Checkpoint.Interval
 
+            // Whether the last text was written as the screen closes, and held: the shares added here are in it then. Not
+            // written now, only those a save written before holds are, as a text rolled back to the file's after a refused
+            // save holds none of what it refused.
+            var lastHeld = false
+
             // The last edit is saved even as the screen goes, and pictures taken off the map go with it.
-            if (!deleted && typable && unsaved.isNotEmpty()) {
+            if (!deleted && lastEdit && unsaved.isNotEmpty()) {
                 try {
                     var result: WriteResult = WriteResult.Written
                     var tries = 0
@@ -2723,6 +4295,12 @@ class MapViewModel(
                     while (unsaved != base && tries <= CLOSED_SAVE_TRIES) {
                         result = maps.write(id, unsaved, base = base, checkpoint = checkpoint, reason = reason ?: VersionReason.Editing)
 
+                        // Storage only a newer Orbit can change now took nothing, as with the screen there: tried again, as a
+                        // full one is, rather than taken for text that would empty the map.
+                        if (result == WriteResult.Refused && !maps.writable.value) {
+                            result = WriteResult.NotWritten
+                        }
+
                         if (result != WriteResult.NotWritten) {
                             break
                         }
@@ -2730,6 +4308,8 @@ class MapViewModel(
                         tries += 1
                         delay(SAVE_RETRY_MILLISECONDS)
                     }
+
+                    lastHeld = unsaved != base && holdsSave(result)
 
                     // Pictures only an edit the storage never took points at stay where they are: nothing of it goes while it isn't written.
                     if (result != WriteResult.NotWritten) {
@@ -2740,16 +4320,51 @@ class MapViewModel(
                     if (result == WriteResult.Changed) {
                         keptAsideClosing = true
                     }
+
+                    // Gone to the trash as it closed, before the page said so: the edit goes into the history it took there.
+                    if (result == WriteResult.Missing) {
+                        maps.keepAsideInTrash(id, unsaved, since = opened)
+                    }
                 } catch (failed: IOException) {
                     // Storage that's full or gone: the edit can't be kept, and the screen that would say so is gone.
                     Logs.warn("OrbitMap", "Couldn't save the last edit as the map closed", failed)
+                    lastHeld = false
                 }
             }
 
+            // Shares added here are settled once the last text holds them; any other waits for the map's next screen: one
+            // still being added as the screen went, or whose text the storage didn't take.
+            sharesFrom?.let { shares ->
+                val held = sharesTaken.filterValues { it != null && (lastHeld || it <= settledSave) }.keys
+                held.forEach(shares::settled)
+                shares.release(sharesTaken.keys - held)
+                sharesTaken.clear()
+            }
+
             // Opened again meanwhile, the map may have been read before these writes landed: its screen catches up with them,
-            // and says when the last edit went into the history instead.
+            // and says when the last edit went into the history instead. It needn't wait for the texts tried again below.
             if (!deleted) {
                 maps.lastWritten(id, keptAside = keptAsideClosing)
+            }
+
+            // Texts set aside that the history couldn't take are tried again a while, as the last edit is.
+            var tries = 0
+
+            while (asides.isNotEmpty() && tries < CLOSED_SAVE_TRIES) {
+                tries += 1
+                delay(SAVE_RETRY_MILLISECONDS)
+                val waiting = asides.size
+                asides = asides.filterNot { keptAside(it) }
+
+                // A screen showing the map again says the ones kept now are in its history.
+                if (asides.size < waiting && !deleted) {
+                    maps.lastWritten(id, keptAside = true)
+                }
+
+                // Gone, the map took them to the trash on this last try, or has no history left to keep them in.
+                if (!maps.exists(id)) {
+                    break
+                }
             }
         }
     }
@@ -2808,6 +4423,8 @@ internal fun MapUi.withoutPanelOnGoneIdea(): MapUi {
         is Panel.Editor -> shown.id
         is Panel.Details -> shown.id
         is Panel.Menu -> shown.id
+        // The assistant stays open, without its subject.
+        is Panel.Assistant -> return if (shown.subject == null || map?.nodes?.any { it.id == shown.subject } == true) this else copy(panel = shown.copy(subject = null))
         else -> return this
     }
 

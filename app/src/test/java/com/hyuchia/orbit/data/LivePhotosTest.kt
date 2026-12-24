@@ -136,6 +136,26 @@ class LivePhotosTest {
     }
 
     @Test
+    fun `a motion whose clean copy fits what's left goes, though its own file, with what Orbit takes out, wouldn't`() {
+        val folder = java.nio.file.Files.createTempDirectory("orbit-motions").toFile()
+
+        try {
+            // A motion with bytes after its MP4 that an app left there: they don't go.
+            val media = File(folder, "media").apply { mkdirs() }
+            val motion = File(media, "picture-1-motion.mp4").apply { writeBytes(TestMedia.movie(100) + "left by another app".toByteArray()) }
+            val clean = OutgoingMedia.of(motion)!!
+            assertTrue(clean.size < motion.length())
+            val markdown = "# Trip\n- Lake <!-- orbit image: { src: media/picture-1.jpg, motion: media/picture-1-motion.mp4 } -->"
+
+            // Room for exactly its clean copy.
+            assertEquals(listOf("picture-1-motion.mp4"), motionsFitting(markdown, folder, limit = clean.size).map { it.name })
+            assertEquals(emptyList<String>(), motionsFitting(markdown, folder, limit = clean.size - 1).map { it.name })
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `a movie's key whose size would wrap around past the check is passed over, and the movie still reads`() {
         val movie = sample("iphone-live.mov").readBytes()
         // The first key's size, after the `keys` box's type, its version and flags, and its count.

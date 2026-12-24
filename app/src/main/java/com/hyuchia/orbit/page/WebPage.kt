@@ -6,11 +6,13 @@ import android.graphics.BitmapFactory
 import com.hyuchia.orbit.BuildConfig
 import com.hyuchia.orbit.data.AsTheyAreFiles
 import com.hyuchia.orbit.data.FileChanged
+import com.hyuchia.orbit.data.FileStamp
 import com.hyuchia.orbit.data.MEDIA_DIRECTORY
 import com.hyuchia.orbit.data.MediaNames
 import com.hyuchia.orbit.data.OutgoingFile
 import com.hyuchia.orbit.data.OutgoingMedia
 import com.hyuchia.orbit.data.OutputFailed
+import com.hyuchia.orbit.data.PAGE_PICTURES_LIMIT
 import com.hyuchia.orbit.data.PageMotion
 import com.hyuchia.orbit.data.PageSound
 import com.hyuchia.orbit.data.isSoundName
@@ -24,6 +26,7 @@ import com.hyuchia.orbit.data.requireRoom
 import com.hyuchia.orbit.data.soundType
 import com.hyuchia.orbit.data.soundsFitting
 import com.hyuchia.orbit.data.watched
+import com.hyuchia.orbit.data.withoutFiles
 import com.hyuchia.orbit.media.SketchPictures
 import com.hyuchia.orbit.nearby.inlineScripts
 import com.hyuchia.orbit.nearby.scriptHash
@@ -31,6 +34,8 @@ import com.hyuchia.orbit.sketch.Sketch
 import com.hyuchia.orbit.sketch.SketchSvg
 import com.hyuchia.orbit.sketch.isSketchName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
@@ -43,6 +48,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 /**
@@ -89,19 +95,29 @@ object WebPage {
         withContext(Dispatchers.IO) {
             val template = context.assets.open("map/web-page.html").bufferedReader().use { it.readText() }
             val script = context.assets.open("map/web-page.js").bufferedReader().use { it.readText() }
+            val stills = stills(context)
             // A page for paper plays nothing: its sounds and motions stay out.
-            val plays = print == null
-            val media = PageMedia(
-                folder = mapFolder,
-                asTheyAre = asTheyAre,
-                pictures = picturesFitting(markdown, mapFolder),
-                sounds = if (plays) soundsFitting(markdown, mapFolder, asTheyAre = asTheyAre) else emptyList(),
-                motions = if (plays) motionsFitting(markdown, mapFolder, asTheyAre = asTheyAre) else emptyList(),
-                stills = FirstFrames(File(context.cacheDir, FIRST_FRAMES_DIRECTORY)),
-                spool = pageParts(context.cacheDir),
-            )
+            val plan = pagePlan(markdown, mapFolder, asTheyAre, stills, plays = print == null)
+            val media = PageMedia(mapFolder, asTheyAre, plan.pictures, plan.sounds, plan.motions, stills, pageParts(context.cacheDir))
             write(output, template, script, title, markdown, theme, path, download, pageWords(context), print, media, generator(OrbitBuild.bundled(context)), room)
         }
+
+    /**
+     * What a page of the map with the text `markdown` and its files in
+     * `mapFolder` carries inside it, with the files of `asTheyAre` as they
+     * are ([pagePlan]), as [write] plans it: for Export to say what goes and
+     * what stays, the very pictures, sounds and motions that go. `sizes`
+     * keeps what pictures came to for the plans after it; one plan stops as
+     * soon as it's cancelled.
+     */
+    internal suspend fun plan(context: Context, markdown: String, mapFolder: File, asTheyAre: AsTheyAreFiles = AsTheyAreFiles.NONE, sizes: PageSizes? = null): PagePlan =
+        withContext(Dispatchers.IO) {
+            val job = coroutineContext.job
+            pagePlan(markdown, mapFolder, asTheyAre, stills(context), sizes = sizes, goingOn = { job.ensureActive() })
+        }
+
+    /** The JPEGs of HEIC and HEIF pictures that pages carry, kept in `context`'s cache with those the map's page shows ([FirstFrames]). */
+    private fun stills(context: Context): FirstFrames = FirstFrames(File(context.cacheDir, FIRST_FRAMES_DIRECTORY))
 
     /** What made a page, for its `generator`: "Orbit for Android 0.4.0 (Orbit 0.3.0, 00c0099)", so a page found anywhere says which builds made it. */
     internal fun generator(orbit: OrbitBuild?, app: String = BuildConfig.VERSION_NAME): String {
@@ -156,8 +172,10 @@ object WebPage {
         val data = page.indexOf(DATA)
         check(data >= 0) { "A page's template has a place for its data" }
         // What each picture comes to inside the page, worked out once: the room it makes, and the most each may take as it's written.
-        val sizes = media?.let { pictureSizes(markdown, it) }.orEmpty()
-        room(mostOf(page, markdown, media, sizes))
+        val sizes = media?.let { it.pictures ?: picturesFitting(markdown, it.folder, it.pictureLimit) { picture -> pictureSize(picture, it) } }.orEmpty()
+        // A live photo's motion goes with its picture, and stays out with it: it has nothing to move in without it.
+        val motions = media?.motions.orEmpty().filter { motion -> goesWith(motion, sizes.keys) }
+        room(mostOf(page, markdown, media, sizes, motions))
 
         val writing = PageOutput(output)
         writing.html(page, 0, data)
@@ -172,7 +190,7 @@ object WebPage {
         writing.json(",\"sounds\":{")
         writing.inside(media?.sounds.orEmpty().map { it.file.name to it.outgoing }, media?.spool, media?.asTheyAre?.stops == true, ::soundType)
         writing.json("},\"motions\":{")
-        writing.inside(media?.motions.orEmpty().map { it.name to it.outgoing }, media?.spool, media?.asTheyAre?.stops == true, ::mediaType)
+        writing.inside(motions.map { it.name to it.outgoing }, media?.spool, media?.asTheyAre?.stops == true, ::mediaType)
         writing.json("}}")
         writing.html("</script>")
         writing.html(page, data + DATA.length, page.length)
@@ -182,52 +200,129 @@ object WebPage {
 }
 
 /**
+ * What a page of a map carries inside it, worked out from its text before
+ * any of it is written ([pagePlan]): its pictures that fit the page's room
+ * as they go, by name, each with what it comes to then, in the map's order
+ * ([picturesFitting]); and its sounds and live photos' motions that fit
+ * theirs ([soundsFitting], [motionsFitting]), the motions only of pictures
+ * that go. The page is written from it, and Export says from it what goes
+ * and what stays on this device, so what it says is what goes.
+ */
+internal class PagePlan(val pictures: Map<String, Long>, val sounds: List<PageSound>, val motions: List<PageMotion>)
+
+/**
+ * What a page of the map with the text `markdown` and its files in
+ * `mapFolder` carries inside it ([PagePlan]), with the files of `asTheyAre`
+ * as they are: a picture by what it comes to as it goes ([pictureSize]), a
+ * HEIC or HEIF one as the JPEG `stills` makes of it, which can be bigger.
+ * A page that doesn't `play`, as one for paper, carries no sounds or motions.
+ * `sizes`, when given, keeps what each picture came to, to measure again
+ * only one that changed; `goingOn` throws to stop the plan midway.
+ */
+internal fun pagePlan(
+    markdown: String,
+    mapFolder: File,
+    asTheyAre: AsTheyAreFiles,
+    stills: FirstFrames?,
+    plays: Boolean = true,
+    pictureLimit: Long = PAGE_PICTURES_LIMIT,
+    sizes: PageSizes? = null,
+    goingOn: () -> Unit = {},
+): PagePlan {
+    val media = PageMedia(mapFolder, asTheyAre, stills = stills)
+
+    val pictures = picturesFitting(markdown, mapFolder, pictureLimit, goingOn) { picture ->
+        sizes?.of(picture, asTheyAre) { pictureSize(picture, media) } ?: pictureSize(picture, media)
+    }
+
+    if (!plays) {
+        return PagePlan(pictures, emptyList(), emptyList())
+    }
+
+    val stems = pictures.keys.mapTo(HashSet()) { it.substringBeforeLast('.') }
+    return PagePlan(pictures, soundsFitting(markdown, mapFolder, asTheyAre = asTheyAre), motionsFitting(markdown, mapFolder, asTheyAre = asTheyAre, stills = stems))
+}
+
+/**
+ * What pictures come to as they go inside a page ([pictureSize]), kept by
+ * each one's file as it is ([FileStamp]) and whether it goes as it is:
+ * Export plans the page again each time the map changes, and draws a sketch
+ * or cleans a picture again only once its file changed.
+ */
+internal class PageSizes {
+    private class Known(val stamp: FileStamp, val asIs: Boolean, val size: Long?)
+
+    private val known = ConcurrentHashMap<String, Known>()
+
+    /** What `picture` comes to, with the files of `asTheyAre` as they are: as it came to before while its file is the same, or else as `measure` says. */
+    fun of(picture: File, asTheyAre: AsTheyAreFiles, measure: () -> Long?): Long? {
+        val stamp = FileStamp.of(picture) ?: return measure()
+        val asIs = stamp in asTheyAre.chosen
+        val before = known[picture.path]
+
+        if (before != null && before.stamp == stamp && before.asIs == asIs) {
+            return before.size
+        }
+
+        val size = measure()
+        known[picture.path] = Known(stamp, asIs, size)
+        return size
+    }
+}
+
+/** Whether a live photo's motion goes inside a page whose pictures are `pictures`: with its picture, the still it's beside. */
+private fun goesWith(motion: PageMotion, pictures: Set<String>): Boolean = pictures.any { it.substringBeforeLast('.') == MediaNames.stillOf(motion.name) }
+
+/**
  * What goes inside a page of a map besides its text: the pictures in
- * `folder`'s media that the map points at, those of `pictures` when it says
- * ([picturesFitting]), `sounds` and `motions`, those that fit
- * ([soundsFitting], [motionsFitting]), and of the map's files that can't go
- * clean, those of `asTheyAre`, as they are ([AsTheyAreFiles]). `stills` makes the JPEGs of HEIC
- * and HEIF pictures, and each sound and motion is copied into `spool`, the
- * system's temporary folder without one, on its way into the page.
+ * `folder`'s media that the map points at, those of `pictures` when it says,
+ * each with what it comes to as it goes ([pagePlan]), or else those that fit
+ * `pictureLimit` as they go ([picturesFitting]); `sounds` and `motions`,
+ * those that fit ([soundsFitting], [motionsFitting]), a motion only with its
+ * picture; and of the map's files that can't go clean, those of `asTheyAre`,
+ * as they are ([AsTheyAreFiles]). `stills` makes the JPEGs of HEIC and HEIF
+ * pictures, and each sound and motion is copied into `spool`, the system's
+ * temporary folder without one, on its way into the page.
  */
 internal class PageMedia(
     val folder: File,
     val asTheyAre: AsTheyAreFiles = AsTheyAreFiles.NONE,
-    val pictures: Set<String>? = null,
+    val pictures: Map<String, Long>? = null,
     val sounds: List<PageSound> = emptyList(),
     val motions: List<PageMotion> = emptyList(),
     val stills: FirstFrames? = null,
     val spool: File? = null,
+    val pictureLimit: Long = PAGE_PICTURES_LIMIT,
 )
 
 /**
  * The most a page may come to, for a storage to make room for: its own HTML
  * in UTF-8, the map's text escaped in JSON, and what goes inside in Base64,
- * each picture as many times as the map names it, as `sizes` says it comes
- * to ([pictureSizes]).
+ * each picture as many times as the map shows it, as `sizes` says it comes
+ * to, and its sounds and `motions`.
  */
-private fun mostOf(page: String, markdown: String, media: PageMedia?, sizes: Map<String, Long>): Long {
-    val named = if (sizes.isEmpty()) 0L else MediaNames.places(MediaNames.withoutCode(markdown)).sumOf { place -> sizes[place.groupValues[2]] ?: 0L }
-    val playing = media?.let { it.sounds.sumOf { sound -> sound.outgoing.size } + it.motions.sumOf { motion -> motion.outgoing.size } } ?: 0L
+private fun mostOf(page: String, markdown: String, media: PageMedia?, sizes: Map<String, Long>, motions: List<PageMotion>): Long {
+    val named = if (sizes.isEmpty()) 0L else shownPlaces(markdown).sumOf { place -> sizes[place.groupValues[2]] ?: 0L }
+    val playing = media?.let { it.sounds.sumOf { sound -> sound.outgoing.size } + motions.sumOf { motion -> motion.outgoing.size } } ?: 0L
     return 3L * page.length + 6L * markdown.length + (named + playing) * 4 / 3 + 4
 }
 
 /**
- * What each of `media`'s pictures that the map names comes to inside its
- * page, by its name, worked out once each, exactly: a sketch as the PNG it
- * draws ([SKETCH_SIDE] pixels across), any other as what of it goes,
- * cleaned, drawn again as a JPEG, or as it is ([pageFile]). One that stays
- * out has none.
+ * The places in `markdown` that show one of the map's files, where a page
+ * puts its pictures: not one it names only in code, which a note shows as
+ * words, nor its ideas' `files`, which a page lists without carrying.
  */
-private fun pictureSizes(markdown: String, media: PageMedia): Map<String, Long> {
-    val pictures = pictureFiles(media.folder, media.pictures)
+private fun shownPlaces(markdown: String): Sequence<MatchResult> = MediaNames.places(withoutFiles(MediaNames.withoutCode(markdown)))
 
-    return MediaNames.places(MediaNames.withoutCode(markdown)).map { it.groupValues[2] }.distinct().mapNotNull { name ->
-        val picture = pictures[name] ?: return@mapNotNull null
-        val sketch = sketchOf(picture)
-        val size = if (sketch != null) SketchPictures.png(sketch, SKETCH_SIDE).size.toLong() else pageFile(picture, media.asTheyAre, media.stills)?.second?.size
-        size?.let { name to it }
-    }.toMap()
+/**
+ * What `picture`, one of `media`'s, comes to inside a page, exactly: a
+ * sketch as the PNG it draws ([SKETCH_SIDE] pixels across), any other as
+ * what of it goes, cleaned, drawn again as a JPEG, or as it is ([pageFile]).
+ * Null for one that stays out, as one that can't go clean and wasn't chosen.
+ */
+private fun pictureSize(picture: File, media: PageMedia): Long? {
+    val sketch = sketchOf(picture)
+    return if (sketch != null) SketchPictures.png(sketch, SKETCH_SIDE).size.toLong() else pageFile(picture, media.asTheyAre, media.stills)?.second?.size
 }
 
 /** How many pixels across a sketch goes inside a page, as the PNG it draws ([sketchPng]): sharp full screen and on paper. */
@@ -260,7 +355,7 @@ private fun sketchOf(picture: File): Sketch? {
 /**
  * The PNG of a sketch inside a page, as `draw` draws it ([SketchPictures.png]),
  * in at most `most` bytes, all the room its page made for it
- * ([pictureSizes]): [SKETCH_SIDE] pixels across, as the page counted it, or
+ * ([pictureSize]): [SKETCH_SIDE] pixels across, as the page counted it, or
  * half that, or a quarter, for a sketch drawn on since that would come to
  * more. Null when not even a quarter fits: it stays out, as a picture past
  * the page's room does.
@@ -431,14 +526,14 @@ private class KeptOpen(private val output: OutputStream) : OutputStream() {
  * whole in memory; one that stays out isn't read again.
  */
 private fun PageOutput.markdown(markdown: String, media: PageMedia?, sizes: Map<String, Long>) {
-    val pictures = media?.let { pictureFiles(it.folder, it.pictures) }.orEmpty()
+    val pictures = media?.let { pictureFiles(it.folder, sizes.keys) }.orEmpty()
     var end = 0
 
     if (media != null && sizes.isNotEmpty()) {
         val left = HashSet<String>()
 
-        // What the map names only in code stays as it's written: a note shows it as words.
-        for (place in MediaNames.places(MediaNames.withoutCode(markdown))) {
+        // What the map names only in code stays as it's written, as a note shows it as words, and so do its ideas' files.
+        for (place in shownPlaces(markdown)) {
             val name = place.groupValues[2]
             val most = sizes[name]?.takeIf { name !in left } ?: continue
             val file = pictures[name] ?: continue

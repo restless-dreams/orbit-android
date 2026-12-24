@@ -2,8 +2,10 @@ package com.hyuchia.orbit.map
 
 import android.os.SystemClock
 import com.hyuchia.orbit.Words
+import com.hyuchia.orbit.assistant.MapTools
 import com.hyuchia.orbit.data.FolderSync
 import com.hyuchia.orbit.data.Importer
+import com.hyuchia.orbit.data.MapLinks
 import com.hyuchia.orbit.data.TrashedMap
 import com.hyuchia.orbit.media.SoundPlayback
 import com.hyuchia.orbit.media.VideoMaker
@@ -50,6 +52,9 @@ interface MapApp {
     /** Pictures of the map, drawn for exports and shares. */
     val pictures: MapPictures
 
+    /** Forgets the pictures drawn of map `id`, as it goes to the trash. */
+    fun forgetPictures(id: String) = pictures.forget(id)
+
     /** Maps from files let go on the map, through its drops. */
     val importer: Importer
 
@@ -64,6 +69,20 @@ interface MapApp {
 
     /** An idea a reminder opened its map at, for the map's screen to show once it's read: it takes it, as only it does. */
     val ideaToShow: MutableStateFlow<IdeaToShow?>
+
+    /**
+     * Links between maps: a map's screen writes links to its own map through
+     * its page while it shows it, and makes links to it. Null in a test whose
+     * map never reaches for them.
+     */
+    val links: MapLinks? get() = null
+
+    /**
+     * The assistant's map tools: a map's screen runs the calls for its map
+     * through its page while it shows it. Null in a test whose map never
+     * reaches for them.
+     */
+    val mapTools: MapTools? get() = null
 
     /** Makes big videos smaller as they come in, where the phone can; a test's makes none. */
     val videoMaker: VideoMaker get() = VideoMaker.NONE

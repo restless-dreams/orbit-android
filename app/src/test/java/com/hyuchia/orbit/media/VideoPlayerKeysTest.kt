@@ -25,6 +25,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.hyuchia.orbit.OrbitApplication
+import com.hyuchia.orbit.waitRunningMainUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -89,7 +90,7 @@ class VideoPlayerKeysTest {
         tabTo("Close")
 
         press(Key.Enter)
-        compose.waitUntil(timeoutMillis = 5_000) { closed == 1 }
+        compose.waitRunningMainUntil(timeoutMillis = 5_000) { closed == 1 }
         assertFalse(player.playWhenReady)
     }
 
@@ -99,7 +100,7 @@ class VideoPlayerKeysTest {
         tabTo("Close")
 
         press(Key.Spacebar)
-        compose.waitUntil(timeoutMillis = 5_000) { closed == 1 }
+        compose.waitRunningMainUntil(timeoutMillis = 5_000) { closed == 1 }
         assertFalse(player.playWhenReady)
     }
 

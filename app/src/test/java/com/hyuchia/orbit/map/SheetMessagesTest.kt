@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.hyuchia.orbit.waitRunningMainUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -71,7 +72,7 @@ class SheetMessagesTest {
 
         compose.onNodeWithText("Undo").assertIsFocused()
         compose.onNodeWithText("Undo").performKeyInput { pressKey(Key.Enter) }
-        compose.waitUntil(timeoutMillis = 5_000) { result != null }
+        compose.waitRunningMainUntil(timeoutMillis = 5_000) { result != null }
         assertEquals(SnackbarResult.ActionPerformed, result)
     }
 

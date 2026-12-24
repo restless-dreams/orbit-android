@@ -147,7 +147,9 @@ class Joining(
     private class Session(val token: String, val member: Member, var streams: Int, var awaySince: Long, var away: Boolean = false)
 
     private sealed interface Admission {
-        class In(val token: String, val member: Member) : Admission
+        /** In, with the `guest` number it was named by, when it was. */
+        class In(val token: String, val member: Member, val guest: Int? = null) : Admission
+
         class Out(val state: RoomState) : Admission
     }
 
@@ -344,7 +346,20 @@ class Joining(
                 // zip say, and the page loaded again, are this member's.
                 val session = mapOf("Set-Cookie" to cookieFor(admission.token))
 
-                when (val page = content(admission.member, emptyList())) {
+                val page = try {
+                    content(admission.member, emptyList())
+                } catch (failed: Throwable) {
+                    // A page that couldn't be made lets no one in: the browser's next try finds the place free.
+                    letGo(admission)
+                    throw failed
+                }
+
+                if (page is Response.Bytes && page.status >= 500) {
+                    letGo(admission)
+                    return page
+                }
+
+                when (page) {
                     is Response.Bytes -> page.withHeaders(session)
                     is Response.FromFile -> page.withHeaders(session)
                     is Response.Events -> page
@@ -370,20 +385,18 @@ class Joining(
 
         if (options.requirePin) {
             val from = request.from
-
-            if (pinGuard.waitFor(from) > 0) {
-                return form(429, pinGuard.waitingMessage(from, words, wording.pinWait), null, name)
-            }
+            // Checked as one try, whatever else is checked meanwhile: PINs sent all at once get no more tries.
+            val attempt = pinGuard.attempt(from) ?: return form(429, pinGuard.waitingMessage(from, words, wording.pinWait), null, name)
 
             if (!pinMatches(fields["pin"])) {
-                return if (pinGuard.wrong(from) > 0) {
+                return if (attempt.wrong() > 0) {
                     form(429, pinGuard.waitingMessage(from, words, wording.pinWait), null, name)
                 } else {
                     form(403, words.string(wording.wrongPin), null, name)
                 }
             }
 
-            pinGuard.right(from)
+            attempt.right()
         }
 
         return when (val admission = admit(request.from, name)) {
@@ -407,10 +420,26 @@ class Joining(
 
         val token = ByteArray(TOKEN_BYTES).also(random::nextBytes).joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
         val now = clock()
-        val member = Member(nextId++, name ?: words.string(R.string.nearby_guest, ++guests), address, now)
+        val guest = if (name == null) ++guests else null
+        val member = Member(nextId++, name ?: words.string(R.string.nearby_guest, guests), address, now)
         sessions[token] = Session(token, member, streams = 0, awaySince = now)
         publish()
-        Admission.In(token, member)
+        Admission.In(token, member, guest)
+    }
+
+    /** Takes back `admission`, whose browser never got in: its place, and its guest number while no one took a later one. */
+    private fun letGo(admission: Admission.In) {
+        synchronized(lock) {
+            if (sessions.remove(admission.token) == null) {
+                return
+            }
+
+            if (admission.guest != null && admission.guest == guests) {
+                guests -= 1
+            }
+
+            publish()
+        }
     }
 
     /** Why someone at `address` can't join now, or null when they can. */
@@ -536,21 +565,22 @@ internal fun fromElsewhere(request: Request, rest: List<String>, template: Strin
 }
 
 /**
- * The answer for a code that isn't a room's. Where a code is typed or asked
- * about (a room's page, its form, its status) it's a guess, which `guard`
- * counts, and `page` says so, with `wrong` from `words`. What a page loads
- * by itself, such as its events, gets what a room gives anyone not in it:
- * nothing to learn from, and nothing counted against a browser still trying
- * a room that's gone.
+ * The answer for a code that isn't a room's, checked as `attempt` of
+ * `guard`. Where a code is typed or asked about (a room's page, its form,
+ * its status) it's a guess, which counts, and `page` says so, with `wrong`
+ * from `words`. What a page loads by itself, such as its events, gets what
+ * a room gives anyone not in it: nothing to learn from, and nothing counted
+ * against a browser still trying a room that's gone.
  */
-internal fun unknownRoom(request: Request, rest: List<String>, guard: CodeGuard, words: Words, @StringRes wrong: Int, page: (Int, String) -> Response): Response {
+internal fun unknownRoom(request: Request, rest: List<String>, guard: CodeGuard, attempt: CodeGuard.Attempt, words: Words, @StringRes wrong: Int, page: (Int, String) -> Response): Response {
     val route = rest.firstOrNull()
 
     if (route != null && route != "join" && route != "status") {
+        attempt.drop()
         return joinFirst(words)
     }
 
-    val waiting = guard.wrong(request.from) > 0
+    val waiting = attempt.wrong() > 0
 
     return when {
         // A page following a room that's gone hears it ended, and stops asking.

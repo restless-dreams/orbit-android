@@ -111,7 +111,12 @@
                 <data android:pathPattern=".*\\..*\\.xmind" />
                 <data android:pathPattern=".*\\..*\\..*\\.xmind" />
             </intent-filter>
-            <!-- Text, markdown and YAML files, zips of maps and other apps' maps shared to Orbit become maps. -->
+            <!--
+                Text, markdown and YAML files, zips of maps and other apps' maps shared to Orbit become maps. Not files
+                that say nothing of what they are (application/octet-stream), as OPML and XMind files often come: a share
+                has no name to know them by, and Orbit would be offered as a new map for every file. Those come to
+                AttachFiles (below), which makes a lone one its map while no map is open (Importer.newMapWithFiles).
+            -->
             <intent-filter android:label="@string/share_new_map">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

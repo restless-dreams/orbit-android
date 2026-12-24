@@ -9,6 +9,7 @@ import com.hyuchia.orbit.EXTRA_MAP_ID
 import com.hyuchia.orbit.OrbitApplication
 import com.hyuchia.orbit.data.MapSummary
 import com.hyuchia.orbit.ui.offerShortcut
+import com.hyuchia.orbit.waitRunningMainUntil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -56,7 +57,7 @@ class MakePrivateTest {
         // Its details are written off the main thread, and CI runs beside other builds. Back on it, the map leaves the
         // launcher's shortcuts, and what says so is said right after, in the same go: its details read private before
         // either happens.
-        compose.waitUntil(timeoutMillis = 30_000) { !inShortcuts(map) }
+        compose.waitRunningMainUntil(timeoutMillis = 30_000) { !inShortcuts(map) }
         return said
     }
 

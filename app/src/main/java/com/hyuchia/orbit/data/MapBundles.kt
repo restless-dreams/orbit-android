@@ -62,6 +62,13 @@ internal const val BUNDLE_SIZE_UP_TO_0_4_0 = 96L * 1024 * 1024
 /** The most a zip's entry takes besides its file: its headers, its name twice, and what a cleaned picture may gain. */
 private const val ZIP_ENTRY_ROOM = 4L * 1024
 
+/**
+ * What compressing a file may add to it, at most, as a part of its size: a
+ * file that doesn't compress, as a video doesn't, comes out a little bigger
+ * (zlib adds about one byte in 4,000), so a zip makes room for one in 1,024.
+ */
+private const val ZIP_GROWTH = 1024L
+
 /** The most files a zip of every map may hold. */
 private const val ARCHIVE_ENTRIES = 200_000
 
@@ -347,36 +354,49 @@ internal class MapBundles(
     private val mapMediaLimit: Long = MAP_MEDIA_LIMIT,
 ) : MapPart(store) {
     /**
+     * The map's zip as [writeZip] writes it, worked out from one reading of
+     * its text: `markdown`, the map as its screen has it now, when it's given
+     * and isn't what the map's file says, as when its save is still on its
+     * way or the storage couldn't take it; else the file's very bytes, so a
+     * map that only shows here goes exactly as it is. Its files are those
+     * that text points at outside code ([sharedFiles]).
+     */
+    fun zipPlan(id: String, markdown: String? = null, leavingOut: Set<String> = emptySet()): ZipPlan {
+        val folder = folder(id)
+        val written = File(folder, MAP_FILE).readBytes()
+        val text = markdown?.takeIf { it != decodeText(written) }?.toByteArray() ?: written
+        return ZipPlan(text, sharedFiles(folder, decodeText(text)).filter { it.name !in leavingOut })
+    }
+
+    /**
      * The map as a bundle for another device: its text, the pictures,
      * videos and sounds it points at, its identity and place, in a zip that
-     * [readBundle] reads back. Files kept only for its earlier versions stay
-     * here. It goes to other people, so its pictures, videos and sounds go as
-     * [OutgoingMedia] makes them, without what their files say beyond them;
-     * one Orbit can't read through stays out, unless it's one of `asTheyAre`,
-     * which the person sharing chose to share as they are, as it was then
-     * ([AsTheyAreFiles]). Each file is written as it's read, never whole in
-     * memory, from the very file it was planned for: one that changed since
-     * stops the zip ([FileChanged]), and what was written of it is thrown
-     * away with the rest. `room` hears
-     * the most the zip may come to before any of it is written, and throws
-     * when its storage hasn't room for it ([requireRoom]).
+     * [readBundle] reads back, as [zipPlan] plans it from `markdown`. Files
+     * kept only for its earlier versions stay here. It goes to other people,
+     * so its pictures, videos and sounds go as [OutgoingMedia] makes them,
+     * without what their files say beyond them; one Orbit can't read through
+     * stays out, unless it's one of `asTheyAre`, which the person sharing
+     * chose to share as they are, as it was then ([AsTheyAreFiles]). Each
+     * file is written as it's read, never whole in memory, from the very file
+     * it was planned for: one that changed since stops the zip
+     * ([FileChanged]), and what was written of it is thrown away with the
+     * rest. `room` hears the most the zip may come to before any of it is
+     * written ([ZipPlan.most]), and throws when its storage hasn't room for
+     * it ([requireRoom]).
      */
-    suspend fun writeZip(id: String, output: OutputStream, asTheyAre: AsTheyAreFiles = AsTheyAreFiles.NONE, room: (Long) -> Unit = {}) = withContext(Dispatchers.IO) {
+    suspend fun writeZip(id: String, output: OutputStream, asTheyAre: AsTheyAreFiles = AsTheyAreFiles.NONE, markdown: String? = null, room: (Long) -> Unit = {}) = withContext(Dispatchers.IO) {
         val folder = folder(id)
         val metadata = readMetadata(folder)
         val info = BundleInfo(uuid = identity(id), focus = metadata.focus, view = metadata.view, path = metadata.path, bundle = BUNDLE_FORMAT, compatible = 1, app = BuildConfig.VERSION_NAME)
-        val text = File(folder, MAP_FILE).readBytes()
-        // What the map names only in code stays here: it shows as words, and the person sharing never sees it go.
-        val media = sharedFiles(folder, decodeText(text))
-        // Each file as big as it is (a cleaned one is no bigger, but for a picture's orientation), its entry's headers, and the rest.
-        room(text.size + media.sumOf { it.length() + ZIP_ENTRY_ROOM } + 2 * ZIP_ENTRY_ROOM)
+        val plan = zipPlan(id, markdown)
+        room(plan.most)
 
         ZipOutputStream(output).use { zip ->
             zip.putNextEntry(ZipEntry(MAP_FILE))
-            zip.write(text)
+            zip.write(plan.text)
             zip.closeEntry()
 
-            media.forEach { file ->
+            plan.media.forEach { file ->
                 val outgoing = OutgoingMedia.of(file, asTheyAre) ?: return@forEach
 
                 // Open as the file it was planned for before its entry begins.
@@ -400,7 +420,7 @@ internal class MapBundles(
             val metadata = readMetadataToChange(folder)
 
             metadata.uuid ?: UUID.randomUUID().toString().also { uuid ->
-                if (canWrite.value) {
+                if (mayWrite) {
                     writeMetadata(folder, metadata.copy(uuid = uuid))
                     replace(summarize(folder))
                 }
@@ -615,6 +635,8 @@ internal class MapBundles(
      * into it stays until it's whole. A map it adds keeps the arrival's own
      * identity when no map here has it, as when the map it was another
      * version of went meanwhile, which `adding` hears before it's added.
+     * One an import takes in (`publication`) is noted with it as it shows
+     * up ([MapRepository.published]).
      */
     suspend fun receive(
         bundle: MapBundle,
@@ -622,21 +644,42 @@ internal class MapBundles(
         reason: VersionReason = VersionReason.FromFile(null),
         base: String? = null,
         copy: String? = null,
+        publication: String? = null,
         adding: (String) -> Unit = {},
-    ): String = withContext(Dispatchers.IO) {
-        mutex.withLock {
+    ): String {
+        var replaced: Pair<String, String>? = null
+        val id = withContext(Dispatchers.IO) { mutex.withLock { receiveLocked(bundle, replacing, reason, base, copy, adding, publication) { replaced = it } } }
+        // The anchors the map had stay on ideas still there, kept through the spare page: never under the lock.
+        replaced?.let { (before, after) -> store.anchorKeeping?.invoke(id, before, after) }
+        return id
+    }
+
+    /** [receive] under the lock, which says the text an Update replaced, and the one it wrote, to `replaced`. */
+    private fun receiveLocked(
+        bundle: MapBundle,
+        replacing: String?,
+        reason: VersionReason,
+        base: String?,
+        copy: String?,
+        adding: (String) -> Unit,
+        publication: String?,
+        replaced: (Pair<String, String>) -> Unit,
+    ): String {
+        return run {
             checkWritable()
 
             // Added already, before Orbit stopped.
-            copy?.let(::findByIdentity)?.let { return@withLock it }
+            copy?.let(::findByIdentity)?.let { return it }
 
             val existing = replacing?.let(::folder)?.takeIf { File(it, MAP_FILE).isFile }
 
             if (existing != null) {
                 val text = File(existing, MAP_FILE).readTextSafely()
+                // The map keeps its link id, whatever id, or none, its other version came with: links to it hold.
+                val arriving = MapOrbitId.kept(bundle.markdown, text, replacing = true)
 
                 // Answered for the text it had then: another one since isn't written over, and the question is asked again.
-                if (base != null && text != bundle.markdown && textHash(text) != base) {
+                if (base != null && text != arriving && textHash(text) != base) {
                     throw ChangedSinceAnsweredException(words.string(R.string.data_map_changed_since_answered))
                 }
 
@@ -649,8 +692,8 @@ internal class MapBundles(
                 writePictures(existing, missing.associate { it.key to it.value })
                 // An Update that stopped may have moved some already: those are the map's own now.
                 kept.filterNot { (name, file) -> file.canonicalPath == fileInside(media, name, words).path }.forEach { (_, file) -> file.delete() }
-                histories.keepVersionText(existing.name, text, unless = bundle.markdown, reason = reason)
-                writeAtomically(File(existing, MAP_FILE), bundle.markdown)
+                histories.keepVersionText(existing.name, text, unless = arriving, reason = reason)
+                writeAtomically(File(existing, MAP_FILE), arriving)
                 writeMetadata(
                     existing,
                     metadata.copy(
@@ -662,7 +705,8 @@ internal class MapBundles(
                 )
                 replace(summarize(existing))
                 replacedMaps.tryEmit(existing.name)
-                return@withLock existing.name
+                replaced(text to arriving)
+                return existing.name
             }
 
             val id = newFolder(bundle.title)
@@ -690,7 +734,7 @@ internal class MapBundles(
             val folder = if (arrival != null) {
                 settleArrival(id, arrival, bundle.pictures, fill)
             } else {
-                settle(id) { staging ->
+                settle(id, publication) { staging ->
                     fill(staging)
                     writePictures(staging, bundle.pictures)
                 }
@@ -876,7 +920,7 @@ internal class MapBundles(
             throw UnreadableMapFileException(folder.name, failed)
         }
 
-        if (givingIdentity && metadata.uuid == null && canWrite.value) {
+        if (givingIdentity && metadata.uuid == null && mayWrite) {
             writeMetadata(folder, metadata.copy(uuid = UUID.randomUUID().toString()))
             replace(summarize(folder))
         }
@@ -927,21 +971,26 @@ internal class MapBundles(
      * identity, open here though it's private in the zip, only the files its
      * text points at come: its versions stay in the zip. One that changed
      * since comes in as a map of its own, so nothing here is written over,
-     * private when the one here is. Each map's pictures, videos, sounds and files
+     * private when the one here is; such a copy, private, made open
+     * afterwards, isn't taken for it again: it comes in once more, private,
+     * beside the open one. Each map's pictures, videos, sounds and files
      * come in while they fit in what a map carries ([MAP_MEDIA_LIMIT]); the
      * rest stay in the zip. The zip is unpacked to files first, however
      * many pictures it holds; one that would unpack to more than maps hold,
      * or past the room left on the device, or whose files point outside it,
-     * is refused with an [IOException] before any map is added. A private
-     * map here that's `locked` is found by its identity alone, never by its
-     * text: a zip of text someone guessed comes in as it would on a phone
-     * without it, telling nothing of it. Whatever stops it once a map or a
-     * file has come in is an [ImportStoppedException] saying exactly what
-     * did.
+     * is refused with an [IOException] before any map is added, and any zip
+     * is, before it's read at all, while only a newer Orbit may change the
+     * maps here. A private map here that's `locked` is found by its identity
+     * alone, never by its text: a zip of text someone guessed comes in as it
+     * would on a phone without it, telling nothing of it. Whatever stops it
+     * once a map or a file has come in is an [ImportStoppedException] saying
+     * exactly what did.
      */
     suspend fun importAll(input: InputStream, locked: (MapSummary) -> Boolean = { false }): ImportedMaps = withContext(Dispatchers.IO) {
-        // The maps here must be known first, to find the ones the zip has already.
+        // The maps here must be known first, to find the ones the zip has already. Maps only a newer Orbit may change take
+        // none: the zip is refused before a byte of it is read, or anything unpacked.
         summaries.filterNotNull().first()
+        checkWritable()
         val unpacked = File(unpacking, UUID.randomUUID().toString())
 
         try {
@@ -987,17 +1036,29 @@ internal class MapBundles(
                         // A changed copy of a private map here is private too, with its cover, as one from another device is ([receive]).
                         val local = here?.let { readMetadata(folder(it)) }?.takeIf { it.isPrivate }
                         val private = metadata.isPrivate || local != null
-                        // Such a copy comes in with an identity of its own, made from the zip's and its text, so the same
-                        // zip brought in again finds it by that, as it finds any map by its identity: locked or not.
-                        val copyIdentity = metadata.uuid?.takeIf { here != null }?.let { uuid -> UUID.nameUUIDFromBytes("$uuid\n$markdown".toByteArray()).toString() }
-                        val copy = copyIdentity?.let { listedWithIdentity(it) ?: onDisk[it] }
                         val holdsIt = { candidate: String -> File(folder(candidate), MAP_FILE).readTextSafely() == markdown }
+                        // Such a copy comes in with an identity of its own, made from the zip's and its text, so the same
+                        // zip brought in again finds it by that, as it finds any map by its identity: locked or not. One
+                        // changed since isn't it, nor, for a private map, one made open since: the copy after it has an
+                        // identity made from that one's and the text, and so on, the first that no map has.
+                        var copyIdentity = metadata.uuid?.takeIf { here != null }
+                        var copy: String? = null
+
+                        while (copyIdentity != null) {
+                            copyIdentity = UUID.nameUUIDFromBytes("$copyIdentity\n$markdown".toByteArray()).toString()
+                            val holder = listedWithIdentity(copyIdentity) ?: onDisk[copyIdentity] ?: break
+
+                            if (holdsIt(holder) && (!private || readMetadata(folder(holder)).isPrivate)) {
+                                copy = holder
+                                break
+                            }
+                        }
 
                         // Another map with the same text is this one only when nothing says it isn't: its identity
                         // isn't another of the zip's maps', and a private map's files and versions never go into one
                         // that's open to anyone. A locked private map is this one by its identity alone: found by its
                         // text, it would tell whoever made the zip that a map with that text is here.
-                        val same = here?.takeIf(holdsIt) ?: copy?.takeIf(holdsIt) ?: findByText(markdown) { other ->
+                        val same = here?.takeIf(holdsIt) ?: copy ?: findByText(markdown) { other ->
                             other.id !in taken && (other.metadata.uuid ?: identityOf[other.id]) !in identities && (other.metadata.isPrivate || !private) && !locked(other)
                         }
 
@@ -1042,8 +1103,10 @@ internal class MapBundles(
                         val folder = settle(id) { staging ->
                             // Details this version can't read at all are kept aside as they're written afresh, as any map's are ([writeMetadata]).
                             File(map, METADATA_FILE).takeIf { it.isFile }?.let { moveFile(it, File(staging, METADATA_FILE)) }
-                            // Its file in a folder belongs to the device it was kept on. Private, when it is, from its first file on.
-                            writeMetadata(staging, metadata.copy(uuid = metadata.uuid?.takeIf { here == null } ?: copyIdentity?.takeIf { copy == null } ?: UUID.randomUUID().toString(), sync = null, isPrivate = private, cover = cover))
+                            // Its file in a folder belongs to the device it was kept on, however that one wrote down which. Private,
+                            // when it is, from its first file on.
+                            val identity = metadata.uuid?.takeIf { here == null } ?: copyIdentity ?: UUID.randomUUID().toString()
+                            writeMetadata(staging, metadata.copy(uuid = identity, sync = null, isPrivate = private, cover = cover).overwriting(SYNC_FIELD))
                             writeAtomically(File(staging, MAP_FILE), markdown)
                             moveFiles(media, File(staging, MEDIA_DIRECTORY))
                             // And those an earlier version kept aside come along as they were.
@@ -1264,3 +1327,32 @@ internal class MapBundles(
         }
     }
 }
+
+/**
+ * A map's zip before it's written ([MapBundles.zipPlan]): its text, as it
+ * goes, and the files of its that go with it. What it may come to, and
+ * whether older versions of Orbit open it, are told from these alone, so
+ * what Export says of a zip is what's written.
+ */
+internal class ZipPlan(val text: ByteArray, val media: List<File>) {
+    /** The sizes of its files, as they are now. */
+    private val sizes = media.map { it.length() }
+
+    /**
+     * The most the zip may come to: its text, each file as big as it is (a
+     * cleaned one is no bigger, but for a picture's orientation) and what
+     * compressing it may add ([zipEntryMost]), and the zip's own details.
+     */
+    val most: Long = text.size + sizes.sumOf(::zipEntryMost) + 2 * ZIP_ENTRY_ROOM
+
+    /**
+     * Whether it's past what Orbit 0.4.0, and every release before it,
+     * takes in: one that unpacks to more than 96 MiB, or holds a file of
+     * more than 64 MiB, which they refuse. Sharing one says to update Orbit
+     * wherever it's opened.
+     */
+    val pastOlderZips: Boolean = text.size + sizes.sum() > BUNDLE_SIZE_UP_TO_0_4_0 || sizes.any { it > ZIP_ENTRY_LIMIT_UP_TO_0_4_0 }
+}
+
+/** The most a file of `size` bytes takes in a zip: itself, what compressing it may add to it, and its entry's headers. */
+internal fun zipEntryMost(size: Long): Long = size + size / ZIP_GROWTH + ZIP_ENTRY_ROOM

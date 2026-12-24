@@ -16,13 +16,21 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.container
-import com.hyuchia.orbit.theme.LocalAppSettings
+import com.hyuchia.orbit.data.AppSettings
+import com.hyuchia.orbit.data.MapSummary
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /** How asking for the screen lock went. */
 sealed interface Unlocked {
@@ -54,15 +62,18 @@ class Unlocking internal constructor(private val activity: Activity?, private va
     var asking by mutableStateOf(false)
         private set
 
-    /** Opens private maps: at once when they're open already, or there's nothing to open them with; otherwise after the prompt. */
-    fun ask(then: (Unlocked) -> Unit = {}) {
+    /**
+     * Opens private maps: at once when they're open already, or there's nothing to open them with; otherwise after the
+     * prompt. Says whether `then` hears how it went: not while the prompt is up already, nor on a screen that has none.
+     */
+    fun ask(then: (Unlocked) -> Unit = {}): Boolean {
         if (!maps.view.value.locked) {
             then(Unlocked.Yes)
-            return
+            return true
         }
 
         if (activity == null || asking) {
-            return
+            return false
         }
 
         val signal = CancellationSignal()
@@ -113,6 +124,8 @@ class Unlocking internal constructor(private val activity: Activity?, private va
             // A phone whose prompt refuses to start (a screen lock removed a moment ago, say) is asked nothing.
             finish(Unlocked.Failed(failed.message.orEmpty()))
         }
+
+        return true
     }
 
     /** Takes the prompt away, as the screen asking for it goes. */
@@ -131,34 +144,100 @@ fun rememberUnlocking(): Unlocking {
 }
 
 /**
- * For what takes every map out of Orbit, private ones included, such as Export all or a folder to keep maps in:
- * returns what runs it, at once while no private map is locked, and otherwise once the phone's screen lock says it's
- * the owner, which opens private maps as their own lock does (see [asksBeforeEveryMap]). A locked private map goes
- * nowhere unasked. `onFailed` hears why the phone couldn't ask, in its own words.
+ * For what takes every map out of Orbit, private ones included, such as Export all or a folder to keep maps in: runs
+ * it at once while no private map is locked, and otherwise once the phone's screen lock says it's the owner, which
+ * opens private maps as their own lock does (see [asksBeforeEveryMap]). A locked private map goes nowhere unasked.
+ *
+ * It's asked right before the maps would go, as the lock is then, never from what was said before: the file or folder
+ * they go to is chosen first, in another app, and private maps can lock meanwhile, or Android can stop Orbit and give
+ * the choice to a new run of it, which starts locked. So it waits until the maps and the settings are read, which say
+ * whether any is private and whether they hide ([asksBeforeEveryMapNow]), and decides only then.
  */
-@Composable
-fun rememberUnlockedForEveryMap(onFailed: (String) -> Unit): (() -> Unit) -> Unit {
-    val container = LocalContext.current.container
-    val unlocking = rememberUnlocking()
-    val view by container.privateMaps.view.collectAsStateWithLifecycle()
-    val maps by container.maps.maps.collectAsStateWithLifecycle()
-    val hiding = LocalAppSettings.current.hideLockedPrivateMaps
-    val failed by rememberUpdatedState(onFailed)
+@Stable
+class UnlockedForEveryMap internal constructor(
+    private val scope: CoroutineScope,
+    private val asks: suspend () -> Boolean,
+    private val unlock: (then: (Unlocked) -> Unit) -> Boolean,
+    private val failed: (String) -> Unit,
+) {
+    /**
+     * Runs `action` once the maps may go, at most once; `otherwise` runs instead when they may not: the owner
+     * cancelled, the phone couldn't ask, or the prompt was up already. `left` runs when the screen went before it was
+     * decided, as when it's made again, or the prompt went with it: nothing goes then either, and what asked may ask
+     * again from the screen made again (saved state keeps what for).
+     */
+    fun run(otherwise: () -> Unit = {}, left: () -> Unit = otherwise, action: () -> Unit) {
+        var settled = false
 
-    return { action ->
-        if (!view.asksBeforeEveryMap(maps.orEmpty(), hiding)) {
-            action()
-        } else {
-            unlocking.ask { result ->
-                when (result) {
-                    Unlocked.Yes -> action()
-                    is Unlocked.Failed -> if (result.reason.isNotBlank()) {
-                        failed(result.reason)
+        fun settle(outcome: () -> Unit) {
+            if (settled) {
+                return
+            }
+
+            settled = true
+            outcome()
+        }
+
+        scope.launch {
+            try {
+                if (!asks()) {
+                    settle(action)
+                    return@launch
+                }
+
+                val heard = unlock { result ->
+                    when {
+                        // Heard after the screen went, its prompt taken away with it.
+                        !scope.isActive -> settle(left)
+                        result == Unlocked.Yes -> settle(action)
+                        else -> {
+                            if (result is Unlocked.Failed && result.reason.isNotBlank()) {
+                                failed(result.reason)
+                            }
+
+                            settle(otherwise)
+                        }
                     }
-                    Unlocked.Cancelled -> Unit
+                }
+
+                if (!heard) {
+                    settle(otherwise)
+                }
+            } finally {
+                // The screen went while the maps were still being read: nothing goes.
+                if (!isActive) {
+                    settle(left)
                 }
             }
         }
+    }
+}
+
+/**
+ * Whether what takes every map out has to ask first, as the lock is now: once the maps are read (`maps`, null until
+ * then, when none would wrongly count as no private map) and the settings (`settings`, whether they hide).
+ */
+internal suspend fun asksBeforeEveryMapNow(view: StateFlow<PrivateView>, maps: StateFlow<List<MapSummary>?>, settings: Flow<AppSettings>): Boolean {
+    val listed = maps.filterNotNull().first()
+    val hiding = settings.first().hideLockedPrivateMaps
+    return view.value.asksBeforeEveryMap(listed, hiding)
+}
+
+/** What runs what takes every map out of Orbit ([UnlockedForEveryMap]); `onFailed` hears why the phone couldn't ask, in its own words. */
+@Composable
+fun rememberUnlockedForEveryMap(onFailed: (String) -> Unit): UnlockedForEveryMap {
+    val container = LocalContext.current.container
+    val unlocking = rememberUnlocking()
+    val scope = rememberCoroutineScope()
+    val failed by rememberUpdatedState(onFailed)
+
+    return remember(container, unlocking, scope) {
+        UnlockedForEveryMap(
+            scope,
+            asks = { asksBeforeEveryMapNow(container.privateMaps.view, container.maps.maps, container.settings.settings) },
+            unlock = unlocking::ask,
+            failed = { failed(it) },
+        )
     }
 }
 

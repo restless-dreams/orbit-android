@@ -350,11 +350,37 @@ class ReleaseDataTest(private val release: String) {
         for (map in listed) {
             val back = other.maps.value.orEmpty().single { it.metadata.uuid == map.metadata.uuid }
             assertEquals("$release: ${map.title}", File(maps, "${map.id}/$MAP_FILE").readText(), other.read(back.id))
-            assertEquals("$release: ${map.title}", File(maps, "${map.id}/$MEDIA_DIRECTORY").list().orEmpty().toSet(), other.folder(back.id).resolve(MEDIA_DIRECTORY).list().orEmpty().toSet())
+            // Every picture, video, sound, sketch and file as it was, byte for byte, not only by its name.
+            assertEquals("$release: ${map.title}'s files", digests(File(maps, "${map.id}/$MEDIA_DIRECTORY")), digests(other.folder(back.id).resolve(MEDIA_DIRECTORY)))
             assertEquals("$release: ${map.title}", repository.versions(map.id), other.versions(back.id))
-            assertEquals("$release: ${map.title}", map.metadata.isPrivate, back.metadata.isPrivate)
+            // And each version's text, not only when it was kept and why.
+            val versions = repository.versions(map.id).map { repository.readVersion(map.id, it.time) }
+            assertEquals("$release: ${map.title}'s versions", versions, other.versions(back.id).map { other.readVersion(back.id, it.time) })
+            assertTrue("$release: ${map.title}'s versions read", versions.none { it == null })
+            // Its details as the release left them, a later version's fields, study progress, path and cover included, but for
+            // its file in the folder maps are kept in, which belongs to the device it was kept on.
+            assertEquals("$release: ${map.title}'s details", map.metadata.copy(sync = null), back.metadata)
+        }
+
+        if (since("0.4.0")) {
+            // The private map's cover, and the study notes' answers, go and come back as the release wrote them.
+            assertTrue("$release: a private map went and came back", other.maps.value.orEmpty().any { it.metadata.isPrivate })
+            assertTrue("$release: study progress went and came back", other.maps.value.orEmpty().single { it.metadata.uuid == STUDY_NOTES }.metadata.study.orEmpty().isNotEmpty())
+        }
+
+        // Lisbon's picture and video, and from 0.5.0 Sardines' sketch and Food's boarding pass, are among the files compared.
+        val lisbon = repository.lisbon()
+        val media = File(maps, "${lisbon.id}/$MEDIA_DIRECTORY").list().orEmpty().toSet()
+        assertTrue("$release: $media", "picture-1.jpg" in media && "video-2.mp4" in media)
+
+        if (since("0.5.0")) {
+            assertTrue("$release: $media", BOARDING_PASS in media && media.any { it.startsWith("sketch-") })
         }
     }
+
+    /** Each file in `folder` by its name, as the SHA-256 of its bytes. */
+    private fun digests(folder: File): Map<String, String> = folder.listFiles { file -> file.isFile }.orEmpty()
+        .associate { file -> file.name to MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) } }
 
     @Test
     fun `a release's map takes changes, keeping its pictures, versions and details`() = runTest {
@@ -442,6 +468,10 @@ class ReleaseDataTest(private val release: String) {
         assertEquals("$release: reminders", !since("0.5.0"), read.reminders)
         assertEquals("$release: notifications asked about", since("0.5.0"), read.notificationsAsked)
 
+        // No release had the assistant: what it may do reads as the defaults, private maps out.
+        assertEquals("$release: the assistant's other maps", Pair(true, true), Pair(read.assistantReadsOtherMaps, read.assistantChangesOtherMaps))
+        assertEquals("$release: the assistant's web and private maps", Pair(true, false), Pair(read.assistantUsesWeb, read.assistantPrivateMaps))
+
         settings.update { it }
         assertEquals(read, settings.settings.first())
     }
@@ -472,8 +502,9 @@ class ReleaseDataTest(private val release: String) {
                 }
             },
             notices = object : ReminderNotices {
-                override fun post(reminder: Reminder, at: Instant) {
+                override fun post(reminder: Reminder, at: Instant): Boolean {
                     shown += "${reminder.mapTitle}: ${reminder.idea}"
+                    return true
                 }
 
                 override fun keepPrivate(private: Set<String>, reminders: List<Reminder>) = Unit

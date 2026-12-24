@@ -11,21 +11,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.hyuchia.orbit.OrbitApplication
 import com.hyuchia.orbit.R
-import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.AppSettings
 import com.hyuchia.orbit.data.IdeaDate
-import com.hyuchia.orbit.map.notificationsAllowed
-import com.hyuchia.orbit.map.rememberNotificationsAllowed
+import com.hyuchia.orbit.map.NotificationsState
+import com.hyuchia.orbit.map.rememberNotificationsState
+import com.hyuchia.orbit.reminders.REMINDERS_CHANNEL
 import com.hyuchia.orbit.ui.NoticeButton
 import com.hyuchia.orbit.ui.NoticeCard
 import com.hyuchia.orbit.ui.rememberTimeWords
-import kotlinx.coroutines.launch
 
 /**
  * Reminders, on or off on this device, and, while they're on and Orbit may
@@ -36,19 +35,29 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun RemindersSetting(settings: AppSettings, change: ((AppSettings) -> AppSettings) -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val allowed = rememberNotificationsAllowed()
+    val notifications = rememberNotificationsState()
 
     val openSettings = {
         context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
     }
 
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        scope.launch { context.container.settings.update { it.copy(notificationsAsked = true) } }
+    // Orbit's reminders turned off on their own, its other notifications on: their own switch is where they go on again.
+    val openReminderSettings = {
+        context.startActivity(
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, REMINDERS_CHANNEL),
+        )
+    }
 
-        // Turned down for good, Android asks no more: its settings are where they're turned on.
-        if (!granted && !notificationsAllowed(context)) {
-            openSettings()
+    // Turned down, or the prompt backed out of, that's the answer: nothing else opens, and the card stays, its Allow
+    // opening Orbit's notification settings from then on.
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        change { it.copy(notificationsAsked = true) }
+
+        // Allowed from the prompt, which leaves Orbit on screen: the reminders that waited for it show now.
+        if (granted) {
+            (context.applicationContext as OrbitApplication).showWaitingReminders()
         }
     }
 
@@ -59,15 +68,21 @@ internal fun RemindersSetting(settings: AppSettings, change: ((AppSettings) -> A
         onChange = { on -> change { it.copy(reminders = on) } },
     )
 
-    if (settings.reminders && !allowed) {
+    if (settings.reminders && notifications != NotificationsState.Allowed) {
+        val remindersOff = notifications == NotificationsState.RemindersOff
+
         NoticeCard(
             icon = Icons.Outlined.NotificationsOff,
-            title = stringResource(R.string.settings_reminders_notifications_off),
+            title = stringResource(if (remindersOff) R.string.settings_reminder_notifications_off else R.string.settings_reminders_notifications_off),
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            body = { Text(stringResource(R.string.settings_reminders_notifications_off_description)) },
+            body = {
+                Text(stringResource(if (remindersOff) R.string.settings_reminder_notifications_off_description else R.string.settings_reminders_notifications_off_description))
+            },
             actions = {
                 NoticeButton(stringResource(R.string.reminders_ask_allow), onClick = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !settings.notificationsAsked) {
+                    if (remindersOff) {
+                        openReminderSettings()
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !settings.notificationsAsked) {
                         ask.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } else {
                         openSettings()

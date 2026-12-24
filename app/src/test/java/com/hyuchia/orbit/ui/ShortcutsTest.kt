@@ -135,19 +135,91 @@ class ShortcutsTest {
         val following = launch { matching.follow(labels) }
         runCurrent()
 
-        // Made private on another device, its sync landing while Orbit is in the background: Android refuses the update.
-        labels.value = shortcutLabels(context.resources, listOf(map("trip", "Trip", private = true), map("garden", "Garden")))
+        // Renamed on another device, its sync landing while Orbit is in the background: Android refuses the update.
+        labels.value = shortcutLabels(context.resources, listOf(map("trip", "Lisbon"), map("garden", "Garden")))
         runCurrent()
         assertEquals("Trip", pinned())
 
         // Back on screen, it goes again, and is taken; once taken, coming back sends nothing.
         refusing = false
         matching.cameBack()
-        assertEquals("Private map", pinned())
+        assertEquals("Lisbon", pinned())
         refusing = true
         matching.cameBack()
-        assertEquals("Private map", pinned())
+        assertEquals("Lisbon", pinned())
         following.cancel()
+    }
+
+    @Test
+    fun `a map made private while Orbit is in the background hides its title at once, though the launcher refuses the update`() = runTest {
+        val pushed = mutableListOf<String>()
+
+        val matching = ShortcutMatching { labels ->
+            matchShortcuts(context, labels, push = { context, shortcut -> ShortcutManagerCompat.pushDynamicShortcut(context, shortcut).also { pushed += shortcut.id } }) { _, _ -> false }
+        }
+
+        val labels = MutableStateFlow(shortcutLabels(context.resources, listOf(map("trip", "Trip"), map("garden", "Garden"))))
+        val following = launch { matching.follow(labels) }
+        runCurrent()
+
+        // Made private on another device, its sync landing while Orbit is in the background: Android refuses the update, never a push.
+        labels.value = shortcutLabels(context.resources, listOf(map("trip", "Trip", private = true), map("garden", "Garden", private = true)))
+        runCurrent()
+
+        assertEquals("Private map", pinned())
+        // Out of the launcher icon's, as a map made private on this phone is.
+        assertTrue(manager.dynamicShortcuts.none { it.id == "map:garden" })
+        assertEquals(setOf("map:trip", "map:garden"), pushed.toSet())
+
+        // Nothing is left to go again as Orbit comes back.
+        matching.cameBack()
+        assertEquals(2, pushed.size)
+        following.cancel()
+    }
+
+    @Test
+    fun `refused, a private map's title is hidden at once and another map's new title goes again later`() {
+        val taken = matchShortcuts(context, shortcutLabels(context.resources, listOf(map("trip", "Trip", private = true), map("garden", "Garden by the river")))) { _, _ ->
+            throw IllegalStateException("Calling package is rate-limited")
+        }
+
+        assertEquals("Private map", pinned())
+        assertEquals("Garden", launcherIcons())
+        assertEquals(false, taken)
+    }
+
+    @Test
+    fun `a private map's title stays out of the launcher icon's when even the push is refused, as on Android 10`() {
+        val taken = matchShortcuts(context, shortcutLabels(context.resources, listOf(map("trip", "Trip"), map("garden", "Garden", private = true))), push = { _, _ -> false }) { _, _ -> false }
+
+        assertTrue(manager.dynamicShortcuts.none { it.id == "map:garden" })
+        assertEquals(false, taken)
+    }
+
+    @Test
+    fun `shortened labels never split an emoji, a flag or an accented letter, at either length`() {
+        // Each starts one unit before the limit, so cutting there by units would split it.
+        for (limit in listOf(24, 48)) {
+            val before = "a".repeat(limit - 1)
+
+            for (character in listOf("🧳", "👩\u200d👩\u200d👧", "🇵🇹", "e\u0301", "👍🏽")) {
+                assertEquals(before, shortened(before + character + " and more", limit))
+            }
+
+            // One that ends at the limit stays.
+            assertEquals("a".repeat(limit - 2) + "🧳", shortened("a".repeat(limit - 2) + "🧳 and more", limit))
+        }
+
+        assertEquals("Trip", shortened("Trip", 24))
+    }
+
+    @Test
+    fun `a shortcut's labels keep whole emoji at both lengths`() {
+        // The flag goes past the short label's end, and the wave past the long one's.
+        offerShortcut(context, "trip", "Lisbon in the spring 🇵🇹 with friends, at sea 🌊 and more")
+
+        assertEquals("Lisbon in the spring ", pinned())
+        assertEquals("Lisbon in the spring 🇵🇹 with friends, at sea ", manager.pinnedShortcuts.single { it.id == "map:trip" }.longLabel.toString())
     }
 
     @Test

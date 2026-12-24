@@ -7,13 +7,16 @@
 // new" for the version app/build.gradle.kts builds
 // (changelogs/<versionCode>.txt, RELEASE.md, step 1), each within its store
 // limit in characters. Google Play cuts nothing and refuses a text that's
-// too long; F-Droid cuts it short. It prints what's wrong and exits with 1,
-// or with 0 when every listing fits.
+// too long; F-Droid cuts it short. F-Droid's submission in fdroid/ names
+// the one version its recipe builds, in its tags and the version it keeps,
+// and every language of the listings. It prints what's wrong and exits with 1, or with
+// 0 when every listing fits.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ROOT = join(import.meta.dirname, '..');
 const LISTINGS = join(ROOT, 'fastlane/metadata/android');
+const FDROID = join(ROOT, 'fdroid');
 
 // Google Play's limits, which are F-Droid's or tighter.
 const LIMITS: Record<string, number> = {
@@ -68,6 +71,38 @@ for (const language of languages) {
   }
 }
 
+/** What F-Droid's submission says that goes stale: the versions it names, and the languages it says the listings are in. */
+const fdroidSubmission = (): string[] => {
+  const recipe = readFileSync(join(FDROID, 'com.hyuchia.orbit.yml'), 'utf8');
+  const request = readFileSync(join(FDROID, 'merge-request.md'), 'utf8');
+  const current = /^CurrentVersion:\s*(\S+)\s*$/m.exec(recipe)?.[1];
+  const currentCode = /^CurrentVersionCode:\s*(\d+)\s*$/m.exec(recipe)?.[1];
+  const builds = [...recipe.matchAll(/^\s*- versionName:\s*(\S+)\s*\n\s*versionCode:\s*(\d+)\s*$/gm)].map((build) => `${build[1]} (${build[2]})`);
+  // Its tags (the screenshots', the recipe's) and the one version it keeps; the versions checked before are history.
+  const named = new Set([...request.matchAll(/\bv(\d+\.\d+\.\d+)\b|\bOnly (\d+\.\d+\.\d+)\b/g)].map((version) => version[1] ?? version[2]));
+  const found: string[] = [];
+
+  if (builds.length !== 1 || builds[0] !== `${current} (${currentCode})`) {
+    found.push(`fdroid/com.hyuchia.orbit.yml builds ${builds.join(', ') || 'nothing'}, and its CurrentVersion is ${current} (${currentCode}).`);
+  }
+
+  for (const version of named) {
+    if (version !== current) {
+      found.push(`fdroid/merge-request.md names ${version}, and the recipe builds ${current}.`);
+    }
+  }
+
+  for (const language of languages) {
+    if (!request.includes(`\`${language}\``)) {
+      found.push(`fdroid/merge-request.md doesn't list \`${language}\` among the listings' languages.`);
+    }
+  }
+
+  return found;
+};
+
+problems.push(...fdroidSubmission());
+
 if (problems.length > 0) {
   console.error(`The store listings don't fit the stores (fastlane/metadata/android/, versionCode ${code}):`);
 
@@ -78,4 +113,4 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-console.log(`The store listings fit, in ${languages.join(', ')}, with "What's new" for versionCode ${code}.`);
+console.log(`The store listings fit, in ${languages.join(', ')}, with "What's new" for versionCode ${code}, and F-Droid's submission names them all.`);

@@ -24,7 +24,8 @@ fun canEditText(readOnly: ReadOnly?): Boolean = readOnly == null || readOnly == 
  * Text typed in the editor, markdown or `yaml`, and the change of the map
  * it was typed on: the one the text showed ([SourceEditing.shown] then).
  * It's `done` once it's saved, or kept in the map's history, or once that
- * can't be.
+ * can't be. YAML Orbit can't read waits, not done, until more is typed or
+ * the editor closes.
  */
 private class Typed(val text: String, val yaml: Boolean, val follow: Int) {
     var done = false
@@ -59,9 +60,18 @@ class SourceEditing(
     /**
      * Keeps text typed on the map as it was before a change made outside the
      * editor in the map's history, without making it the map: as markdown,
-     * or as it was typed when Orbit can't read all of it.
+     * or as it was typed when Orbit can't read all of it. Text typed as the
+     * map went to the trash too, in the history it took there.
      */
     private val keepAside: (String) -> Unit,
+
+    /**
+     * Keeps YAML typed in the editor that Orbit couldn't make a map of, as
+     * it was typed, in the map's history, without making it the map: the
+     * last text typed as the editor closed, whether Orbit can't read it or
+     * had no page left to read it with.
+     */
+    private val keepUnread: (String) -> Unit,
 ) {
     /** Draws and saves the text a moment after the typing stops. */
     private var typing: Job? = null
@@ -139,7 +149,7 @@ class SourceEditing(
                 draw(text)
             }
 
-            save()
+            save(last = false)
         }
     }
 
@@ -148,29 +158,42 @@ class SourceEditing(
      * is saved as typed; YAML only once Orbit reads all of it, since its
      * conversion would lose the rest. Text typed on the map as it was before
      * it changed outside the editor goes into its history instead, however
-     * long its conversion took, never over that change.
+     * long its conversion took, never over that change. YAML Orbit can't
+     * read waits for more typing, unless it's the `last` text, as the editor
+     * closes: it then goes into the history as it was typed.
      */
-    private suspend fun save() = saving.withLock {
+    private suspend fun save(last: Boolean) = saving.withLock {
         // Each leaves the list once it's kept: a save stopped as it converts one (newer typing stops it) leaves it for the next.
         while (stale.isNotEmpty()) {
-            land(stale.first())
+            land(stale.first(), last)
             stale.removeFirst()
         }
 
-        typed?.let { land(it) }
+        typed?.let { land(it, last) }
     }
 
     /**
      * Saves typed text; or, typed on the map as it was before a change made
      * outside the editor, keeps it in the map's history, as markdown, or as
      * it was typed when Orbit can't read all of it, so none of it is lost.
+     * Typed as the map went to the trash, it's kept so too, in the history
+     * the map took there, which restoring it brings back. YAML that Orbit
+     * can't make a map of waits as it is, still to be saved, unless it's the
+     * `last` text: then it's kept in the history as it was typed, once.
      */
-    private suspend fun land(typed: Typed) {
+    private suspend fun land(typed: Typed, last: Boolean) {
         if (typed.done) {
             return
         }
 
         val markdown = if (typed.yaml) convert(typed.text, "markdown") else typed.text
+        val aside = typed.follow != follows || ui.value.readOnly == ReadOnly.Deleted
+
+        // YAML Orbit can't read yet, as it's being typed, or with no page left to read it after its process stopped, is
+        // tried again with what's typed next, or as the editor closes, with a page drawn again meanwhile.
+        if (markdown == null && !aside && !last) {
+            return
+        }
 
         // Saved now, or never to be: text typed meanwhile is saved after it.
         if (this.typed === typed) {
@@ -179,9 +202,11 @@ class SourceEditing(
 
         typed.done = true
 
-        if (typed.follow != follows) {
+        if (aside) {
             (markdown ?: typed.text).takeIf { it.isNotBlank() }?.let(keepAside)
-        } else if (markdown != null && markdown.isNotBlank() && canEditText(ui.value.readOnly)) {
+        } else if (markdown == null) {
+            typed.text.takeIf { it.isNotBlank() && canEditText(ui.value.readOnly) }?.let(keepUnread)
+        } else if (markdown.isNotBlank() && canEditText(ui.value.readOnly)) {
             keep(markdown)
         }
     }
@@ -190,11 +215,12 @@ class SourceEditing(
      * Saves what was typed and isn't saved yet now, rather than once the
      * typing stops, and returns when it's saved, or when it can't be: what's
      * done before the map closes, even after the screen's own work stopped,
-     * while its page is still there to convert YAML.
+     * while its page is still there to convert YAML. As the `last` word,
+     * YAML Orbit can't read goes into the history as it was typed.
      */
-    suspend fun flush() {
+    suspend fun flush(last: Boolean = false) {
         typing?.cancel()
-        save()
+        save(last)
     }
 
     /** Switches the text to YAML or to markdown; text typed while it converts is converted too. */
@@ -295,9 +321,10 @@ class SourceEditing(
      * Runs `change` once text typed a moment ago is saved, so an undo or redo
      * comes after the typing, which it can bring back, rather than being
      * taken back by it. With nothing typed to save, and no change waiting
-     * for typing before it, it runs at once.
+     * for typing before it, it runs at once. With `last`, as the editor
+     * closes, the typing is saved as its last word (see [flush]).
      */
-    fun afterTyping(change: () -> Unit) {
+    fun afterTyping(last: Boolean = false, change: () -> Unit) {
         val before = waiting?.takeIf { it.isActive }
 
         if (typed == null && stale.isEmpty() && before == null) {
@@ -307,14 +334,18 @@ class SourceEditing(
 
         waiting = scope.launch {
             before?.join()
-            flush()
+            flush(last)
             change()
         }
     }
 
-    /** Closes the editor: text typed a moment ago is saved first, then `closed` runs. */
+    /**
+     * Closes the editor: text typed a moment ago is saved first, then
+     * `closed` runs. YAML Orbit can't make a map of goes into the history
+     * as it was typed.
+     */
     fun close(closed: () -> Unit) {
         ui.update { it.copy(source = null) }
-        afterTyping(closed)
+        afterTyping(last = true, change = closed)
     }
 }

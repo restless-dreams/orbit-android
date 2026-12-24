@@ -74,6 +74,9 @@ internal data class SendTimes(
 
     /** The most telling the other device the map won't come takes, as sending stops. */
     val cancel: Long = 5_000L,
+
+    /** The most the other device's answer to the map takes once all of the map went, however slowly the map itself goes. */
+    val delivered: Long = 60_000L,
 )
 
 /** Where a map on its way to another device is. */
@@ -185,17 +188,27 @@ internal suspend fun sendMap(
         }
 
         val delivered = try {
-            deliver(address, agreed, bundle)
+            deliver(address, agreed, bundle, times.delivered)
         } catch (refused: Refusal) {
             onState(SendState.Failed(refused.reason))
             return
         } catch (failure: IOException) {
             // Sending stopped, as the sheet closed: the map's connection closed with it, and there's no one to tell.
             currentCoroutineContext().ensureActive()
-            // The other device may have hung up as it declined, while the map was on its way.
-            val state = askState(address, agreed, times.ask)
-            onState(if (state == "declined") SendState.Declined else SendState.Failed(R.string.nearby_send_could_not_reach))
-            return
+
+            // The other device may have hung up as it declined, while the map was on its way; or have the map, and
+            // its answer to it not come in time.
+            when (askState(address, agreed, times.ask)) {
+                "declined" -> {
+                    onState(SendState.Declined)
+                    return
+                }
+                "waiting", "opened" -> true
+                else -> {
+                    onState(SendState.Failed(R.string.nearby_send_could_not_reach))
+                    return
+                }
+            }
         }
 
         sent = true
@@ -416,15 +429,17 @@ internal fun olderThere(bundle: File, reads: DeviceReads, readsHere: Int = MAP_F
  * has it, false when it declined, or stopped waiting for it, first. Its
  * connection closes the moment sending is cancelled, as when the sheet
  * closes: a map on its way stops there and then, rather than go on to its
- * end for no one.
+ * end for no one. The map takes as long as it takes, but once all of it
+ * went, the device's answer comes `answerWithin` milliseconds after, or
+ * [SocketTimeoutException] says it didn't, however it trickles in.
  */
-private suspend fun deliver(address: String, agreed: Agreed, bundle: File): Boolean {
+private suspend fun deliver(address: String, agreed: Agreed, bundle: File, answerWithin: Long): Boolean {
     val length = bundle.length()
     val headers = mapOf("Content-Type" to "application/octet-stream")
     val socket = Socket()
 
     val status = closedOnCancel(socket) {
-        exchange(address, "POST", "/offer/${agreed.id}/map", headers, sealedLength(length), socket) { output ->
+        exchange(address, "POST", "/offer/${agreed.id}/map", headers, sealedLength(length), socket, answerWithin) { output ->
             bundle.inputStream().use { agreed.session.sealMap(it, length, output) }
         }.first
     }
@@ -511,7 +526,7 @@ private suspend fun request(
 ): Pair<Int, String> {
     val socket = Socket()
 
-    return withTimeoutOrNull(within) { closedOnCancel(socket) { exchange(address, method, path, headers, length, socket, body) } }
+    return withTimeoutOrNull(within) { closedOnCancel(socket) { exchange(address, method, path, headers, length, socket, body = body) } }
         ?: throw SocketTimeoutException("No answer from $address in $within milliseconds")
 }
 
@@ -520,8 +535,9 @@ private suspend fun request(
  * its HTTP clients off plain HTTP, and can't allow just the local network,
  * which is all this ever talks to. What travels is sealed where it matters
  * (see [OfferSession]). `body` writes exactly `length` bytes. It goes over
- * `socket`, which it closes: closing it from elsewhere stops it. Returns
- * the status and the body.
+ * `socket`, which it closes: closing it from elsewhere stops it. With
+ * `answerWithin`, the whole answer comes within that many milliseconds of
+ * the body's end ([readAnswer]). Returns the status and the body.
  */
 private fun exchange(
     address: String,
@@ -530,9 +546,11 @@ private fun exchange(
     headers: Map<String, String> = emptyMap(),
     length: Long = 0,
     socket: Socket = Socket(),
+    answerWithin: Long? = null,
     body: ((OutputStream) -> Unit)? = null,
 ): Pair<Int, String> {
-    val host = address.substringBeforeLast(':')
+    // An IPv6 host is written in brackets, as in a URL: the socket takes it without them.
+    val host = address.substringBeforeLast(':').removeSurrounding("[", "]")
 
     val port = address.substringAfterLast(':').toIntOrNull()?.takeIf { it in PORTS } ?: run {
         socket.close()
@@ -553,18 +571,37 @@ private fun exchange(
         output.write(head.toByteArray())
         body?.invoke(output)
         output.flush()
-        val response = socket.getInputStream().readAnswer().decodeToString()
+        val until = answerWithin?.let { monotonicMilliseconds() + it }
+        val response = socket.getInputStream().readAnswer(until) { socket.soTimeout = it }.decodeToString()
         val status = response.substringBefore("\r\n").split(' ').getOrNull(1)?.toIntOrNull() ?: 0
         return status to response.substringAfter("\r\n\r\n", "")
     }
 }
 
-/** The whole answer, up to [ANSWER_BYTES_LIMIT]: a device that answers with more isn't one to trust with memory. */
-private fun InputStream.readAnswer(): ByteArray {
+private fun monotonicMilliseconds(): Long = System.nanoTime() / 1_000_000
+
+/**
+ * The whole answer, up to [ANSWER_BYTES_LIMIT]: a device that answers with
+ * more isn't one to trust with memory. With `until`, on `clock`, all of it
+ * comes by then, or [SocketTimeoutException] says it didn't: each read
+ * waits no longer than what's left (`waitAtMost`, as a socket's timeout),
+ * so an answer that trickles in a byte at a time ends there too.
+ */
+internal fun InputStream.readAnswer(until: Long? = null, clock: () -> Long = ::monotonicMilliseconds, waitAtMost: (Int) -> Unit = {}): ByteArray {
     val answer = ByteArrayOutputStream()
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
 
     while (true) {
+        if (until != null) {
+            val left = until - clock()
+
+            if (left <= 0) {
+                throw SocketTimeoutException("The answer didn't come in time")
+            }
+
+            waitAtMost(left.coerceAtMost(READ_MILLISECONDS.toLong()).toInt())
+        }
+
         val count = read(buffer)
 
         if (count < 0) {

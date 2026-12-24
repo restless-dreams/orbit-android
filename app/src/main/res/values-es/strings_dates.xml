@@ -16,6 +16,7 @@
     <string name="map_date_reminds_then">Orbit te lo recuerda a esa hora</string>
     <string name="map_date_reminders_off">Los recordatorios están desactivados en Configuración</string>
     <string name="map_date_notifications_off">Las notificaciones de Orbit están desactivadas, así que no puede recordártelo</string>
+    <string name="map_date_reminder_notifications_off">Las notificaciones de recordatorios de Orbit están desactivadas, así que no puede recordártelo</string>
     <string name="reminders_ask_title">¿Te lo recuerdo cuando llegue?</string>
     <string name="reminders_ask_text">Orbit puede recordarte en este dispositivo cuando llegue la fecha de una idea. Para eso, permite sus notificaciones.</string>
     <string name="reminders_ask_allow">Permitir</string>

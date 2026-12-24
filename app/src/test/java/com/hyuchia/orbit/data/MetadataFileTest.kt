@@ -2,6 +2,7 @@ package com.hyuchia.orbit.data
 
 import com.hyuchia.orbit.study.StudyCard
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +14,29 @@ import java.io.IOException
 import java.nio.file.Files
 
 class MetadataFileTest {
+    @Test
+    fun `an idea renamed to an id a stale idea's details still have keeps its own, whichever was kept first`() {
+        for (before in listOf(linkedMapOf("ser" to 12, "ser-to-be" to 99), linkedMapOf("ser-to-be" to 99, "ser" to 12))) {
+            val renamed = MapMetadata(rehearsal = before, path = before.keys.toList()).withIdeasRenamed(mapOf("ser" to "ser-to-be"))
+
+            assertEquals(mapOf("ser-to-be" to 12), renamed.rehearsal)
+            assertEquals(listOf("ser-to-be"), renamed.path)
+
+            // Undo gives the idea its id back, and its time with it.
+            assertEquals(mapOf("ser" to 12), renamed.withIdeasRenamed(mapOf("ser-to-be" to "ser")).rehearsal)
+        }
+
+        // Two ideas that swap ids swap what's kept about them.
+        val swapped = MapMetadata(rehearsal = linkedMapOf("a" to 1, "b" to 2), path = listOf("a", "b")).withIdeasRenamed(mapOf("a" to "b", "b" to "a"))
+        assertEquals(mapOf("a" to 2, "b" to 1), swapped.rehearsal)
+        assertEquals(listOf("b", "a"), swapped.path)
+
+        // A stale idea's card goes too, when the idea that takes its id has none.
+        val card = StudyCard(box = 2, due = 10, first = 1, at = 5)
+        val carded = MapMetadata(study = mapOf("ser-to-be" to card, "estar" to card)).withIdeasRenamed(mapOf("ser" to "ser-to-be"))
+        assertEquals(mapOf("estar" to card), carded.study)
+    }
+
     @Test
     fun `details read and write back as they were`() {
         val metadata = MapMetadata(created = 5, pinned = true, uuid = "abc", path = listOf("a", "b"), rehearsal = mapOf("a" to 12))
@@ -74,6 +98,24 @@ class MetadataFileTest {
 
         val renamed = MetadataFile.encode(read.copy(cover = read.cover?.copy(name = "Diary")))
         assertEquals(LockedCover(icon = "📓", name = "Diary", extras = mapOf("color" to JsonPrimitive("#FF9E96"))), MetadataFile.decode(renamed).cover)
+    }
+
+    @Test
+    fun `a cover's emoji or name its owner leaves out stays out, though this version couldn't read it, and what it doesn't know stays`() {
+        val read = MetadataFile.decode("""{"private":true,"cover":{"icon":7,"name":["Journal"],"color":"red"}}""")
+        assertEquals(LockedCover(extras = mapOf("icon" to JsonPrimitive(7), "name" to Json.parseToJsonElement("[\"Journal\"]"), "color" to JsonPrimitive("red"))), read.cover)
+
+        // A copy's name, changed here: the emoji this version couldn't read goes back as it came.
+        val copied = MetadataFile.decode(MetadataFile.encode(read.copy(cover = read.cover?.copy(name = "Journal (copy)"))))
+        assertEquals(LockedCover(name = "Journal (copy)", extras = mapOf("icon" to JsonPrimitive(7), "color" to JsonPrimitive("red"))), copied.cover)
+
+        // Chosen by its owner with no emoji, as the cover's dialog showed it, and a name: no emoji, that name, and the color.
+        val chosen = MetadataFile.decode(MetadataFile.encode(read.copy(cover = read.cover?.chosen(icon = null, name = "Diary"))))
+        assertEquals(LockedCover(name = "Diary", extras = mapOf("color" to JsonPrimitive("red"))), chosen.cover)
+
+        // And with an emoji, but no name.
+        val emojiOnly = MetadataFile.decode(MetadataFile.encode(read.copy(cover = read.cover?.chosen(icon = "📓", name = null))))
+        assertEquals(LockedCover(icon = "📓", extras = mapOf("color" to JsonPrimitive("red"))), emojiOnly.cover)
     }
 
     @Test

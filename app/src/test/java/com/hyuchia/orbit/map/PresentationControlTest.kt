@@ -12,6 +12,7 @@ import com.hyuchia.orbit.page.MediaMotion
 import com.hyuchia.orbit.present.Audience
 import com.hyuchia.orbit.present.ScreenTrouble
 import com.hyuchia.orbit.present.ShownMedia
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -460,6 +461,152 @@ class PresentationControlTest {
         // Nor is a new idea somewhere else, or an idea the map didn't have before.
         assertNull(renamedInPlace("old", before, removed + MapNode("porto", "Porto", parentId = "trip", depth = 1, index = 1)))
         assertNull(renamedInPlace("gone", before, before))
+    }
+
+    /** A talk of four steps, at Tram 28's video, rehearsed before at 10, 20, 30 and 40 seconds; `rehearsing` rehearses it again. */
+    private fun talk(rehearsing: Boolean = false, index: Int = 1) {
+        val nodes = listOf(
+            MapNode("talk", "Talk"),
+            MapNode("tram", "Tram 28", parentId = "talk", video = video),
+            MapNode("end", "The end", parentId = "talk", index = 1),
+            MapNode("done", "Done", parentId = "talk", index = 2),
+        )
+        val planned = mapOf("talk" to 10, "tram" to 20, "end" to 30, "done" to 40)
+        ui.value = MapUi(map = MapState("Talk", nodes), presentation = Presentation(listOf("talk", "tram", "end", "done"), index, startedAt = 0, rehearsing = rehearsing, planned = planned.takeUnless { rehearsing }))
+    }
+
+    /** The talk's idea `id` gone from the map, as a change from elsewhere takes it. */
+    private fun removed(id: String) {
+        ui.update { state -> state.copy(map = state.map!!.copy(nodes = state.map!!.nodes.filter { it.id != id })) }
+    }
+
+    /** The talk's Tram 28 with `video` in its old one's place, as a change from elsewhere puts it. */
+    private fun replaced(video: Media) {
+        ui.update { state -> state.copy(map = state.map!!.copy(nodes = state.map!!.nodes.map { if (it.id == "tram") it.copy(video = video) else it })) }
+    }
+
+    @Test
+    fun theStepInTheRemovedIdeasPlaceHasItsOwnTimeAndPlaysOnItsOwnPace() = runTest {
+        talk()
+        val control = control
+        control.setPlaying(true, 10)
+        advanceTimeBy(4_000)
+
+        // Tram 28 goes from the map elsewhere four seconds in: The end is on screen, from now.
+        removed("tram")
+        control.mapChanged(listOf("talk", "end", "done"))
+        assertEquals("end", presentation.current)
+        assertEquals(4_000, presentation.stepStartedAt)
+
+        // Ten seconds for it, not the six Tram 28 had left.
+        advanceTimeBy(6_100)
+        assertEquals("end", presentation.current)
+        advanceTimeBy(4_000)
+        assertEquals("done", presentation.current)
+    }
+
+    @Test
+    fun aRehearsalsTimesKeepToTheirIdeasAsTheMapChanges() = runTest {
+        talk(rehearsing = true)
+        val control = control
+        control.begin(seconds = 0)
+        advanceTimeBy(30_000)
+        control.step(1)
+
+        // The talk's center goes elsewhere, Tram 28 is renamed: its thirty seconds stay its own.
+        removed("talk")
+        control.mapChanged(listOf("tram", "end", "done"))
+        control.renamed("tram", "tram-28")
+        control.mapChanged(listOf("tram-28", "end", "done"))
+        advanceTimeBy(12_000)
+
+        // The end goes as it's on screen: its twelve seconds go with it, and Done's start now.
+        removed("end")
+        control.mapChanged(listOf("tram-28", "done"))
+        advanceTimeBy(5_000)
+
+        val rehearsal = Rehearsal.of(presentation.order, control.rehearsed(testScheduler.currentTime))
+        assertEquals(listOf(Rehearsal.Step("tram-28", 30), Rehearsal.Step("done", 5)), rehearsal.steps)
+    }
+
+    @Test
+    fun thePaceKeepsToTheStepThePresentationBeganAtAndARenamedIdeasRehearsedTime() = runTest {
+        // Begun at The end, thirty seconds in, as rehearsed.
+        talk(index = 2)
+        ui.update { it.copy(presentation = presentation.copy(firstIndex = 2)) }
+        val control = control
+        advanceTimeBy(30_000)
+
+        // The center, before where it began, goes elsewhere: the pace still counts from The end.
+        removed("talk")
+        control.mapChanged(listOf("tram", "end", "done"))
+        assertEquals(1, presentation.firstIndex)
+        control.step(1)
+        advanceTimeBy(10_000)
+        assertEquals(0, presentation.behind(testScheduler.currentTime))
+
+        // Renamed, an idea keeps the time it was rehearsed at.
+        control.step(-2)
+        control.renamed("tram", "tram-28")
+        assertEquals("tram-28", presentation.current)
+        assertEquals(20, presentation.plannedForStep)
+    }
+
+    @Test
+    fun aVideoPutInThePlaceOfTheOneShownStartsOverAsItsOwn() = runTest {
+        talk()
+        val newVideo = Media("media/new.mp4", provider = "native")
+        val control = PresentationControl(
+            scope = backgroundScope,
+            ui = ui,
+            clock = { testScheduler.currentTime },
+            focus = { focused += it },
+            map = { presentation -> AudienceCommand.Show("# Talk", AppTheme(dark = false, tokens = emptyMap()), focus = presentation.current) },
+            length = { media -> if (media == video) 190.0 else 42.0 },
+        )
+        val screen = Screen()
+        control.setScreen(screen)
+        control.showMedia(MediaKind.Video)
+        runCurrent()
+        assertEquals(190.0, presentation.media?.duration)
+        advanceTimeBy(20_000)
+
+        // Another video takes its place, as a change from elsewhere brings it: it shows from its start, with its own length.
+        replaced(newVideo)
+        control.mapChanged(presentation.order)
+        assertEquals(0.0, presentation.media!!.position(testScheduler.currentTime), 0.0)
+        assertNull(presentation.media?.duration)
+        assertEquals(AudienceCommand.Media("tram", MediaKind.Video, playing = true, at = 0.0), screen.heard.last())
+        runCurrent()
+        assertEquals(42.0, presentation.media?.duration)
+    }
+
+    @Test
+    fun howLongAVideoIsIsToldOnlyForThatVideo() = runTest {
+        talk()
+        val newVideo = Media("media/new.mp4", provider = "native")
+        val oldLength = CompletableDeferred<Double?>()
+        val control = PresentationControl(
+            scope = backgroundScope,
+            ui = ui,
+            clock = { testScheduler.currentTime },
+            focus = { focused += it },
+            map = { presentation -> AudienceCommand.Show("# Talk", AppTheme(dark = false, tokens = emptyMap()), focus = presentation.current) },
+            length = { media -> if (media == video) oldLength.await() else null },
+        )
+        control.showMedia(MediaKind.Video)
+        runCurrent()
+        control.closeMedia()
+
+        // The old video's length is still being worked out as another takes its place and is shown.
+        replaced(newVideo)
+        control.mapChanged(presentation.order)
+        control.showMedia(MediaKind.Video)
+        runCurrent()
+        oldLength.complete(190.0)
+        runCurrent()
+
+        assertNull(presentation.media?.duration)
     }
 
     @Test

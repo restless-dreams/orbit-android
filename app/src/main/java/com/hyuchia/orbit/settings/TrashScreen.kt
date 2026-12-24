@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,19 +107,48 @@ fun TrashScreen(onOpen: (String) -> Unit, onBack: () -> Unit) {
     var deleting by remember { mutableStateOf<TrashedMap?>(null) }
     // "Restored" names a private map while it's unlocked: the message goes when they lock.
     WhenPrivateMapsLock { snackbars.currentSnackbarData?.dismiss() }
+    val privateMaps = context.container.privateMaps
+    val hidingNow by rememberUpdatedState(hiding)
+
+    /**
+     * How a message about `item` names it, as private maps are as it shows rather than as the screen last heard, which
+     * it stops hearing while Orbit is away, as the files take a moment and the screen going off locks them: by its
+     * title, unless it's private and they're locked, then by its cover; with whether that names a private map, so it
+     * goes as they lock, even before it shows. Null while they hide it: nothing's said of it then.
+     */
+    fun TrashedMap.namedNow(): Pair<String, Boolean>? {
+        val now = privateMaps.view.value
+        val hidden = isPrivate && now.hides(id)
+
+        if (hidden && now.conceals(hidingNow)) {
+            return null
+        }
+
+        return (if (hidden) resources.coverTitle(cover) else title) to (isPrivate && !hidden)
+    }
+
+    /** Says what happened to `item`, worded by `words` with its name as it shows ([namedNow]), or nothing while they hide it. */
+    suspend fun sayOf(item: TrashedMap, words: (String) -> String, actionLabel: String? = null, duration: SnackbarDuration = SnackbarDuration.Short): SnackbarResult? {
+        snackbars.currentSnackbarData?.dismiss()
+        val (named, namesPrivateMap) = item.namedNow() ?: return null
+
+        suspend fun show(): SnackbarResult = snackbars.showSnackbar(words(named), actionLabel = actionLabel, duration = duration)
+
+        return if (namesPrivateMap) privateMaps.lock.unlessLocked(::show) else show()
+    }
 
     fun restore(item: TrashedMap) {
         scope.launch {
             val id = maps.restore(item)
-            snackbars.currentSnackbarData?.dismiss()
 
             if (id == null) {
-                snackbars.showSnackbar(resources.getString(R.string.settings_could_not_restore, item.shownTitle()))
+                sayOf(item, { named -> resources.getString(R.string.settings_could_not_restore, named) })
                 return@launch
             }
 
-            val result = snackbars.showSnackbar(
-                resources.getString(R.string.settings_restored, item.shownTitle()),
+            val result = sayOf(
+                item,
+                { named -> resources.getString(R.string.settings_restored, named) },
                 actionLabel = resources.getString(R.string.common_open),
                 duration = SnackbarDuration.Long,
             )
@@ -257,9 +287,9 @@ fun TrashScreen(onOpen: (String) -> Unit, onBack: () -> Unit) {
                     scope.launch {
                         // Nothing goes while a newer version keeps the maps, and nothing's said; a map whose files didn't all delete is still there, and that's said.
                         if (maps.deleteForever(item)) {
-                            say(resources.getString(R.string.settings_deleted_for_good, item.shownTitle()))
+                            sayOf(item, { named -> resources.getString(R.string.settings_deleted_for_good, named) })
                         } else if (maps.writable.value) {
-                            say(resources.getString(R.string.settings_could_not_delete_for_good, item.shownTitle()), SnackbarDuration.Long)
+                            sayOf(item, { named -> resources.getString(R.string.settings_could_not_delete_for_good, named) }, duration = SnackbarDuration.Long)
                         }
                     }
                 }) { Text(stringResource(R.string.settings_delete_for_good)) }

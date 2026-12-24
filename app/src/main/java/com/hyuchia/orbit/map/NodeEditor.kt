@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
+import androidx.compose.material.icons.outlined.AddLink
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.outlined.FormatItalic
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.MotionPhotosOn
+import androidx.compose.material.icons.outlined.NearMe
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
@@ -69,6 +71,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +83,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -176,6 +180,7 @@ fun NodeEditor(
 ) {
     val context = LocalContext.current
     var linking by remember { mutableStateOf(false) }
+    var linkingMap by rememberSaveable { mutableStateOf(false) }
     val sketchButton = remember { FocusRequester() }
     val inputMode = LocalInputModeManager.current
 
@@ -319,18 +324,37 @@ fun NodeEditor(
             }
 
             Section(stringResource(R.string.map_section_note)) {
-                NoteEditor(node, opened) { note -> set("note", note.ifBlank { null }?.let(::JsonPrimitive)) }
+                NoteEditor(
+                    node,
+                    opened,
+                    onMapLink = { url, words -> model.linking.follow(url, node.id, words) },
+                    mapLinkName = rememberMapLinkNames(model),
+                ) { note -> set("note", note.ifBlank { null }?.let(::JsonPrimitive)) }
             }
 
             Section(stringResource(R.string.map_section_link)) {
                 val target = node.link?.takeIf { it.startsWith("#") }?.let { ui.nodes[it.removePrefix("#")] }
+                // A link to another map says where it goes, by the map's cover while it's a locked private one.
+                val mapTarget = rememberLinkTarget(model, node.link)
 
-                if (target != null) {
+                if (target != null || mapTarget != null) {
                     InputChip(
                         selected = false,
-                        onClick = { linking = true },
-                        label = { Text(stringResource(R.string.map_goes_to, target.label), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null, Modifier.size(18.dp)) },
+                        onClick = {
+                            if (mapTarget != null) {
+                                linkingMap = true
+                            } else {
+                                linking = true
+                            }
+                        },
+                        label = {
+                            Text(
+                                if (mapTarget != null) goesTo(mapTarget, LocalResources.current) else stringResource(R.string.map_goes_to, target?.label.orEmpty()),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        leadingIcon = { Icon(if (mapTarget != null) Icons.Outlined.NearMe else Icons.Outlined.Link, contentDescription = null, Modifier.size(18.dp)) },
                         trailingIcon = {
                             Icon(
                                 Icons.Outlined.LinkOff,
@@ -352,9 +376,16 @@ fun NodeEditor(
                         onCommit = { url -> set("link", url.trim().ifEmpty { null }?.let(::JsonPrimitive)) },
                     )
 
-                    TextButton(onClick = { linking = true }) {
-                        Icon(Icons.Outlined.Link, contentDescription = null, Modifier.size(18.dp))
-                        Text("  ${stringResource(R.string.map_link_to_another_idea)}")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { linking = true }) {
+                            Icon(Icons.Outlined.Link, contentDescription = null, Modifier.size(18.dp))
+                            Text("  ${stringResource(R.string.map_link_to_another_idea)}")
+                        }
+
+                        TextButton(onClick = { linkingMap = true }) {
+                            Icon(Icons.Outlined.AddLink, contentDescription = null, Modifier.size(18.dp))
+                            Text("  ${stringResource(R.string.links_link_to_another_map)}")
+                        }
                     }
                 }
             }
@@ -552,6 +583,16 @@ fun NodeEditor(
                 set("link", JsonPrimitive("#${target.id}"))
             },
             onDismiss = { linking = false },
+        )
+    }
+
+    if (linkingMap) {
+        MapLinkPicker(
+            ideaName = node.label,
+            here = model.id,
+            ideas = model.linking::ideas,
+            link = { map, idea -> model.linking.linkTo(node.id, map.id, map.title, idea?.path, idea?.name) },
+            onDismiss = { linkingMap = false },
         )
     }
 }
@@ -921,10 +962,12 @@ private fun TagEditor(node: MapNode, opened: Int, known: List<String>, onTags: (
 /**
  * The note, in markdown, with buttons for the marks people forget and a
  * preview of how it reads. It starts over each time the editor is `opened`,
- * and shows a note changed from outside it, as [EditorField] does.
+ * and shows a note changed from outside it, as [EditorField] does. A link to
+ * another map in the preview is followed through `onMapLink`, with the words
+ * it's written with, and named for screen readers by `mapLinkName`.
  */
 @Composable
-private fun NoteEditor(node: MapNode, opened: Int, onNote: (String) -> Unit) {
+private fun NoteEditor(node: MapNode, opened: Int, onMapLink: (url: String, words: String) -> Unit, mapLinkName: (String) -> String, onNote: (String) -> Unit) {
     val note = node.note.orEmpty()
     var previewing by remember(opened) { mutableStateOf(false) }
     var field by remember(opened) { mutableStateOf(TextFieldValue(note)) }
@@ -996,9 +1039,14 @@ private fun NoteEditor(node: MapNode, opened: Int, onNote: (String) -> Unit) {
                     Text(stringResource(R.string.map_nothing_written_yet), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     // A box checked here is a change to the note being written, saved with it.
-                    MarkdownNote(field.text, plain = node.noteFormat == "plain", onNodeLink = {}, onCheck = { check ->
-                        withNoteBox(field.text, check.line, check.checked)?.let { checked -> field = field.copy(text = checked) }
-                    })
+                    MarkdownNote(
+                        field.text,
+                        plain = node.noteFormat == "plain",
+                        onNodeLink = {},
+                        onCheck = { check -> withNoteBox(field.text, check.line, check.checked)?.let { checked -> field = field.copy(text = checked) } },
+                        onMapLink = { url -> onMapLink(url, linkWords(field.text, url)) },
+                        mapLinkName = mapLinkName,
+                    )
                 }
             }
         }

@@ -97,6 +97,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
+import java.net.Inet6Address
 
 /**
  * Sends a map to another device: to a nearby one with Orbit open on the
@@ -104,9 +105,11 @@ import java.io.IOException
  * browser, to explore, present or download it.
  */
 @Composable
-fun SendSheet(mapId: String, title: String, onDismiss: () -> Unit) {
+fun SendSheet(mapId: String, title: String, onDismiss: () -> Unit, markdown: (suspend () -> String)? = null) {
     val context = LocalContext.current
     val container = context.container
+    // The open map goes as its screen has it, as Export writes it; from Home, as its file is.
+    val sent = remember(mapId, markdown) { SentMap(container.maps, mapId, markdown) }
     val host = container.nearby
     val scope = rememberCoroutineScope()
     val devices = rememberNearbyDevices(host.selfId)
@@ -126,12 +129,12 @@ fun SendSheet(mapId: String, title: String, onDismiss: () -> Unit) {
     // Files that can't go clean stay on this device unless the person chooses, as the first way to send starts, to send them as they are.
     val asTheyAre = rememberAsTheyAre()
     // What goes with the map, for each way to send it to say.
-    val uncleaned by produceState(Uncleaned(), mapId) { value = container.maps.uncleaned(mapId) }
+    val uncleaned by produceState(Uncleaned(), sent) { value = sent.uncleaned() }
     // Those chosen to go as they are, each as it is now: one that changed since was chosen as it was, and stays.
     val chosen = asTheyAre.chosen.chosenIn(uncleaned)
-    val media by produceState(MediaSummary(), mapId, uncleaned, chosen) { value = container.maps.mediaSummary(mapId, leavingOut = uncleaned.names - chosen) }
+    val media by produceState(MediaSummary(), sent, uncleaned, chosen) { value = sent.mediaSummary(leavingOut = uncleaned.names - chosen) }
     val keptInFolder = LocalAppSettings.current.syncFolder != null
-    val pastOlderZips by produceState(false, mapId) { value = container.maps.pastOlderZips(mapId) }
+    val pastOlderZips by produceState(false, sent, uncleaned, chosen) { value = sent.pastOlderZips(leavingOut = uncleaned.names - chosen) }
 
     /**
      * Sends the map to `device`, with those of its files that can't go clean
@@ -142,11 +145,11 @@ fun SendSheet(mapId: String, title: String, onDismiss: () -> Unit) {
         val address = device.address
         // The map goes from a file, so even a big one is never in memory whole: made only once there's room for all of it.
         val folder = File(context.cacheDir, "sending")
-        val askAgain = if (again) null else suspend { asTheyAre.askAgain(container.maps.uncleaned(mapId)) { now -> sendTo(device, now, again = true) } }
+        val askAgain = if (again) null else suspend { asTheyAre.askAgain(sent.uncleaned()) { now -> sendTo(device, now, again = true) } }
 
         sends.sendBundle(
             address,
-            prepare = { preparedBundle(folder) { output -> container.maps.writeZip(mapId, output, files) { size -> requireRoom(folder, size) } } },
+            prepare = { preparedBundle(folder) { output -> sent.writeZip(output, files) { size -> requireRoom(folder, size) } } },
             askAgain = askAgain,
         ) { bundle, onState ->
             val confirm: suspend (String) -> Boolean = { check ->
@@ -176,12 +179,12 @@ fun SendSheet(mapId: String, title: String, onDismiss: () -> Unit) {
             // The zip waits in the phone's storage for the app it goes to, and the phone may be out of room.
             // A private map that locks while it's written opens nothing.
             try {
-                shareMapExport(context, mapId, exportName(context, title, "zip"), "application/zip", title) { container.maps.writeZip(mapId, it, files, room = this) }
+                shareMapExport(context, mapId, exportName(context, title, "zip"), "application/zip", title) { sent.writeZip(it, files, room = this) }
             } catch (changed: FileChanged) {
                 if (again) {
                     sharingFailed = true
                 } else {
-                    asTheyAre.askAgain(container.maps.uncleaned(mapId)) { now -> shareAsFile(now, again = true) }
+                    asTheyAre.askAgain(sent.uncleaned()) { now -> shareAsFile(now, again = true) }
                 }
             } catch (failed: IOException) {
                 sharingFailed = true
@@ -456,14 +459,16 @@ internal fun wontOpenThere(older: OlderThere, words: Words): String {
     }
 }
 
-/** The address typed for another device, a host and its port, or null when it can't be one. */
+/** The address typed for another device, a host and its port, or null when it can't be one: an IPv6 host is in brackets, as the device shows it. */
 internal fun typedAddress(typed: String): String? {
     val address = typed.trim()
     val port = address.substringAfterLast(':').toIntOrNull()
-    return address.takeIf { TYPED_ADDRESS.matches(it) && port != null && port in PORTS }
+    val bracketed = TYPED_IPV6_ADDRESS.matchEntire(address)?.let { ipLiteral(it.groupValues[1]) is Inet6Address } == true
+    return address.takeIf { (TYPED_ADDRESS.matches(it) || bracketed) && port != null && port in PORTS }
 }
 
 private val TYPED_ADDRESS = Regex("[A-Za-z0-9.-]+:[0-9]{2,5}")
+private val TYPED_IPV6_ADDRESS = Regex("\\[([0-9A-Fa-f:.]+)]:[0-9]{2,5}")
 
 /** For networks where devices can't find each other: the address the other device shows in its settings. */
 @Composable
@@ -521,7 +526,6 @@ private fun ComputerStep(mapId: String, media: MediaSummary, uncleaned: Uncleane
     }
 
     DisposableEffect(shared) { onDispose { host.unshare(shared.code) } }
-    val address = rememberAddress(shared) { host.address()?.let { "http://$it/${shared.code}" } }
     val opened = remember { System.currentTimeMillis() }
     val lockedOut by host.lockedOut.collectAsState()
 
@@ -530,9 +534,12 @@ private fun ComputerStep(mapId: String, media: MediaSummary, uncleaned: Uncleane
         onBack = onBack,
         buttons = { TextButton(onClick = onDone) { Text(stringResource(R.string.common_done)) } },
     ) {
-        if (address == null) {
-            Text(stringResource(R.string.nearby_connect_to_the_computer_wifi), style = MaterialTheme.typography.bodyLarge)
-        } else {
+        AddressOrWhyNot(
+            shared,
+            offNetwork = stringResource(R.string.nearby_connect_to_the_computer_wifi),
+            noAddress = stringResource(R.string.nearby_no_address_for_the_computer),
+            read = { host.address()?.let { "http://$it/${shared.code}" } },
+        ) { address ->
             Text(
                 stringResource(R.string.nearby_open_in_the_computer_browser),
                 style = MaterialTheme.typography.bodyMedium,
@@ -571,9 +578,7 @@ private fun ComputerStep(mapId: String, media: MediaSummary, uncleaned: Uncleane
                     shared.joining.change(options)
 
                     // The next time starts the same way, even if this step closes at once.
-                    container.applicationScope.launch {
-                        container.settings.update { it.copy(shareRequirePin = options.requirePin, shareLimit = options.limit) }
-                    }
+                    container.settings.choose { it.copy(shareRequirePin = options.requirePin, shareLimit = options.limit) }
                 },
             )
             LockoutNote(lockedOut, since = opened, message = R.string.nearby_lockout_stop_sharing)

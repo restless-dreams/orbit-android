@@ -6,11 +6,13 @@ plugins {
  * Journeys through Orbit as people take them, run on a phone or an emulator
  * against whichever build of Orbit is installed there: scripts/smoke-test.sh
  * runs them on the minified release builds, and scripts/device-tests.sh runs
- * the process death journey on the debug build. They work Orbit through its
- * screen alone (UiAutomator) and the shell, never its code, so R8's renaming
- * doesn't touch them, and they run in a process of their own, so they can
- * stop Orbit's as Android does and start it again. They also act as another
- * app, opening and sharing files with Orbit through a provider of their own.
+ * the process death journeys on the debug build, the assistant's among them,
+ * which only a debug build can take, as its AI is served over plain HTTP.
+ * They work Orbit through its screen alone (UiAutomator) and the shell, never
+ * its code, so R8's renaming doesn't touch them, and they run in a process of
+ * their own, so they can stop Orbit's as Android does and start it again.
+ * They also act as another app, opening and sharing files with Orbit through
+ * a provider of their own, and as an AI on the phone's loopback (FakeAi).
  */
 android {
     namespace = "com.hyuchia.orbit.journeys"

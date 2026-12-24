@@ -10,10 +10,12 @@ import com.hyuchia.orbit.journeys.Orbit.closeWithBack
 import com.hyuchia.orbit.journeys.Orbit.described
 import com.hyuchia.orbit.journeys.Orbit.drawn
 import com.hyuchia.orbit.journeys.Orbit.findOnHome
+import com.hyuchia.orbit.journeys.Orbit.fromTheToolbar
 import com.hyuchia.orbit.journeys.Orbit.home
 import com.hyuchia.orbit.journeys.Orbit.label
 import com.hyuchia.orbit.journeys.Orbit.onTheMap
 import com.hyuchia.orbit.journeys.Orbit.openMap
+import com.hyuchia.orbit.journeys.Orbit.panelsBesideTheMap
 import com.hyuchia.orbit.journeys.Orbit.search
 import com.hyuchia.orbit.journeys.Orbit.start
 import com.hyuchia.orbit.journeys.Phone.device
@@ -27,8 +29,8 @@ import org.junit.runner.RunWith
 /**
  * A map's everyday journeys on the build installed, each from a fresh install: an idea typed on the map with the
  * keyboard's keys, edited, found with the map's search, and there again once Orbit starts anew; a map closed and
- * opened again at once, which has its last idea and takes the next; and a panel that stays open as the phone turns on
- * its side and back.
+ * opened again at once, which has its last idea and takes the next; a panel that stays open as the phone turns on
+ * its side and back; and an idea's note, read in its details.
  */
 @RunWith(AndroidJUnit4::class)
 class MapJourneys {
@@ -99,7 +101,7 @@ class MapJourneys {
     fun aPanelStaysOpenAsThePhoneTurnsOnItsSideAndBack() {
         openMap(WELCOME_CARD)
         drawn(WELCOME)
-        described("Outline").click()
+        fromTheToolbar("Outline")
         outlineOpen()
 
         // On its side, a phone is too short for a sheet, and the outline goes beside the map; a tablet, upright then,
@@ -112,6 +114,17 @@ class MapJourneys {
 
         closeWithBack(By.clazz("android.widget.TextView").text("Outline").pkg(ORBIT), "the outline")
         drawn(WELCOME)
+    }
+
+    @Test
+    fun anIdeasNoteShowsInItsDetails() {
+        openMap(WELCOME_CARD)
+        drawn(WELCOME)
+        described("What $WELCOME holds").click()
+
+        // The process's first markdown, as the renderer lays it out: a release build whose markdown lexer failed to
+        // start (proguard-rules.pro) shows every note and answer blank, with the rest of the details around them.
+        label("Your universe of ideas, in orbit. Each planet here is something Orbit does, to try on the spot.")
     }
 
     /**
@@ -129,14 +142,5 @@ class MapJourneys {
             described("Close sheet")
             label("Outline")
         }
-    }
-
-    /**
-     * Whether the map's panels open beside it on this screen, the way it's turned now: where the map keeps a phone's
-     * width (360 dp) beside a panel (380 dp) on a screen wider than tall, or on a screen 840 dp wide or more.
-     */
-    private fun panelsBesideTheMap(): Boolean {
-        val size = device.displaySizeDp
-        return size.x >= 840 || (size.x > size.y && size.x - 381 >= 360)
     }
 }

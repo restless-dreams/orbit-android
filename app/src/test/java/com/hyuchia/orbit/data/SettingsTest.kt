@@ -1,18 +1,111 @@
 package com.hyuchia.orbit.data
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.FileStorage
+import androidx.datastore.core.Serializer
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.PreferencesFileSerializer
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.hyuchia.orbit.assistant.Connection
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.lang.reflect.Modifier
 import java.nio.file.Files
 
+/**
+ * Settings whose reads fail as `failing` says, by read (the first is 1),
+ * before or after giving what `held` holds: a disk that fails now and then.
+ */
+private class FlakyStore(private val failing: (read: Int) -> Failing?) : DataStore<Preferences> {
+    enum class Failing { Before, After }
+
+    val held = MutableStateFlow(preferencesOf())
+
+    var reads = 0
+        private set
+
+    override val data: Flow<Preferences> = flow {
+        reads++
+        val failure = failing(reads)
+
+        if (failure == Failing.Before) {
+            throw IOException("The disk failed")
+        }
+
+        if (failure == Failing.After) {
+            emit(held.value)
+            throw IOException("The disk failed")
+        }
+
+        emitAll(held)
+    }
+
+    /** Whether writes fail, as on a full storage. */
+    var full = false
+
+    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+        if (full) {
+            throw IOException("No space left on device")
+        }
+
+        return transform(held.value).also { held.value = it }
+    }
+}
+
+/**
+ * The settings' file as the app writes it, with its writes held halfway
+ * until [release]: the store has counted each as the next version, and the
+ * file doesn't hold it yet, as while it goes to the disk.
+ */
+private class HeldWrites : Serializer<Preferences> {
+    /** A write is held. */
+    val writing = CompletableDeferred<Unit>()
+
+    /** Lets the writes held go on to the disk. */
+    val release = CompletableDeferred<Unit>()
+
+    override val defaultValue: Preferences get() = PreferencesFileSerializer.defaultValue
+
+    override suspend fun readFrom(input: InputStream): Preferences = PreferencesFileSerializer.readFrom(input)
+
+    override suspend fun writeTo(t: Preferences, output: OutputStream) {
+        writing.complete(Unit)
+        release.await()
+        PreferencesFileSerializer.writeTo(t, output)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
 class SettingsTest {
     private val folder: File = Files.createTempDirectory("orbit-settings").toFile()
     private val store = settingsStoreIn(File(folder, "settings.preferences_pb"))
@@ -131,6 +224,15 @@ class SettingsTest {
             newCardsADay = 30,
             reminders = false,
             notificationsAsked = true,
+            assistantConnections = listOf(
+                Connection("2f9c4a5e-0000-4000-8000-000000000001", "anthropic", "claude-opus-5-5", "https://api.anthropic.com/v1", "Claude", "wrkspc_01"),
+                Connection("2f9c4a5e-0000-4000-8000-000000000002", "openai-compatible", "llama", "https://ai.example.com/v1"),
+            ),
+            defaultConnection = "2f9c4a5e-0000-4000-8000-000000000002",
+            assistantReadsOtherMaps = false,
+            assistantChangesOtherMaps = false,
+            assistantUsesWeb = false,
+            assistantPrivateMaps = true,
         )
 
         // Each one other than its default, so a setting added without its line in update() or read() fails here.
@@ -149,5 +251,109 @@ class SettingsTest {
         // Changing one leaves the others as they were chosen.
         settings.update { it.copy(haptics = true) }
         assertEquals(chosen.copy(haptics = true), settings.settings.first())
+    }
+
+    @Test
+    fun `a first read that fails shows the defaults, and the one following the settings sees them once they're read`() = runTest {
+        val store = FlakyStore { read -> if (read == 1) FlakyStore.Failing.Before else null }
+        store.held.value = preferencesOf(booleanPreferencesKey("haptics") to false)
+        val settings = SettingsRepository(store)
+        val seen = mutableListOf<AppSettings>()
+        backgroundScope.launch { settings.settings.collect { seen += it } }
+
+        runCurrent()
+        assertEquals(listOf(AppSettings()), seen)
+
+        advanceTimeBy(1_001)
+        assertEquals(listOf(AppSettings(), AppSettings(haptics = false)), seen)
+
+        // And it goes on following them.
+        settings.update { it.copy(snapPlanets = false) }
+        runCurrent()
+        assertEquals(AppSettings(haptics = false, snapPlanets = false), seen.last())
+    }
+
+    @Test
+    fun `a read that fails after the settings were read keeps them, and tries again, waiting longer each time`() = runTest {
+        val store = FlakyStore { read ->
+            when (read) {
+                1 -> FlakyStore.Failing.After
+                2 -> FlakyStore.Failing.Before
+                else -> null
+            }
+        }
+
+        store.held.value = preferencesOf(booleanPreferencesKey("haptics") to false)
+        val settings = SettingsRepository(store)
+        val seen = mutableListOf<AppSettings>()
+        backgroundScope.launch { settings.settings.collect { seen += it } }
+
+        runCurrent()
+        // Read, then failed: what was read stays, rather than the defaults.
+        assertEquals(listOf(AppSettings(haptics = false)), seen)
+        store.held.value = preferencesOf(booleanPreferencesKey("haptics") to false, booleanPreferencesKey("snap_planets") to false)
+
+        advanceTimeBy(1_001)
+        assertEquals(2, store.reads)
+        assertEquals(listOf(AppSettings(haptics = false)), seen)
+
+        // Failed twice in a row, it waits twice as long.
+        advanceTimeBy(1_998)
+        assertEquals(2, store.reads)
+        advanceTimeBy(3)
+        assertEquals(3, store.reads)
+        assertEquals(listOf(AppSettings(haptics = false), AppSettings(haptics = false, snapPlanets = false)), seen)
+    }
+
+    @Test
+    fun `one that starts following the settings while a choice is being written sees it once it's written`() = runTest {
+        val writes = HeldWrites()
+
+        val store = PreferenceDataStoreFactory.create(
+            storage = FileStorage(writes, produceFile = { File(folder, "settings.preferences_pb") }),
+            corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+            scope = backgroundScope,
+        )
+
+        val settings = SettingsRepository(store, backgroundScope)
+
+        settings.choose { it.copy(notificationsAsked = true) }
+        runCurrent()
+        assertTrue(writes.writing.isCompleted)
+
+        // A screen made now, say after a rotation, starts following them halfway through the write.
+        val seen = mutableListOf<AppSettings>()
+        backgroundScope.launch { settings.settings.collect { seen += it } }
+        runCurrent()
+        assertEquals(listOf(AppSettings()), seen)
+
+        // Written, it's what a fresh read finds, and what the one following them sees.
+        writes.release.complete(Unit)
+        runCurrent()
+        assertTrue(settings.settings.first().notificationsAsked)
+        assertEquals(listOf(AppSettings(), AppSettings(notificationsAsked = true)), seen)
+    }
+
+    @Test
+    fun `quick choices join the writes in the order they were made, before choose returns`() = runTest {
+        val store = FlakyStore { null }
+        val settings = SettingsRepository(store, CoroutineScope(SupervisorJob() + Dispatchers.Default))
+
+        settings.choose { it.copy(haptics = false) }
+        settings.choose { it.copy(haptics = true, snapPlanets = false) }
+
+        assertEquals(preferencesOf(booleanPreferencesKey("haptics") to true, booleanPreferencesKey("snap_planets") to false), store.held.value)
+    }
+
+    @Test
+    fun `a choice the storage couldn't keep says so`() = runTest {
+        val store = FlakyStore { null }.apply { full = true }
+        val settings = SettingsRepository(store, CoroutineScope(SupervisorJob() + Dispatchers.Default))
+        val failed = CompletableDeferred<Unit>()
+
+        settings.choose(onFailed = { failed.complete(Unit) }) { it.copy(haptics = false) }
+
+        withContext(Dispatchers.Default) { withTimeout(5_000) { failed.await() } }
+        assertEquals(AppSettings(), settings.settings.first())
     }
 }

@@ -72,6 +72,28 @@ class OpeningElsewhereTest {
     }
 
     @Test
+    fun `a video no app on the phone opens says so, clean or as it is`() = runTest {
+        var result: Shared = Shared.NoApp
+        val opening = OpeningElsewhere(this, open = { result }, openAsItIs = { Shared.NoApp })
+
+        opening.start()
+        advanceUntilIdle()
+        assertTrue(opening.noApp)
+        assertFalse(opening.failed)
+        opening.dismissFailure()
+        assertFalse(opening.noApp)
+
+        // Asked about as it is and chosen to go so, it says so too.
+        result = Shared.NotClean(asked)
+        opening.start()
+        advanceUntilIdle()
+        opening.answer(asItIs = true)
+        advanceUntilIdle()
+        assertTrue(opening.noApp)
+        assertFalse(opening.busy)
+    }
+
+    @Test
     fun `a video replaced after the person answered is asked about again, as it is now, and only once`() = runTest {
         var now = asked
         val asItIs = mutableListOf<FileStamp>()

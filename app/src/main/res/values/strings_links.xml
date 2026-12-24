@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Links between maps: making them, saying where they go, and following them. See TRANSLATING.md. -->
+<resources>
+    <!-- Making a link: the long-press menu, the editor and the sheet that picks a map -->
+    <string name="links_link_to_a_map">Link to a map…</string>
+    <string name="links_link_to_another_map">Link to another map</string>
+    <string name="links_copy_link_to_this_idea">Copy link to this idea</string>
+    <!-- Said before Android 13, which says what was copied itself. %1$s is the idea. -->
+    <string name="links_copied_link">Copied a link to “%1$s”</string>
+    <!-- The sheet's title. %1$s is the idea being linked. -->
+    <string name="links_link_idea_to_a_map">Link “%1$s” to a map</string>
+    <string name="links_find_a_map">Find a map</string>
+    <string name="links_no_other_maps">No other maps yet</string>
+    <string name="links_no_other_maps_body">Make another map, and ideas here can link to it.</string>
+    <string name="links_no_maps_found">No maps match “%1$s”</string>
+    <string name="links_the_whole_map">The whole map</string>
+    <string name="links_the_whole_map_body">Opens at its center</string>
+    <string name="links_or_one_of_its_ideas">Or one of its ideas</string>
+    <string name="links_ideas_unreadable">Orbit can’t read all of this map, so nothing can link to it until its text is fixed.</string>
+    <string name="links_map_unreadable">Orbit can’t read all of it: fix its text to link to it</string>
+    <string name="links_no_ideas_yet">It has no ideas besides its center yet.</string>
+    <string name="links_no_ideas_found">No ideas match “%1$s”</string>
+    <!-- Where a link goes: a map, then one of its ideas. -->
+    <string name="links_map_and_idea">%1$s › %2$s</string>
+    <!-- With Undo. %1$s is the idea, %2$s where it goes: a map, or a map and its idea. -->
+    <string name="links_linked">Linked “%1$s” to %2$s</string>
+
+    <!-- Why a link wasn't made. %1$s is the map it would go to. -->
+    <string name="links_not_linked_locked">Unlock private maps to link to this one.</string>
+    <string name="links_not_linked_idea_changed">That map changed since its ideas were listed. Pick the idea again.</string>
+    <string name="links_not_linked_newer">A newer Orbit made “%1$s”, and this one only shows it: update Orbit to link to it.</string>
+    <string name="links_not_linked_unreadable">Orbit can’t read all of “%1$s”, so it can’t link to it. Fix its text first.</string>
+    <string name="links_not_linked_storage">This device’s storage is full: free up some space to make the link.</string>
+    <string name="links_not_linked_missing">“%1$s” isn’t here anymore.</string>
+    <string name="links_not_linked_kept_changing">“%1$s” kept changing as the link was made. Try again in a moment.</string>
+    <!-- %2$s is why, as the map's page says it. -->
+    <string name="links_not_linked_page">Couldn’t link to “%1$s”. %2$s</string>
+    <string name="links_not_linked_refused">Orbit couldn’t change “%1$s” to link to it.</string>
+    <string name="links_not_linked_idea_gone">The idea isn’t on this map anymore.</string>
+
+    <!-- Where a link goes, in the editor's chip and on the buttons that follow it. %1$s is the map, or a private map's cover. -->
+    <string name="links_goes_to_in_trash">Goes to %1$s, in the trash</string>
+    <string name="links_goes_to_private_map">Goes to a private map</string>
+    <string name="links_goes_to_private_map_in_trash">Goes to a private map, in the trash</string>
+    <string name="links_go_to_private_map">Go to a private map</string>
+    <string name="links_go_to_private_map_in_trash">Go to a private map, in the trash</string>
+    <string name="links_goes_to_map_not_here">Goes to a map that isn’t on this device</string>
+    <string name="links_go_to_in_trash">Go to %1$s, in the trash</string>
+    <string name="links_go_to_map_not_here">Go to a map that isn’t on this device</string>
+
+    <!-- Following a link -->
+    <string name="links_target_in_trash">“%1$s” is in the trash.</string>
+    <string name="links_private_target_in_trash">The private map it goes to is in the trash.</string>
+    <string name="links_not_restored">Couldn’t restore “%1$s”.</string>
+    <string name="links_private_not_restored">Couldn’t restore the private map.</string>
+    <!-- %1$s is the link's words: the idea's name, or what the note says. -->
+    <string name="links_target_not_here">“%1$s” goes to a map that isn’t on this device.</string>
+    <string name="links_idea_gone">The idea the link goes to isn’t on this map anymore.</string>
+    <string name="links_stay_presenting">Links to other maps wait until the presentation ends.</string>
+    <string name="links_stay_studying">Links wait until you’re done studying.</string>
+    <string name="links_stay_making_path">Links to other maps wait until the path is done.</string>
+    <string name="links_stay_showing_version">Links to other maps wait while an earlier version shows.</string>
+    <!-- What links here: the map's menu, its center's details, and the sheet that lists them -->
+    <string name="links_linked_from">Linked from</string>
+    <!-- How many ideas on other maps link to this map, or to its ideas: shown only when any do. -->
+    <plurals name="links_links_here">
+        <item quantity="one">%d link to this map</item>
+        <item quantity="other">%d links to this map</item>
+    </plurals>
+    <string name="links_nothing_links_here">Nothing links here yet</string>
+    <!-- "Link to a map…" is the long-press menu's item (links_link_to_a_map). -->
+    <string name="links_nothing_links_here_body">On another map, long-press an idea and choose Link to a map… to link it here.</string>
+    <!-- Under a locked private map's cover, which is all that shows of it. -->
+    <string name="links_backlink_locked">Locked: open it to see its links</string>
+    <!-- Where an idea on another map leads here. %1$s is an idea of this map. -->
+    <string name="links_backlink_to_map">Links to this map</string>
+    <string name="links_backlink_to_idea">Links to “%1$s”</string>
+    <string name="links_backlink_note_to_map">Its note links to this map</string>
+    <string name="links_backlink_note_to_idea">Its note links to “%1$s”</string>
+
+    <!-- Making an idea's branch a map of its own: the idea and the ideas under it move to a new map, and the idea stays as a link to it. %1$s is the idea. -->
+    <string name="links_make_it_a_map_of_its_own">Make it a map of its own</string>
+    <!-- With Open and Undo. %1$d is how many ideas went with it, never 0; %2$s the idea. -->
+    <plurals name="links_split_made">
+        <item quantity="one">“%2$s” and its idea are a map of their own now</item>
+        <item quantity="other">“%2$s” and its %1$d ideas are a map of their own now</item>
+    </plurals>
+    <string name="links_split_map_cant_change">This map can’t change now.</string>
+    <string name="links_split_not_made">Couldn’t make “%1$s” a map of its own, so its ideas stay here.</string>
+    <string name="links_split_changed">This map changed midway, so “%1$s” stays here.</string>
+    <string name="links_split_changed_elsewhere">This map changed elsewhere midway, so “%1$s” stays here.</string>
+    <string name="links_split_not_saved">This map couldn’t save the change, so “%1$s” stays here.</string>
+    <!-- After one of the three above: what came of the new map. -->
+    <string name="links_split_new_map_trashed">Its new map went to the trash.</string>
+    <string name="links_split_new_map_kept">Its new map couldn’t go to the trash, so its ideas are there too.</string>
+    <string name="links_split_written">Orbit can’t move “%1$s” and its ideas exactly as they’re written, so they stay here. Edit the map as text to tidy them, then try again.</string>
+    <string name="links_split_not_back">Couldn’t bring “%1$s” back from the trash, so its ideas stay here.</string>
+    <string name="links_split_map_not_trashed">The ideas are back here, and “%1$s” stays a map of its own too: it couldn’t go to the trash.</string>
+    <string name="links_split_map_kept_unsaved">The ideas are back here, and “%1$s” stays a map of its own too: this map couldn’t be saved yet.</string>
+    <string name="links_split_undo_changed_here">This map changed since, and Undo would lose that: “%1$s” stays a map of its own.</string>
+    <string name="links_split_undo_changed_there">“%1$s” changed since it became a map of its own, and Undo would lose that.</string>
+    <string name="links_split_map_stays">The ideas are back here, and “%1$s” stays a map of its own too: it changed since.</string>
+</resources>

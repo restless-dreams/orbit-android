@@ -77,6 +77,9 @@ private val HEADING = Regex("""^\s{0,3}#{1,6}\s""")
 /** How many spaces a tab counts for in an outline's indents (web/paste.ts reads them the same). */
 private const val TAB_WIDTH = 4
 
+/** What the page says an XMind workbook is, as it read it ([ImportedFile.format]). */
+private const val XMIND_FORMAT = "xmind"
+
 /** How many times files shared into a new map are put on its idea, the map read again each time, while it changes as they're put there. */
 private const val ATTACHING_TRIES = 3
 
@@ -105,7 +108,10 @@ internal fun importable(scheme: String?, authority: String?, ownAuthority: Strin
  * order it made them), which it doesn't make again when it runs again, and
  * what hears each map it makes, as soon as it's there (`making`), to keep it
  * with the import ([com.hyuchia.orbit.ImportRequests]); a workbook's sheets
- * come in together, so it hears of them together.
+ * come in together, so it hears of them together. The maps it makes are
+ * noted with the import's id (`key`) the moment they're there, so Orbit
+ * stopping before `making` keeps them still finds them made
+ * ([MapRepository.published]).
  */
 class ImportProgress(
     val made: List<String> = emptyList(),
@@ -113,6 +119,9 @@ class ImportProgress(
 
     /** Hears each map made before that goes to the trash after all, as a new map for files that couldn't be put on it does. */
     val unmaking: (String) -> Unit = {},
+
+    /** The import's id, which the maps it makes are noted with as they show up; none for one that isn't kept to be run again. */
+    val key: String? = null,
 ) {
     /** The `index`th map made before, while it's still there (`exists`). */
     internal fun made(index: Int, exists: (String) -> Boolean): String? = made.getOrNull(index)?.takeIf(exists)
@@ -135,6 +144,11 @@ class Importer(
     private val pages: PagePool,
     private val words: Words,
     private val locked: (MapSummary) -> Boolean = { false },
+
+    /** Reads another app's file, named `name`, into maps: on a page of Orbit's; a test's reads them its own way. */
+    private val readOtherApp: suspend (bytes: ByteArray, name: String?) -> ImportedFile = { bytes, name ->
+        pages.work { page -> page.request(ImportedFile.serializer()) { job -> MapCommand.ImportFile(job, Base64.getEncoder().encodeToString(bytes), name) } }
+    },
 ) {
 
     suspend fun importFile(uri: Uri, resolver: ContentResolver, progress: ImportProgress = ImportProgress.NONE): ImportResult {
@@ -142,6 +156,11 @@ class Importer(
         // Orbit's own shared files would give another app a way to read Orbit's private files.
         if (!importable(uri.scheme, uri.authority, "${BuildConfig.APPLICATION_ID}.files")) {
             return ImportResult.Failed(words.string(R.string.common_not_allowed_to_read_that_file))
+        }
+
+        // Maps only a newer Orbit may change take nothing in: the file is refused before a byte of it is read.
+        if (!withContext(Dispatchers.IO) { maps.mayImport() }) {
+            return ImportResult.Failed(words.string(R.string.data_newer_version_keeps_maps))
         }
 
         return try {
@@ -188,7 +207,7 @@ class Importer(
                     return ImportResult.AlreadyHere(bundle, existing, name.ifBlank { null })
                 }
 
-                val id = maps.receive(bundle).also { progress.making(listOf(it)) }
+                val id = maps.receive(bundle, publication = progress.key).also { progress.making(listOf(it)) }
                 return ImportResult.Imported(id, bundle.title, notes = listOfNotNull(leftOutNote(bundle.leftOut)))
             }
 
@@ -310,10 +329,32 @@ class Importer(
      * One that can't join, too big or unreadable, is left out and said; with
      * none that could, there's no map, and nor is there when they can't be
      * put on its idea: it goes to the trash with them, and that's said.
+     *
+     * Another app's map shared alone (an `.opml`, `.xmind` or `.mm` file,
+     * which file managers often share as a file of no particular type)
+     * becomes that map instead, as Open a file makes it; when it can't, the
+     * new map holds the file as any other, and says why it isn't a map.
      */
     suspend fun newMapWithFiles(uris: List<Uri>, resolver: ContentResolver, progress: ImportProgress = ImportProgress.NONE): ImportResult {
         val first = uris.firstOrNull() ?: return ImportResult.Failed(words.string(R.string.data_nothing_to_make_a_map_from))
-        val title = ideaName(withContext(Dispatchers.IO) { displayName(first, resolver) }) ?: words.string(R.string.files_title)
+        val name = withContext(Dispatchers.IO) { displayName(first, resolver) }
+        val type = withContext(Dispatchers.IO) { fromProvider { resolver.getType(first) }.orEmpty() }
+        val otherApp = uris.size == 1 && name != null && OtherApps.formatByName(name, type) != null
+
+        val notMap = if (otherApp) {
+            when (val imported = importFile(first, resolver, progress)) {
+                is ImportResult.Failed -> imported.reason
+                else -> return imported
+            }
+        } else {
+            null
+        }
+
+        return withFiles(uris, resolver, ideaName(name) ?: words.string(R.string.files_title), progress, listOfNotNull(notMap))
+    }
+
+    /** [newMapWithFiles]' map titled `title`, holding the files at `uris`, with `said` first among its notes. */
+    private suspend fun withFiles(uris: List<Uri>, resolver: ContentResolver, title: String, progress: ImportProgress, said: List<String>): ImportResult {
         // Made before Orbit stopped, while its files were copied: they're copied into it again, unless they're in it already.
         val made = importText(title, plain = true, progress = progress) as? ImportResult.Imported ?: return ImportResult.Failed(words.string(R.string.files_unreadable))
 
@@ -355,11 +396,11 @@ class Importer(
                 progress.unmaking(made.id)
                 ImportResult.Failed(why)
             } else {
-                made.copy(notes = notes + why)
+                made.copy(notes = said + notes + why)
             }
         }
 
-        return made.copy(notes = notes)
+        return made.copy(notes = said + notes)
     }
 
     /**
@@ -437,7 +478,7 @@ class Importer(
         }
 
         val id = try {
-            maps.add(markdown, original = text, originalName = fileName).also { progress.making(listOf(it)) }
+            maps.add(markdown, original = text, originalName = fileName, publication = progress.key).also { progress.making(listOf(it)) }
         } catch (failed: IOException) {
             return ImportResult.Failed(failed.message ?: words.string(R.string.common_could_not_keep_that_map))
         }
@@ -466,13 +507,14 @@ class Importer(
      * Maps from another app's file, read by Orbit on a page: one, or one for
      * each sheet of an XMind workbook, with the pictures inside it. An OPML
      * or `.mm` file is kept in the map's history as it came in, as text files
-     * are; a workbook isn't text, so it isn't.
+     * are; a workbook isn't text, so it isn't. Which it is goes by what the
+     * page read in it, whatever its name or type said (`format`), and so does
+     * how big it may be: only a workbook is more than a map's text
+     * ([MAP_TEXT_LIMIT]).
      */
     suspend fun importFromOtherApp(bytes: ByteArray, name: String?, format: OtherFormat, progress: ImportProgress = ImportProgress.NONE): ImportResult {
         val file = try {
-            pages.work { page ->
-                page.request(ImportedFile.serializer()) { job -> MapCommand.ImportFile(job, Base64.getEncoder().encodeToString(bytes), name) }
-            }
+            readOtherApp(bytes, name)
         } catch (unreadable: PageException) {
             return ImportResult.Failed(words.string(R.string.data_could_not_read_that, unreadable.message.orEmpty()))
         }
@@ -483,7 +525,17 @@ class Importer(
             return ImportResult.Failed(words.string(R.string.data_nothing_to_make_a_map_from))
         }
 
-        val original = if (format == OtherFormat.XMind || file.maps.size > 1) null else decodeText(bytes)
+        // Whether it's text to keep goes by what the page found the file holds, which a file named or typed as another
+        // format doesn't change: an outline named `.xmind` is kept as it came, a workbook named `.opml` isn't.
+        val workbook = file.format?.let { it == XMIND_FORMAT } ?: (format == OtherFormat.XMind)
+
+        // Any other file is a map's text, which is no bigger than a map's may be, as for a file named for what it holds: kept
+        // as it came, a longer one would be a version too big for a zip of every map to bring back.
+        if (!workbook && bytes.size > MAP_TEXT_LIMIT) {
+            return ImportResult.Failed(words.string(R.string.data_file_too_big_for_map))
+        }
+
+        val original = if (workbook || file.maps.size > 1) null else decodeText(bytes)
 
         // A workbook's sheets come in together or not at all, so a file that stops partway never leaves some of its maps.
         val ids = try {
@@ -518,9 +570,9 @@ class Importer(
         val made = sheets.map { map -> map.markdown to map.media.mapValues { (_, data) -> Base64.getDecoder().decode(data) } }
 
         val ids = if (made.size == 1) {
-            listOf(maps.add(made.single().first, original = original, pictures = made.single().second, originalName = name))
+            listOf(maps.add(made.single().first, original = original, pictures = made.single().second, originalName = name, publication = progress.key))
         } else {
-            maps.addAll(made)
+            maps.addAll(made, publication = progress.key)
         }
 
         progress.making(ids)

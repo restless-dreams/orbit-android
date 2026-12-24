@@ -8,6 +8,11 @@
         <item quantity="other">Mapas: %1$d</item>
     </plurals>
     <string name="home_deleted_map">Mapa “%1$s” excluído</string>
+    <plurals name="home_deleted_maps">
+        <item quantity="one">Mapas excluídos: %1$d</item>
+        <item quantity="many">Mapas excluídos: %1$d</item>
+        <item quantity="other">Mapas excluídos: %1$d</item>
+    </plurals>
     <string name="home_map_not_deleted">O Orbit não conseguiu excluir “%1$s”. Ele continua nos seus mapas.</string>
     <string name="home_private_map_not_deleted">O Orbit não conseguiu excluir um mapa privado. Ele continua nos seus mapas.</string>
     <string name="home_map_not_restored">O Orbit não conseguiu restaurar “%1$s”. Ele continua na lixeira.</string>

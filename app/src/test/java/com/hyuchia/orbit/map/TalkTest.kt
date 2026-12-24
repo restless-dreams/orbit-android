@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hyuchia.orbit.R
+import com.hyuchia.orbit.data.WriteResult
 import com.hyuchia.orbit.voice.Listening
 import com.hyuchia.orbit.voice.TestRecognizer
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -116,10 +117,19 @@ class TalkTest {
         val events = mutableListOf<MapEvent>()
         var undone = 0
 
-        // The map's side of the talk: its ideas joined one change at a time, and its message once it's over.
-        val spoken = SpokenIdeas(
+        // The map's side of the talk: its ideas joined one change at a time, each saved as the page answers, and its
+        // message once it's over.
+        lateinit var spoken: SpokenIdeas
+        spoken = SpokenIdeas(
             scope = backgroundScope,
-            join = { _, said -> said.size },
+            join = { _, said ->
+                spoken.taken("add") {}?.apply {
+                    saving(0, 1)
+                    heard(0, 1, WriteResult.Written)
+                }
+
+                said.size
+            },
             lastChange = { "# Before" },
             undo = { undone += 1 },
             say = events::add,

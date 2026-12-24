@@ -60,8 +60,21 @@ interface SyncFolder {
     fun describe(name: String): FolderFile? = files().firstOrNull { it.name == name }
 
     /**
+     * A token for a file as it is now, which changes with every write to
+     * it, even one that leaves its time and size as they were (as an app
+     * that sets a file's time back leaves it), and with another file put in
+     * its place; null where the folder can't tell one cheaply, as a cloud
+     * drive's can't. Only a file a token vouches for, or one this device's
+     * Orbit has read since it started, is taken as unchanged by its time
+     * and size.
+     */
+    fun stamp(name: String): String? = null
+
+    /**
      * Writes a file's text, making the file when `create` (the folder may
      * name it differently if the name's taken), and returns it as it is now.
+     * Throws [MapWriteStopped] for a file it made that stopped partway, with
+     * what it left, when the folder can tell.
      */
     fun write(name: String, text: String, create: Boolean): FolderFile
 
@@ -120,6 +133,13 @@ data class FolderFile(val name: String, val modified: Long, val size: Long)
 class MediaWriteStopped(val left: FolderFile?, cause: Throwable) : IOException(cause.message, cause)
 
 /**
+ * A map's file [SyncFolder.write] made that stopped partway (`cause`): what
+ * it left, under the name the folder's app gave it, as its app wouldn't
+ * delete it; null when nothing of it is left.
+ */
+class MapWriteStopped(val left: FolderFile?, cause: Throwable) : IOException(cause.message, cause)
+
+/**
  * A map here, as a sync compares it: its text's [digest], and its file in
  * the folder when it has one. A map whose text can't be read (`readable`
  * false) is left alone, and so is its file. One whose details can't say
@@ -134,6 +154,13 @@ internal data class LocalMap(
     val readable: Boolean = true,
     val untold: Boolean = false,
     val private: Boolean = false,
+
+    /**
+     * Its record names a file its first write was to make ([SyncRecord.beforeItsFile])
+     * that holds another's text: its file is as good as gone, and that one
+     * isn't taken for it.
+     */
+    val notItsFile: Boolean = false,
 )
 
 /**
@@ -329,11 +356,21 @@ internal fun planSync(
     // A map whose text can't be read keeps its file, untouched, and does nothing else.
     linked.filter { (map, _) -> !map.readable }.forEach { (_, record) -> claimed += record.file }
     val readableLinked = linked.filter { (map, _) -> map.readable }
-    val missing = readableLinked.filter { (_, record) -> record.file !in byName }
+    val missing = readableLinked.filter { (map, record) -> map.notItsFile || record.file !in byName }
     val linkedIds = linked.mapTo(HashSet()) { (map, _) -> map.id }
     val unlinked = maps.filterTo(mutableListOf()) { it.id !in linkedIds && it.readable }
 
     for ((map, record) in readableLinked) {
+        if (map.notItsFile) {
+            continue
+        }
+
+        // A private map's first file, not yet seen holding it, may be by another name than its record's, where Orbit stopping
+        // left part of it before the record could follow: a file new to the maps may be it, whatever its record's file holds.
+        if (map.private && record.beforeItsFile) {
+            doubts += PrivateDoubt.Here(map.id)
+        }
+
         val file = byName[record.file] ?: continue
 
         if (file.unreadable) {
@@ -719,7 +756,33 @@ class FolderSync(
     /** The study records as they were last read, by folder, then device and file, with their text: as for [records]. */
     private val studies = mutableMapOf<String, MutableMap<Pair<String, String>, Pair<FolderFile, String>>>()
 
+    /**
+     * The folder's markdown files as this Orbit last read them since it
+     * started, by folder and name: as listed, with their text's [digest].
+     * Where the folder gives no [SyncFolder.stamp], a file's time and size
+     * say it's unchanged only once it has been read so: a change that left
+     * them as they were, made while Orbit wasn't running, is read at its
+     * first sync.
+     */
+    private val seen = ConcurrentHashMap<Pair<String, String>, Pair<FolderFile, String>>()
+
+    /**
+     * The folder's files a sync found changed right before writing over or
+     * deleting them, by folder and name: each is read at the next sync, as
+     * neither [seen] nor a stamp told the change, until it's read.
+     */
+    private val readAgain: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
+
     val state: StateFlow<FolderSyncState> = status.asStateFlow()
+
+    private val finished = MutableStateFlow(0L)
+
+    /**
+     * How many times the maps and the folder were brought in step since Orbit
+     * started, or found there was no folder to bring them in step with: one
+     * more once a sync asked for now is over, whatever came of it.
+     */
+    val syncs: StateFlow<Long> = finished.asStateFlow()
 
     private val requests = Channel<Unit>(Channel.CONFLATED)
 
@@ -732,6 +795,7 @@ class FolderSync(
 
             for (request in requests) {
                 sync()
+                finished.update { it + 1 }
             }
         }
 
@@ -956,6 +1020,9 @@ class FolderSync(
          */
         private val compared = mutableMapOf<String, String>()
 
+        /** Each file's [SyncFolder.stamp] as this sync took it, before reading it, or as it wrote it: what its record keeps. */
+        private val stamps = mutableMapOf<String, String?>()
+
         /** The notes about private maps, among the four above. */
         private val privateNotes = mutableListOf<String>()
 
@@ -1038,6 +1105,8 @@ class FolderSync(
             val summaries = maps.maps.value.orEmpty()
             // Each map's file as the sync begins, to follow it to the one it has after.
             val before = summaries.associate { it.id to it.metadata.sync }
+            // The maps whose details couldn't say then which file is theirs, nor what this device studied (see [study]).
+            val untold = summaries.filter { it.metadata.folderFileUnknown }.mapTo(mutableSetOf()) { it.id }
             val mine = device()
             install = mine?.id
             // A file just as it was when it last matched needn't be read again.
@@ -1065,9 +1134,25 @@ class FolderSync(
                 return RemoteFile(file, null, unreadable = true)
             }
 
+            // The files whose maps changed here since they last matched: each is read before it may be written over, whatever its
+            // time and size say, so a change there that left them as they were is kept rather than lost.
+            val changedHere = summaries.mapNotNullTo(HashSet()) { map -> map.metadata.sync?.takeIf { it.folder == address && it.hash != map.contentKey }?.file }
+
             val files = listing.map { file ->
                 val record = known[file.name]
-                val unchanged = record != null && file.modified != 0L && file.modified == record.modified && file.size == record.size
+                // Taken before the file is read, so that it never says more than the text read: a write landing in between only
+                // means it's read again.
+                val stamp = if (file.size > MAP_TEXT_LIMIT) null else folder.stamp(file.name)
+                stamps[file.name] = stamp
+                val sameTimeAndSize = record != null && file.modified != 0L && file.modified == record.modified && file.size == record.size
+
+                // A time and size alone don't tell a file written again at its size, its time set back as some apps set it: its
+                // stamp does, where the folder gives one; elsewhere, it's read once after Orbit starts, and whenever its map changed.
+                val unchanged = sameTimeAndSize && (address to file.name) !in readAgain && if (stamp != null) {
+                    stamp == record.stamp
+                } else {
+                    seen[address to file.name] == file to record.hash && file.name !in changedHere
+                }
 
                 if (unchanged) {
                     RemoteFile(file, null)
@@ -1076,10 +1161,19 @@ class FolderSync(
                 } else {
                     // One file that can't be read waits for the next sync; the others go on.
                     try {
-                        RemoteFile(file, folder.read(file.name))
+                        RemoteFile(file, folder.read(file.name)).also { read ->
+                            read.hash?.let { seen[address to file.name] = file to it }
+                            readAgain -= address to file.name
+                        }
                     } catch (arriving: StillArriving) {
                         // Still being written, it waits, unless it has stayed as it is a while: then that's how it is.
-                        if (settled(file.name, arriving.text)) RemoteFile(file, arriving.text) else RemoteFile(file, null, unreadable = true)
+                        if (settled(file.name, arriving.text)) {
+                            seen[address to file.name] = file to digest(arriving.text)
+                            readAgain -= address to file.name
+                            RemoteFile(file, arriving.text)
+                        } else {
+                            RemoteFile(file, null, unreadable = true)
+                        }
                     } catch (large: TooLargeForAMap) {
                         // Listed smaller, or at a size the folder can't tell: only what a map holds was read of it.
                         tooLarge(file)
@@ -1101,8 +1195,32 @@ class FolderSync(
                 (file.hash ?: known[file.name]?.hash)?.let { compared[file.name] = it }
             }
 
+            // A map's first write whose name another's file took just before it was made (another device's, arriving after the
+            // listing) may have left its record on that file, as Orbit stopped: holding neither nothing nor the whole of this write,
+            // it isn't the map's, and is never written over. The map gets a file of its own.
+            val notTheirs = mutableSetOf<String>()
+
+            for (summary in summaries.filterNot { it.unreadable }) {
+                val record = summary.metadata.sync?.takeIf { it.folder == address && it.beforeItsFile } ?: continue
+                val text = files.firstOrNull { it.name == record.file }?.text ?: continue
+                // The start of the map isn't enough: another device's file may start as it does.
+                val own = text.isEmpty() || digest(text) == record.writing
+
+                if (!own) {
+                    notTheirs += summary.id
+                }
+            }
+
             val local = summaries.map {
-                LocalMap(it.id, it.contentKey, it.metadata.sync, readable = !it.unreadable, untold = it.metadata.folderFileUnknown, private = it.metadata.isPrivate)
+                LocalMap(
+                    it.id,
+                    it.contentKey,
+                    it.metadata.sync,
+                    readable = !it.unreadable,
+                    untold = it.metadata.folderFileUnknown,
+                    private = it.metadata.isPrivate,
+                    notItsFile = it.id in notTheirs,
+                )
             }
 
             val steps = planSync(address, local, files, deleted, maps.onScreen(), System.currentTimeMillis(), install)
@@ -1155,7 +1273,7 @@ class FolderSync(
             val problem = problems.takeIf { it.isNotEmpty() }?.joinToString(" ", postfix = " " + words.string(R.string.data_folder_tries_again))
 
             if (mine != null) {
-                study(mine.id, before)
+                study(mine.id, before, untold)
             }
 
             // Files that left the folder, or stopped looking cut short, no longer wait.
@@ -1185,9 +1303,14 @@ class FolderSync(
          * go to its own records, which follow the maps' files as they're
          * renamed and go once their maps do. Records that can't be read or
          * written change nothing about the sync: study just goes on as it
-         * was, and a later sync tries again.
+         * was, and a later sync tries again. While a map's details can't say
+         * which file is its, nor what this device studied, as when they
+         * can't be read (`untold` as the sync began), none of this device's
+         * records go; and once its details say the file again, mended, the
+         * map takes this device's answers back from its record, as a map
+         * that comes in from a file with one of this device's records does.
          */
-        private suspend fun study(me: String, before: Map<String, SyncRecord?>) {
+        private suspend fun study(me: String, before: Map<String, SyncRecord?>, untold: Set<String>) {
             try {
                 val listing = folder.studyRecords().filterKeys { DEVICE_ID.matches(it) }
                 val known = studies.getOrPut(address) { mutableMapOf() }
@@ -1242,6 +1365,9 @@ class FolderSync(
                 }.keys
 
                 val written = mutableSetOf<String>()
+                // A map whose details can't be read, damaged or just now, doesn't say which file is its, nor what it studied: this
+                // device's records stay as they are until they can, rather than one of them go as no map's.
+                val unsure = untold.isNotEmpty() || maps.maps.value.orEmpty().any { it.metadata.folderFileUnknown }
 
                 for (map in maps.maps.value.orEmpty()) {
                     val record = map.metadata.sync?.takeIf { it.folder == address } ?: continue
@@ -1257,6 +1383,17 @@ class FolderSync(
                     val renamedFrom = previous?.takeIf { it.folder == address && it.file != record.file }?.file
                     val file = FolderStudy.recordName(record.file)
                     val earlier = renamedFrom?.let(FolderStudy::recordName)
+
+                    // Details mended this sync, after they couldn't be read, or, in a sync that began with some that couldn't be,
+                    // a map that came in from a file this device studied (the file of a map whose details couldn't say it was
+                    // theirs, written to a new one as it had changed): what this device studied is in its own record.
+                    if ((map.id in untold || untold.isNotEmpty() && map.id !in before) && answers.isEmpty() && me !in unread) {
+                        ownRecords[file]?.cards?.takeIf { it.isNotEmpty() }?.let { cards ->
+                            maps.saveStudy(map.id, cards)
+                            answers = cards
+                        }
+                    }
+
                     val remembered = listOfNotNull(earlier, file).flatMap { ownRecords[it]?.was.orEmpty() }
                     val found = FolderStudy.elsewhere(record.file, me, records, names, listOfNotNull(renamedFrom) + remembered)
                     val elsewhere = found.filterKeys { it !in unread } + map.metadata.studyElsewhere.orEmpty().filterKeys { it in unread }
@@ -1265,9 +1402,16 @@ class FolderSync(
                         maps.saveStudyElsewhere(map.id, elsewhere)
                     }
 
-                    if (answers.isNotEmpty() && me !in unread && file !in newer) {
-                        val kept = (own[file] ?: earlier?.takeIf { it !in newer }?.let(own::get))?.let(FolderStudy::fields)
-                        val text = FolderStudy.encode(FolderStudy.record(record.file, answers, renamedFrom, remembered), kept)
+                    // Answers kept in a shape this version can't read leave the map's record as it is: neither written with
+                    // none, nor deleted.
+                    if (map.metadata.studyUnknown) {
+                        written += listOfNotNull(file, earlier)
+                    } else if (answers.isNotEmpty() && me !in unread && file !in newer) {
+                        val keptIn = own[file]?.let { file } ?: earlier?.takeIf { it !in newer && it in own }
+                        val kept = keptIn?.let(own::get)?.let(FolderStudy::fields)
+                        // Each card keeps what a newer Orbit wrote about it in that record, until it's answered here again.
+                        val cards = FolderStudy.keepingNewer(answers, keptIn?.let(ownRecords::get))
+                        val text = FolderStudy.encode(FolderStudy.record(record.file, cards, renamedFrom, remembered), kept)
 
                         if (text != own[file]) {
                             folder.writeStudyRecord(me, file, text)
@@ -1279,7 +1423,7 @@ class FolderSync(
                 }
 
                 // This device's records of maps no longer in the folder, or of files they had before, go: not a newer Orbit's.
-                for (file in if (me in unread) emptySet() else own.keys - written - newer) {
+                for (file in if (me in unread || unsure) emptySet() else own.keys - written - newer) {
                     folder.deleteStudyRecord(me, file)
                     known -= me to file
                 }
@@ -1337,9 +1481,17 @@ class FolderSync(
             }
         }
 
-        /** The maps kept in this folder, by title, with the sizes of the pictures, videos and sounds each points at. */
-        private fun folderMaps(): List<Pair<String, List<Long>>> =
-            maps.maps.value.orEmpty().filter { it.metadata.sync?.folder == address && !it.unreadable }.map { it.title to maps.mediaFileSizes(it.id) }
+        /**
+         * The maps kept in this folder, by title, with the sizes of the
+         * pictures, videos and sounds each points at: those it has here, and
+         * those that haven't arrived here, at the size the folder lists them.
+         */
+        private fun folderMaps(): List<Pair<String, List<Long>>> {
+            val kept = maps.maps.value.orEmpty().filter { it.metadata.sync?.folder == address && !it.unreadable }
+            val listed = if (kept.any { it.missingMedia.isNotEmpty() }) runCatching { pictures }.getOrDefault(emptyMap()) else emptyMap()
+
+            return kept.map { map -> map.title to maps.mediaFileSizes(map.id) + map.missingMedia.mapNotNull { name -> listed[name]?.size?.takeIf { it >= 0 } } }
+        }
 
         private suspend fun perform(step: SyncStep) {
             when (step) {
@@ -1443,8 +1595,8 @@ class FolderSync(
                 is SyncStep.DeleteFile -> {
                     // Deleted only while it holds the very text compared: changed since, by another device say, it stays, and so
                     // does its deletion, for the next sync to compare it again (it then comes back as a map).
-                    if (!stillAsCompared(step.file, always = true)) {
-                        waiting += step.file
+                    if (!stillAsCompared(step.file)) {
+                        changedSinceCompared(step.file)
                         return
                     }
 
@@ -1527,6 +1679,9 @@ class FolderSync(
          * its title (or `named`), and reads it back: the map's record only
          * says they match once the folder holds the text.
          */
+        /** The record of a map's first file, `name`, that the folder's app made, while `markdown` is written to it: no longer [SyncRecord.beforeItsFile]. */
+        private fun madeRecord(name: String, markdown: String) = SyncRecord(address, name, digest(""), size = 0, writing = digest(markdown), install = install)
+
         private suspend fun write(id: String, file: String?, named: String? = null) {
             if (!maps.exists(id)) {
                 return
@@ -1537,26 +1692,48 @@ class FolderSync(
 
             // A file that changed since this sync compared it isn't written over: the next sync compares it again.
             if (file != null && !stillAsCompared(file)) {
-                waiting += file
+                changedSinceCompared(file)
                 return
             }
 
-            // Until the file is seen to hold the text, its record says it's being written (see [SyncRecord.writing]).
-            maps.summary(id)?.metadata?.sync?.takeIf { it.folder == address && it.file == name }?.let { record ->
-                maps.setSyncRecord(id, record.copy(writing = digest(markdown)))
+            // Until the file is seen to hold the text, its record says it's being written (see [SyncRecord.writing]). A file this
+            // write makes has the map's record before it's even there, by the name it's made by ([SyncRecord.beforeItsFile]), and
+            // once the folder's app says it made it, by the name it gave it: whatever stops the write then (the folder's app failing
+            // partway and keeping what it took), what it leaves is this device's own write cut short, never a map of its own. Before
+            // that (Orbit stopping as it was made), a file by that name holding more than nothing or the whole map may be another's.
+            if (file == null) {
+                maps.setSyncRecord(id, SyncRecord(address, name, digest(""), writing = digest(markdown), install = install))
+            } else {
+                maps.summary(id)?.metadata?.sync?.takeIf { it.folder == address && it.file == name }?.let { record ->
+                    maps.setSyncRecord(id, record.copy(writing = digest(markdown)))
+                }
             }
 
-            var written = folder.write(name, markdown, create = file == null)
+            var written = try {
+                folder.write(name, markdown, create = file == null)
+            } catch (stopped: MapWriteStopped) {
+                // What it left, by whichever name the folder's app gave it (another's file may have taken the one asked for just
+                // before), is this write's: the record follows it there, as a file made, and never stays on that other file.
+                val left = stopped.left
+
+                if (file == null && left != null) {
+                    names += left.name
+                    maps.setSyncRecord(id, madeRecord(left.name, markdown))
+                }
+
+                throw stopped
+            }
+
             names += written.name
             listed[written.name] = written
 
-            // A file this write made is the map's from the moment it's there, empty as it was made: until it's seen to hold the
-            // text whole, its record says it's being written, so a later sync takes it for this device's own write, should
-            // reading it back fail, rather than for a map of its own.
+            // Made, maybe by another name: the record follows it there.
             if (file == null) {
-                maps.setSyncRecord(id, SyncRecord(address, written.name, digest(""), writing = digest(markdown), install = install))
+                maps.setSyncRecord(id, madeRecord(written.name, markdown))
             }
 
+            // Taken before it's read back, as before any read (see [stamps]).
+            var stamp = folder.stamp(written.name)
             val back = readBack(written.name)
 
             if (back != markdown) {
@@ -1569,6 +1746,7 @@ class FolderSync(
 
                 written = folder.write(written.name, markdown, create = false)
                 listed[written.name] = written
+                stamp = folder.stamp(written.name)
                 val again = readBack(written.name)
 
                 if (again != markdown) {
@@ -1582,6 +1760,8 @@ class FolderSync(
             }
 
             compared[written.name] = digest(markdown)
+            stamps[written.name] = stamp
+            seen[address to written.name] = written to digest(markdown)
             maps.setSyncRecord(id, record(written, digest(markdown)))
 
             // Every Orbit reads the first format: a map written for a later one, a device here that reads only earlier ones can
@@ -1590,6 +1770,27 @@ class FolderSync(
 
             if (format > 1 && FolderRoster.leftBehind(others, format).isNotEmpty()) {
                 maps.summary(id)?.title?.let { note(newer, it, isPrivate(id)) }
+            }
+        }
+
+        /**
+         * The folder's `name`, found changed right before it was to be
+         * written over or deleted, waits, and is read at the next sync: what
+         * said it was unchanged, its stamp kept in a record or this Orbit
+         * having read it, says so no more.
+         */
+        private suspend fun changedSinceCompared(name: String) {
+            waiting += name
+            seen -= address to name
+            readAgain += address to name
+
+            for (map in maps.maps.value.orEmpty()) {
+                val record = map.metadata.sync?.takeIf { it.folder == address && it.file == name && it.stamp != null } ?: continue
+                maps.setSyncRecord(map.id, record.copy(stamp = null))
+            }
+
+            for (deletion in deletions.filter { it.folder == address && it.file == name && it.stamp != null }) {
+                maps.forgetFolderDeletionStamp(deletion)
             }
         }
 
@@ -1604,14 +1805,15 @@ class FolderSync(
          * Whether the folder's `name` still holds the text this sync compared
          * it as ([compared]), checked right before it's written over or
          * deleted: its time and size as listed, or as this sync wrote it, and
-         * where the folder can't tell a file's time, or `always` (as before a
-         * deletion), the text itself. One gone, or that can't be read whole
-         * now, has changed. Android's storage access can't write or delete a
-         * file only while it's unchanged, so a change that lands between this
+         * the text itself, read again, since a change can leave a file's time
+         * and size as they were. One gone, or that can't be read now, has
+         * changed; one that still looks cut short ([StillArriving]) is
+         * compared as it is, as it was taken. Android's storage access can't write or delete a file
+         * only while it's unchanged, so a change that lands between this
          * check and the write or deletion right after it is the one still
          * lost (see `docs/architecture/files-and-upgrades.md`).
          */
-        private fun stillAsCompared(name: String, always: Boolean = false): Boolean {
+        private fun stillAsCompared(name: String): Boolean {
             val before = listed[name] ?: return false
             val expected = compared[name] ?: return false
             val now = folder.describe(name) ?: return false
@@ -1620,12 +1822,12 @@ class FolderSync(
                 return false
             }
 
-            if (now.modified != 0L && !always) {
-                return true
-            }
-
+            // One that still looks cut short, as a file that stays cut partway through a character does, is compared as it
+            // was taken: as it is.
             val text = try {
                 folder.read(name)
+            } catch (arriving: StillArriving) {
+                arriving.text
             } catch (changed: IOException) {
                 return false
             }
@@ -1956,7 +2158,7 @@ class FolderSync(
             return map?.metadata?.cover?.let { maps.coverOfCopy(it, R.string.data_changed_elsewhere_title) }
         }
 
-        private fun record(file: FolderFile, hash: String) = SyncRecord(address, file.name, hash, file.modified, file.size, install = install)
+        private fun record(file: FolderFile, hash: String) = SyncRecord(address, file.name, hash, file.modified, file.size, install = install, stamp = stamps[file.name])
     }
 }
 

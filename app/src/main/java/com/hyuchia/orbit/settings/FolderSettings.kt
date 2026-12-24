@@ -23,7 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,6 +48,7 @@ import com.hyuchia.orbit.privacy.coverTitle
 import com.hyuchia.orbit.rememberWords
 import com.hyuchia.orbit.theme.LocalAppSettings
 import com.hyuchia.orbit.ui.Hint
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -66,16 +66,18 @@ internal fun FolderSettings() {
     val container = context.container
     val folderSync = container.folderSync
     val sync by folderSync.state.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     var pickProblem by remember { mutableStateOf<String?>(null) }
     val choose = rememberFolderChooser { pickProblem = it }
 
     fun stop() {
         val folder = sync.folder ?: return
+        pickProblem = null
 
-        scope.launch {
-            container.settings.update { it.copy(syncFolder = null) }
-            DocumentFolder.releaseAccess(context.contentResolver, folder)
+        // However soon Settings closes after it.
+        container.applicationScope.launch(Dispatchers.Main) {
+            if (!changeFolder(container.settings, folder, null) { DocumentFolder.releaseAccess(context.contentResolver, it) }) {
+                pickProblem = resources.getString(R.string.data_could_not_save_change)
+            }
         }
     }
 

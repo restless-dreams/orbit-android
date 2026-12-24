@@ -146,7 +146,7 @@ private class QuietPage : MapPage {
 private class QuietApp(override val words: Words) : MapApp {
     override val privateLock = PrivateLock(clock = { 0L })
     override val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    override val studyWrites = StudyWrites(applicationScope, { _, _ -> error("Nothing is studied in these tests") })
+    override val studyWrites = StudyWrites(applicationScope, { _, _, _ -> error("Nothing is studied in these tests") })
     override val deletedMaps = Channel<TrashedMap>(Channel.CONFLATED)
     override val ideaToShow = MutableStateFlow<IdeaToShow?>(null)
 

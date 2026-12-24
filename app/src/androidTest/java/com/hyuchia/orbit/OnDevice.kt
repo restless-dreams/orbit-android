@@ -2,11 +2,13 @@ package com.hyuchia.orbit
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityWindowInfo
 import android.webkit.WebView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -160,7 +162,9 @@ internal object OnDevice {
 
     /**
      * Types a new idea under `idea`, in the middle of the map, as people do: the + in its orbit opens a planet to type
-     * in, and the words go in as a keyboard's keys. The planet stays open, with the words in it.
+     * in, and the words go in as a keyboard's keys. The planet stays open, with the words in it. They go through the
+     * keyboard app, which corrects a word its dictionary doesn't have as a space or Enter follows it ("Sintra" became
+     * "Sinatra"): `words` are ones it has.
      */
     fun typeAnIdea(page: WebView, idea: String, words: String) {
         tapOnPage(page, "Add an idea to $idea")
@@ -169,20 +173,41 @@ internal object OnDevice {
         eventually("$words in the new planet") { onPage(page, "document.activeElement?.value ?? null") == JSONObject.quote(words) }
     }
 
+    /** Whether the keyboard is on screen. */
+    private fun keyboardShows(): Boolean =
+        InstrumentationRegistry.getInstrumentation().getUiAutomation(Configurator.getInstance().uiAutomationFlags).windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+
+    /**
+     * Forgets the nodes the tests have read, so the next search reads the screen as it is. Compose tells of its
+     * changes only when a screen reader or another accessibility service is on, which UiAutomator isn't: until then
+     * UiAutomator goes on finding a node Orbit has replaced, whose every reading fails. Android 14 and later can be
+     * asked to forget, as the journeys do.
+     */
+    fun forgetWhatWasSeen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            InstrumentationRegistry.getInstrumentation().getUiAutomation(Configurator.getInstance().uiAutomationFlags).clearCache()
+        }
+    }
+
     /**
      * Adds an idea to `idea`, in the middle of the map, as people do: typed in a new planet ([typeAnIdea]), then
-     * Enter adds it, and opens the next one. Escape hides the keyboard, then closes that one.
+     * Enter adds it, and opens the next one (unless the field lost the focus meanwhile, which adds it and closes the
+     * field). Escape hides the keyboard, if it's up, and once it's gone, closes the next one: each Escape waits for
+     * what it does.
      */
     fun addIdeaOnTheMap(page: WebView, idea: String, words: String) {
         typeAnIdea(page, idea, words)
         screen.pressEnter()
         eventually("$words on the map") { mapHolds(page, words) }
+        eventually("the field to let go of $words") { onPage(page, "document.activeElement?.value ?? null") != JSONObject.quote(words) }
 
-        repeat(3) {
-            if (typing(page)) {
-                screen.pressKeyCode(KeyEvent.KEYCODE_ESCAPE)
-                Thread.sleep(500)
-            }
+        if (keyboardShows()) {
+            screen.pressKeyCode(KeyEvent.KEYCODE_ESCAPE)
+            eventually("the keyboard to go") { !keyboardShows() }
+        }
+
+        if (typing(page)) {
+            screen.pressKeyCode(KeyEvent.KEYCODE_ESCAPE)
         }
 
         eventually("the field for the next idea closed") { !typing(page) }

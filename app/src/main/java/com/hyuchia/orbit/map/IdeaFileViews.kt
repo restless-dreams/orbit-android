@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyuchia.orbit.Logs
 import com.hyuchia.orbit.R
-import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.AsTheyAreFiles
 import com.hyuchia.orbit.data.FileChanged
 import com.hyuchia.orbit.data.FileStamp
@@ -63,16 +62,14 @@ import com.hyuchia.orbit.page.MapNode
 import com.hyuchia.orbit.privacy.WhenPrivateMapsLock
 import com.hyuchia.orbit.ui.AskedAgain
 import com.hyuchia.orbit.ui.EscapeCloses
+import com.hyuchia.orbit.ui.Opened
 import com.hyuchia.orbit.ui.fileFacts
 import com.hyuchia.orbit.ui.fileKind
 import com.hyuchia.orbit.ui.fileKindName
 import com.hyuchia.orbit.ui.fileName
 import com.hyuchia.orbit.ui.fileOpenType
-import com.hyuchia.orbit.ui.forgetExport
-import com.hyuchia.orbit.ui.makeExport
-import com.hyuchia.orbit.ui.openFile
+import com.hyuchia.orbit.ui.openMapExport
 import com.hyuchia.orbit.ui.rememberDefaultButton
-import com.hyuchia.orbit.ui.sharedFileUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -332,34 +329,26 @@ class FileOpening internal constructor(private val context: Context, private val
     /** The idea's file here, as every way out of the phone reads it: only one in the map's media folder itself, never one a link there leads to. It reads the storage. */
     private fun local(file: MapFile): File? = model.ideaFile(file.src)?.let { mapMediaFile(model.folder(), it.name) }
 
-    /** Hands another app a copy of `local` as `outgoing` makes it, clean or as it is, under the name people know it by. */
+    /**
+     * Hands another app a copy of `local` as `outgoing` makes it, clean or
+     * as it is, under the name people know it by, as every way out opens a
+     * map's file in another app ([openMapExport]): a private map that locked
+     * while its copy was made opens nothing, and a copy no app opens goes.
+     */
     private suspend fun openCopy(file: MapFile, local: File, outgoing: OutgoingFile) {
         val opened = try {
-            val copy = makeExport(context, copyName(file, local)) { output ->
+            openMapExport(context, model.id, copyName(file, local), fileOpenType(file)) { output ->
                 // Not begun on a storage without room for all of it, and some to spare.
                 invoke(outgoing.size)
                 outgoing.writeTo(output)
-                true
-            } ?: return
-
-            // A private map that locked while its copy was made opens nothing.
-            if (context.container.privateMaps.hidesNow(model.id)) {
-                forgetExport(copy)
-                return
             }
-
-            if (model.isPrivate()) {
-                context.container.privateCopies.keep(copy)
-            }
-
-            sharedFileUri(context, copy)?.let { openFile(context, it, fileOpenType(file)) } ?: false
         } catch (failed: IOException) {
             Logs.warn("OrbitFiles", "Couldn't open an idea's file in another app", failed)
             model.say(ShownText.Resource(R.string.files_open_failed))
             return
         }
 
-        if (!opened) {
+        if (opened == Opened.NoApp) {
             model.say(ShownText.Resource(R.string.files_no_app, listOf(fileKindName(file, context))))
         }
     }

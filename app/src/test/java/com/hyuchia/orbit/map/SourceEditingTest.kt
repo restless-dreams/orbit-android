@@ -30,6 +30,9 @@ class SourceEditingTest {
     /** What was kept in the map's history: text typed on the map as it was before a change made outside the editor. */
     private val setAside = mutableListOf<String>()
 
+    /** What was kept in the map's history as it was typed, Orbit unable to make a map of it as the editor closed. */
+    private val unread = mutableListOf<String>()
+
     /** While true, conversions wait in `waiting` until each is let through. */
     private var holding = false
 
@@ -61,6 +64,7 @@ class SourceEditingTest {
             convert = ::convert,
             keep = { kept += it },
             keepAside = { setAside += it },
+            keepUnread = { unread += it },
         )
 
     private val source: SourceState get() = ui.value.source!!
@@ -112,6 +116,74 @@ class SourceEditingTest {
         assertTrue(canEditText(null))
         // A map from a newer Orbit, in the trash, or kept by a newer Orbit shows its text without editing it.
         assertEquals(listOf(ReadOnly.Unreadable), ReadOnly.entries.filter(::canEditText))
+    }
+
+    @Test
+    fun typingAsTheMapGoesToTheTrashIsKeptInItsHistory() = runTest {
+        val editing = editing
+
+        // Markdown typed, its pause over once the map went to the trash elsewhere: not saved, kept aside as typed.
+        editing.edit("$trip\n- Tram")
+        ui.update { it.copy(readOnly = ReadOnly.Deleted) }
+        advanceTimeBy(300)
+        assertTrue(kept.isEmpty())
+        assertEquals(listOf("$trip\n- Tram"), setAside)
+    }
+
+    @Test
+    fun yamlConvertingAsTheMapGoesToTheTrashIsKeptInItsHistory() = runTest {
+        inYaml()
+        val editing = editing
+        holding = true
+
+        // YAML typed, its conversion slow, and the map gone to the trash elsewhere before it lands: kept aside as markdown.
+        editing.edit("$YAML$trip\n- Tram")
+        advanceTimeBy(300)
+        ui.update { it.copy(readOnly = ReadOnly.Deleted) }
+        waiting.single().complete(Unit)
+        runCurrent()
+        assertTrue(kept.isEmpty())
+        assertEquals(listOf("$trip\n- Tram"), setAside)
+
+        // YAML Orbit can't read all of, typed as the map went, is kept as it was typed.
+        editing.edit("$YAML$trip\n- broken")
+        advanceTimeBy(300)
+        waiting.last().complete(Unit)
+        runCurrent()
+        assertEquals(listOf("$trip\n- Tram", "$YAML$trip\n- broken"), setAside)
+    }
+
+    @Test
+    fun `YAML Orbit can't read waits for more typing, and goes into the history as typed, once, as the editor closes`() = runTest {
+        inYaml()
+        val editing = editing
+
+        // Its pause over, it isn't saved, nor kept.
+        editing.edit("$YAML$trip\n- broken")
+        advanceTimeBy(300)
+        assertTrue(kept.isEmpty() && setAside.isEmpty() && unread.isEmpty())
+
+        // Closed, it's kept as it was typed, before the editor's done, and only once.
+        var closedWith: List<String>? = null
+        editing.close { closedWith = unread.toList() }
+        runCurrent()
+        assertEquals(listOf("$YAML$trip\n- broken"), closedWith)
+        editing.flush(last = true)
+        assertEquals(listOf("$YAML$trip\n- broken"), unread)
+        assertTrue(kept.isEmpty() && setAside.isEmpty())
+    }
+
+    @Test
+    fun `YAML Orbit couldn't read is saved once typing more makes it readable`() = runTest {
+        inYaml()
+        val editing = editing
+        editing.edit("$YAML$trip\n- broken")
+        advanceTimeBy(300)
+        editing.edit("$YAML$trip\n- Tram")
+        editing.close {}
+        runCurrent()
+        assertEquals(listOf("$trip\n- Tram"), kept)
+        assertTrue(unread.isEmpty() && setAside.isEmpty())
     }
 
     @Test
@@ -168,7 +240,7 @@ class SourceEditingTest {
     fun aFlushSavesYamlStillConvertingOnceTheScreensWorkHasStopped() = runTest {
         inYaml()
         val screen = CoroutineScope(StandardTestDispatcher(testScheduler))
-        val editing = SourceEditing(screen, ui, draw = { drawn += it }, convert = ::convert, keep = { kept += it }, keepAside = { setAside += it })
+        val editing = SourceEditing(screen, ui, draw = { drawn += it }, convert = ::convert, keep = { kept += it }, keepAside = { setAside += it }, keepUnread = { unread += it })
         holding = true
         editing.edit("$YAML$trip\n- Tram")
         advanceTimeBy(300)

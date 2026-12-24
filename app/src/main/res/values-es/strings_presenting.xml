@@ -47,6 +47,8 @@
     <string name="present_this_idea">Esta idea</string>
 
     <string name="present_connect_to_the_wifi">Conecta este dispositivo a la red Wi-Fi de la sala, o activa su hotspot y conecta la laptop a él; luego vuelve aquí.</string>
+    <!-- On a network that gives this device no address to type, as a Wi-Fi with IPv6 alone. -->
+    <string name="present_no_address_here">En esta red, este dispositivo no tiene una dirección que otros puedan escribir, como en una red Wi-Fi solo con IPv6. Activa su hotspot y conecta la laptop a él; luego vuelve aquí.</string>
     <string name="present_open_in_a_browser">En una laptop, el navegador de una TV o los teléfonos de la sala, con la misma red Wi-Fi, abre:</string>
     <string name="present_qr_code_for_address">Código QR de esta dirección</string>
     <string name="present_lockout">Un dispositivo escribió demasiados códigos incorrectos, así que debe esperar antes de volver a intentarlo. Si no fue nadie de la sala, deja de mostrar y vuelve a mostrar para tener un código nuevo.</string>

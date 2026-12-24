@@ -231,6 +231,20 @@ class PresentationScreenTest {
     }
 
     @Test
+    fun `the down and up arrows step on and back, as the right and left ones do`() {
+        present()
+
+        press(Key.DirectionDown)
+        assertEquals(1, presentation.index)
+        press(Key.DirectionUp)
+        assertEquals(0, presentation.index)
+        press(Key.DirectionRight)
+        assertEquals(1, presentation.index)
+        press(Key.DirectionLeft)
+        assertEquals(0, presentation.index)
+    }
+
+    @Test
     fun `the controls stay while one of them has the focus`() {
         present()
         press(Key.Tab)
@@ -293,7 +307,7 @@ private class PresentingApp(override val words: Words) : MapApp {
 
     override val privateLock = PrivateLock(clock = { 0L })
     override val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    override val studyWrites = StudyWrites(applicationScope, { _, _ -> error("Nothing is studied in these tests") })
+    override val studyWrites = StudyWrites(applicationScope, { _, _, _ -> error("Nothing is studied in these tests") })
     override val deletedMaps = Channel<TrashedMap>(Channel.CONFLATED)
     override val ideaToShow = MutableStateFlow<IdeaToShow?>(null)
 

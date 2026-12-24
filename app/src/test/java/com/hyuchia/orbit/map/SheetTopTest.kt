@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.hyuchia.orbit.waitRunningMainUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -49,7 +50,7 @@ class SheetTopTest {
             }
         }
 
-        compose.waitUntil(timeoutMillis = 10_000) { top != null }
+        compose.waitRunningMainUntil(timeoutMillis = 10_000) { top != null }
     }
 
     @Test

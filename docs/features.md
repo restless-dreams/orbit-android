@@ -12,4 +12,5 @@ The website shows the highlights, with pictures: https://orbit.hyuchia.com/andro
 - [Between your devices](features/between-your-devices.md)
 - [Without opening a map](features/without-opening-a-map.md)
 - [Everywhere](features/everywhere.md)
+- [Bring your own AI](features/assistant.md)
 - [Your maps are safe](features/your-maps-are-safe.md), [What's next](features/your-maps-are-safe.md#whats-next)

@@ -75,9 +75,9 @@ class MapPageTest {
         mapDrawn(page, TITLE)
         assertTrue(mapHolds(page, "Alfama"))
 
-        addIdeaOnTheMap(page, TITLE, "Pasteis de nata")
+        addIdeaOnTheMap(page, TITLE, "Custard tarts")
 
-        eventually("the idea saved to the map's file") { "Pasteis de nata" in mapText(id) }
+        eventually("the idea saved to the map's file") { "Custard tarts" in mapText(id) }
         // Saved as Orbit writes it: the map as it was, and the idea under its top idea.
         assertTrue(mapText(id).startsWith("# $TITLE"))
         assertTrue("Alfama" in mapText(id))
@@ -88,7 +88,7 @@ class MapPageTest {
         val opened = openMap(id).also { scenario = it }
         val page = opened.mapPage()
         mapDrawn(page, TITLE)
-        typeAnIdea(page, TITLE, "Pasteis de nata")
+        typeAnIdea(page, TITLE, "Custard tarts")
 
         // A version a newer Orbit wrote arrives as the idea is typed, as the synced folder or another screen brings it.
         val newer = "---\nschemaVersion: 999\n---\n# $TITLE\n\n## Alfama\n\n## Belem\n"
@@ -97,7 +97,7 @@ class MapPageTest {
         // The version shows, only to look at; what was typed is in the map's history, as a message says.
         eventually("the newer version on the map") { mapHolds(page, "Belem") }
         shows("This map changed elsewhere, so your last change is in its history.")
-        eventually("what was typed in the map's history") { inHistory("Pasteis de nata") }
+        eventually("what was typed in the map's history") { inHistory("Custard tarts") }
         assertEquals(newer, mapText(id))
         // The map before the change could be undone to, but a map only to look at offers no Undo: its button is off.
         assertFalse(waitFor("Undo in the top bar") { screen.findObject(By.clickable(true).hasChild(By.desc("Undo"))) }.isEnabled)
@@ -130,8 +130,8 @@ class MapPageTest {
         val opened = openMap(id).also { scenario = it }
         val page = opened.mapPage()
         mapDrawn(page, TITLE)
-        addIdeaOnTheMap(page, TITLE, "Belem tower")
-        eventually("the idea saved") { "Belem tower" in mapText(id) }
+        addIdeaOnTheMap(page, TITLE, "River tower")
+        eventually("the idea saved") { "River tower" in mapText(id) }
         val saved = mapText(id)
 
         // Android stops the pages' process to free memory, as it may while Orbit is in the background.
@@ -143,12 +143,12 @@ class MapPageTest {
 
         val again = opened.mapPage(before = page)
         mapDrawn(again, TITLE)
-        assertTrue(mapHolds(again, "Belem tower"))
+        assertTrue(mapHolds(again, "River tower"))
         assertEquals(saved, mapText(id))
 
         // The new page edits and saves as the first did.
-        addIdeaOnTheMap(again, TITLE, "Sintra")
-        eventually("the idea saved on the new page") { "Sintra" in mapText(id) }
+        addIdeaOnTheMap(again, TITLE, "Palace gardens")
+        eventually("the idea saved on the new page") { "Palace gardens" in mapText(id) }
 
         // Orbit itself lived on: its process is the test's, and it's still here.
         assertTrue(screen.executeShellCommand("pidof ${context.packageName}").isNotBlank())

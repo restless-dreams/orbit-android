@@ -518,4 +518,18 @@ class MapTextTest {
             assertEquals(case.getValue("why").jsonPrimitive.content, case.getValue("shortened").jsonPrimitive.content, shortened)
         }
     }
+
+    @Test
+    fun `an idea's words to search come with its place, and its note's lines without markup or code`() {
+        val markdown = "# Trip\n\n## Flights\nWindow **seat**, please.\n> Quoted line\n\n```\ncode\n```\n\n### Outbound <!-- orbit status: todo -->\n- Bags\n"
+        val ideas = MapText.searchable(markdown)
+
+        assertEquals(listOf("Trip", "Flights", "Outbound", "Bags"), ideas.map { it.name })
+        assertEquals(listOf(emptyList(), listOf(0), listOf(0, 0), listOf(0, 0, 0)), ideas.map { it.path })
+        assertEquals(listOf("Window seat, please.", "Quoted line", "code"), ideas[1].note)
+
+        val yaml = MapText.searchable("title: Plan\nnodes:\n  - text: Plan\n    children:\n      - text: Budget\n        note: Rent and food\n")
+        assertEquals(listOf("Plan", "Budget"), yaml.map { it.name })
+        assertEquals(listOf("Rent and food"), yaml[1].note)
+    }
 }

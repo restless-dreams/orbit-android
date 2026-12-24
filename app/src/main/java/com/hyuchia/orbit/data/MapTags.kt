@@ -1,5 +1,6 @@
 package com.hyuchia.orbit.data
 
+import java.math.BigDecimal
 import java.util.Locale
 
 /**
@@ -21,7 +22,13 @@ object MapTags {
     /** The `tags:` key and what follows it on its line, read in one pass however long its runs of spaces ([TEXT_BEFORE_SPACES]). */
     private val ENTRY = Regex("""^tags:\s*+($TEXT_BEFORE_SPACES)\s*$""")
 
-    private val YAML_NODES = Regex("""^nodes\s*:.*""")
+    /** The line that closes a frontmatter, as Orbit finds it: at the start of a line, so an indented one is part of a value. */
+    private val CLOSING = Regex("""^---\s*$""")
+
+    /** A plain YAML value Orbit reads as nothing, a boolean or a number, rather than as text (its YAML reader's `parseScalar`). */
+    private val NOT_TEXT = Regex("""^(?:~|null|true|false)$|^-?\d+$|^-?\d*\.\d+$|^-?(?:\d+\.?\d*|\.\d+)[eE][-+]?\d+$""")
+
+    private val NUMBER = Regex("""^-?(?:\d|\.\d)""")
 
     /** An item of the list under it (`- work`), read the same way. */
     private val LIST_ITEM = Regex("""^\s*-(?:\s++($TEXT_BEFORE_SPACES))?\s*$""")
@@ -47,15 +54,17 @@ object MapTags {
      * on the key's line may go on over the next ones.
      */
     fun read(markdown: String): List<String> {
-        val lines = markdown.lines()
+        val lines = Source(markdown).lines
         val entry = entry(lines) ?: return emptyList()
         val value = withoutComment(ENTRY.find(lines[entry.first])!!.groupValues[1])
 
         val tags = when {
             value.startsWith("[") -> flowItems(continuing(lines, entry).fold(value) { list, line -> "$list ${withoutComment(line)}" })
+            // A mapping, or a value Orbit reads as nothing, a boolean or a number, is no tag (`tags: 42`).
+            value.startsWith("{") || NOT_TEXT.matches(value) -> emptyList()
             // Words apart with commas, as Orbit reads a tag's text, quoted or not.
             value.isNotEmpty() -> scalar(value).split(',')
-            else -> lines.subList(entry.first + 1, entry.last + 1).mapNotNull { LIST_ITEM.find(it)?.groupValues?.get(1) }.map { scalar(withoutComment(it)) }
+            else -> lines.subList(entry.first + 1, entry.last + 1).mapNotNull { LIST_ITEM.find(it)?.groupValues?.get(1) }.map { item(withoutComment(it)) }
         }
 
         return normalize(tags)
@@ -68,30 +77,96 @@ object MapTags {
      */
     fun write(markdown: String, tags: List<String>): String {
         val clean = normalize(tags)
-        val lines = markdown.lines().toMutableList()
+        val source = Source(markdown)
+        val lines = source.lines.toMutableList()
         val entry = entry(lines)
         val written = if (clean.isEmpty()) emptyList() else written(clean)
 
         if (entry != null) {
             repeat(entry.last - entry.first + 1) { lines.removeAt(entry.first) }
             lines.addAll(entry.first, written)
-            return dropEmptyFrontmatter(lines).joinToString("\n")
+            return source.text(dropEmptyFrontmatter(lines))
         }
 
         if (written.isEmpty()) {
             return markdown
         }
 
-        val closing = closing(lines)
+        val frontmatter = frontmatter(lines)
 
         when {
-            closing != null -> lines.addAll(closing, written)
+            frontmatter != null -> lines.addAll(frontmatter.last, written)
             // A YAML map keeps its tags among its own keys: frontmatter would make it markdown.
-            yamlEnd(lines) != null -> lines.addAll(0, written)
+            isYaml(lines) -> lines.addAll(0, written)
             else -> lines.addAll(0, listOf("---") + written + listOf("---", ""))
         }
 
-        return lines.joinToString("\n")
+        return source.text(lines)
+    }
+
+    /**
+     * A map's text as Orbit reads it (its `normalizeSource`): without a
+     * byte-order mark at its start, and without the indentation all its lines
+     * share, line for line, so tags are found where Orbit finds them. [text]
+     * puts both back on lines written in their place.
+     */
+    private class Source(markdown: String) {
+        private val bom = markdown.startsWith('\uFEFF')
+        private val original = markdown.removePrefix("\uFEFF").lines()
+        private val indent = sharedIndentation(original)
+
+        val lines: List<String> = if (indent.isEmpty()) original else original.map { line -> if (line.startsWith(indent)) line.substring(indent.length) else line.substring(line.commonPrefixWith(indent).length) }
+
+        fun text(lines: List<String>): String {
+            val indented = if (indent.isEmpty()) lines else lines.map { line -> if (line.isBlank()) line else indent + line }
+            return (if (bom) "\uFEFF" else "") + indented.joinToString("\n")
+        }
+
+        /**
+         * The spaces and tabs every line with something on it starts with,
+         * found without copying any line's: a map thousands of ideas deep is
+         * mostly indentation, and it's read on every outline.
+         */
+        private fun sharedIndentation(lines: List<String>): String {
+            var first: String? = null
+            var length = 0
+
+            for (line in lines) {
+                if (line.isBlank()) {
+                    continue
+                }
+
+                if (first == null) {
+                    first = line
+                    length = indentation(line)
+                } else {
+                    var shared = 0
+
+                    while (shared < length && shared < line.length && line[shared] == first[shared]) {
+                        shared++
+                    }
+
+                    length = shared
+                }
+
+                if (length == 0) {
+                    return ""
+                }
+            }
+
+            return first?.substring(0, length).orEmpty()
+        }
+
+        /** How many spaces and tabs [line] starts with. */
+        private fun indentation(line: String): Int {
+            var length = 0
+
+            while (length < line.length && (line[length] == ' ' || line[length] == '\t')) {
+                length++
+            }
+
+            return length
+        }
     }
 
     /** Tags as the app keeps them: trimmed, single spaces, no leading `#`, each once whatever its capitals. */
@@ -132,6 +207,50 @@ object MapTags {
         }
 
         append('"')
+    }
+
+    /**
+     * An item of a list of tags, as Orbit gives one: a quoted one is its text,
+     * and a plain one Orbit reads as nothing, a boolean or a number is that
+     * written out as its JavaScript does (`null`, `true`, `1.5` for `1.50`).
+     */
+    private fun item(value: String): String {
+        val trimmed = value.trim()
+
+        return when {
+            trimmed.isEmpty() || trimmed == "~" -> "null"
+            NOT_TEXT.matches(trimmed) && NUMBER.containsMatchIn(trimmed) -> javaScriptNumber(trimmed.toDouble())
+            else -> scalar(trimmed)
+        }
+    }
+
+    /** A number as JavaScript writes it (`String(1.5)`), shortest digits first: `7` for `007`, `1000` for `1e3`, `1e+21`. */
+    private fun javaScriptNumber(number: Double): String {
+        if (number.isInfinite()) {
+            return if (number > 0) "Infinity" else "-Infinity"
+        }
+
+        if (number == 0.0) {
+            return "0"
+        }
+
+        val decimal = BigDecimal(Math.abs(number).toString()).stripTrailingZeros()
+        val digits = decimal.unscaledValue().toString()
+        // The number is 0.digits times ten to the `point`.
+        val point = digits.length - decimal.scale()
+
+        val written = when {
+            point in digits.length..21 -> digits + "0".repeat(point - digits.length)
+            point in 1..21 -> digits.substring(0, point) + "." + digits.substring(point)
+            point in -5..0 -> "0." + "0".repeat(-point) + digits
+            else -> {
+                val exponent = point - 1
+                val mantissa = if (digits.length > 1) "${digits[0]}.${digits.substring(1)}" else digits
+                "${mantissa}e${if (exponent < 0) "-" else "+"}${Math.abs(exponent)}"
+            }
+        }
+
+        return if (number < 0) "-$written" else written
     }
 
     /**
@@ -193,7 +312,7 @@ object MapTags {
                 character == ']' -> break
                 else -> {
                     val end = if (character == '"' || character == '\'') quoteEnd(text, index) else plainEnd(text, index)
-                    items += scalar(text.substring(index, end))
+                    items += item(text.substring(index, end))
                     index = end
                 }
             }
@@ -282,29 +401,44 @@ object MapTags {
     private fun continuing(lines: List<String>, entry: IntRange): List<String> =
         lines.subList(entry.first + 1, entry.last + 1).map { it.trim() }.filterNot { it.startsWith("#") }
 
-    /** Where the map's own keys start: after the frontmatter's opening line, or at the top of a YAML map. */
-    private fun frontmatterStart(lines: List<String>): Int = if (closing(lines) != null) 1 else 0
-
     /**
-     * How far a YAML map's own keys go, as frontmatter's do (the whole text:
-     * `tags:` is one of its keys at the top, beside `nodes:`), when the text
-     * is a YAML map rather than markdown.
+     * The frontmatter, from its opening line to its closing one, as Orbit
+     * finds it: opening on the first line with something on it, and closing
+     * at a `---` at the start of a line.
      */
-    private fun yamlEnd(lines: List<String>): Int? = lines.size.takeIf { lines.any { YAML_NODES.matches(it.trimEnd()) } }
+    private fun frontmatter(lines: List<String>): IntRange? {
+        val opening = lines.indexOfFirst { it.isNotBlank() }
 
-    /** The line closing the frontmatter, when the text starts with one. */
-    private fun closing(lines: List<String>): Int? {
-        if (lines.firstOrNull()?.trim() != "---") {
+        if (opening < 0 || lines[opening].trim() != "---") {
             return null
         }
 
-        return (1 until lines.size).firstOrNull { lines[it].trim() == "---" }
+        return (opening + 1 until lines.size).firstOrNull { CLOSING.matches(lines[it]) }?.let { opening..it }
+    }
+
+    /** Whether the map is YAML rather than markdown, as Orbit tells them apart ([MapText.isYaml]). */
+    private fun isYaml(lines: List<String>): Boolean = MapText.isYaml(lines)
+
+    /**
+     * Where the map's own keys are, `tags:` among them: a YAML map's are at
+     * its top, its frontmatter's included, and markdown's in its frontmatter.
+     * Markdown without one has none, a note that starts with "nodes:" or not.
+     */
+    private fun keys(lines: List<String>): IntRange? {
+        val frontmatter = frontmatter(lines)
+
+        return when {
+            isYaml(lines) -> lines.indices
+            frontmatter != null -> frontmatter.first + 1 until frontmatter.last
+            else -> null
+        }
     }
 
     /** The lines of the `tags:` entry in the frontmatter: its own, then its list's. */
     private fun entry(lines: List<String>): IntRange? {
-        val closing = closing(lines) ?: yamlEnd(lines) ?: return null
-        val start = (frontmatterStart(lines) until closing).firstOrNull { ENTRY.matches(lines[it]) } ?: return null
+        val keys = keys(lines) ?: return null
+        val closing = keys.last + 1
+        val start = keys.firstOrNull { ENTRY.matches(lines[it]) } ?: return null
         val value = ENTRY.find(lines[start])!!.groupValues[1]
         var end = start
 
@@ -336,16 +470,16 @@ object MapTags {
 
     /** Without its frontmatter when nothing's left in it, and the blank line after it. */
     private fun dropEmptyFrontmatter(lines: MutableList<String>): List<String> {
-        val closing = closing(lines) ?: return lines
+        val frontmatter = frontmatter(lines) ?: return lines
 
-        if ((1 until closing).any { lines[it].isNotBlank() }) {
+        if ((frontmatter.first + 1 until frontmatter.last).any { lines[it].isNotBlank() }) {
             return lines
         }
 
-        repeat(closing + 1) { lines.removeAt(0) }
+        repeat(frontmatter.last - frontmatter.first + 1) { lines.removeAt(frontmatter.first) }
 
-        if (lines.firstOrNull()?.isBlank() == true) {
-            lines.removeAt(0)
+        if (lines.getOrNull(frontmatter.first)?.isBlank() == true) {
+            lines.removeAt(frontmatter.first)
         }
 
         return lines

@@ -11,13 +11,14 @@ import java.io.IOException
  * folder's `media/` and hasn't seen go there whole yet, kept in `file` so
  * they outlast Orbit stopping midway, as [SyncRecord.writing] does for a
  * map's text: a copy in the folder that holds only the start of the map's
- * is this device's own write cut short only while it's among them, and is
- * then written again. Any other copy there that's shorter is another file,
- * which a map's own never goes over ([FolderSync]). A write that stopped
- * with Orbit still running vouches only for the very file it left there
- * ([cut]), and for none once nothing's left of it. They stay on this
- * device: lost, a copy cut short only counts as another file, and the map's
- * goes under a name of its own.
+ * is this device's own write cut short only when it's the very file a write
+ * that stopped with Orbit still running left there ([cut]), and is then
+ * written again. Any other copy there that's shorter is another file, which
+ * a map's own never goes over ([FolderSync]): one a write that stopped with
+ * Orbit left, which can't be told from another app's put in its place since
+ * (it's left as it is, and the map's goes under a name of its own), and one
+ * once nothing's left of the write. They stay on this device: lost, a copy
+ * cut short only counts as another file too.
  */
 internal class FolderMediaWrites(private val file: File) {
     /**
@@ -73,12 +74,12 @@ internal class FolderMediaWrites(private val file: File) {
      * Whether this device began writing `name`, from a file of `size` bytes,
      * into the folder at `folder` and hasn't seen it there whole, and the
      * folder's file by that name, listed as `there`, is the one that write
-     * left: as it left it when it stopped with Orbit running, or any when
-     * Orbit stopped with it.
+     * left as it stopped with Orbit running. Not when Orbit stopped with it:
+     * nothing says what it left then, and another app's file may be there.
      */
     @Synchronized
     fun writing(folder: String, name: String, size: Long, there: FolderFile): Boolean = all().any { write ->
-        write.folder == folder && write.name == name && write.size == size && write.left.let { it == null || it == Left(there.modified, there.size) }
+        write.folder == folder && write.name == name && write.size == size && write.left == Left(there.modified, there.size)
     }
 
     private fun all(): List<Write> = writes ?: read().also { writes = it }

@@ -2,6 +2,7 @@
 <!-- Modo de estudo: as ideias abaixo de cada ideia de um ramo viram cartões para lembrar. Veja TRANSLATING.md. -->
 <resources xmlns:tools="http://schemas.android.com/tools">
     <string name="study_study">Estudar</string>
+    <string name="study_map_in_trash">Este mapa está na lixeira. Restaure o mapa para estudá-lo.</string>
 
     <!-- A barra superior -->
     <string name="study_position">%1$d de %2$d</string>

@@ -16,9 +16,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -52,10 +55,14 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -478,19 +485,40 @@ private fun CoverWords(problem: String?, alignment: Alignment.Horizontal, textAl
     }
 }
 
-/** Unlock, on one line however narrow the window: `compact`, a little lower. */
+/**
+ * Unlock: `compact`, a little lower. Where the window is too narrow for its
+ * icon and word on one line in the text size chosen (a third of a phone,
+ * with the text at twice its size), the word goes without the icon; and if
+ * it's still too long for the window (Portuguese's), it breaks onto the
+ * next line, and the button grows to hold it, rather than losing its end.
+ */
 @Composable
 private fun UnlockButton(onClick: () -> Unit, enabled: Boolean, focus: FocusRequester, compact: Boolean = false) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-        modifier = Modifier
-            .height(if (compact) 48.dp else 56.dp)
-            .focusRequester(focus),
-    ) {
-        Icon(Icons.Outlined.LockOpen, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-        Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-        Text(stringResource(R.string.private_unlock), style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
+    val label = stringResource(R.string.private_unlock)
+    val style = MaterialTheme.typography.titleMedium.copy(hyphens = Hyphens.Auto)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+
+    BoxWithConstraints {
+        val padding = ButtonDefaults.ButtonWithIconContentPadding
+        val word = with(density) { measurer.measure(label, style, softWrap = false, maxLines = 1).size.width.toDp() }
+        val withIcon = padding.calculateStartPadding(direction) + ButtonDefaults.IconSize + ButtonDefaults.IconSpacing + word + padding.calculateEndPadding(direction) <= maxWidth
+
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            contentPadding = if (withIcon) padding else ButtonDefaults.ContentPadding,
+            modifier = Modifier
+                .heightIn(min = if (compact) 48.dp else 56.dp)
+                .focusRequester(focus),
+        ) {
+            if (withIcon) {
+                Icon(Icons.Outlined.LockOpen, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+            }
+
+            Text(label, style = style, textAlign = TextAlign.Center)
+        }
     }
 }

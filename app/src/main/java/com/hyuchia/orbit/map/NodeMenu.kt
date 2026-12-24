@@ -7,13 +7,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.FormatIndentDecrease
 import androidx.compose.material.icons.automirrored.outlined.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.AddLink
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.EventBusy
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.OpenWith
 import androidx.compose.material.icons.outlined.Palette
@@ -117,6 +121,18 @@ sealed interface NodeAction {
 
     /** Sketches on its planet: a new sketch, or more on the one it has. */
     data object Sketch : NodeAction
+
+    /** Links it to another map, or to an idea in it, picked in a sheet. */
+    data object LinkToMap : NodeAction
+
+    /** Copies a link to it, for pasting on another map as an idea that leads here. */
+    data object CopyLink : NodeAction
+
+    /** Moves it and the ideas under it into a map of their own, leaving it here as a link to that map. */
+    data object MakeMapOfItsOwn : NodeAction
+
+    /** Opens the assistant about it: it's the conversation's subject. */
+    data object AskAssistant : NodeAction
 }
 
 private enum class MenuPage { Main, Status, Color, Date, Move }
@@ -151,7 +167,8 @@ val Statuses = listOf(
  * deletes with it. `mapColors` are the map's own colors, to give it again,
  * and `pasteable` is what the clipboard holds that the idea can take, if
  * anything. `soundPlaying` says its sound is playing, for the item that
- * pauses it.
+ * pauses it. `ask` offers to ask the assistant about it, once an AI is
+ * connected.
  */
 @Composable
 fun NodeMenu(
@@ -164,6 +181,7 @@ fun NodeMenu(
     mapColors: List<String> = emptyList(),
     pasteable: Pasteable? = null,
     soundPlaying: Boolean = false,
+    ask: Boolean = false,
     onDismiss: () -> Unit,
     onAction: (NodeAction) -> Unit,
 ) {
@@ -204,13 +222,19 @@ fun NodeMenu(
 
                     Item(stringResource(R.string.common_rename), Icons.Outlined.Edit) { onAction(NodeAction.Rename) }
                     Item(stringResource(R.string.map_edit_details), Icons.Outlined.Tune) { onAction(NodeAction.Edit) }
+
+                    if (ask) {
+                        Item(stringResource(R.string.assistant_ask_the_assistant), Icons.Outlined.AutoAwesome) { onAction(NodeAction.AskAssistant) }
+                    }
+
                     HorizontalDivider()
                     Item(stringResource(R.string.common_status), Icons.Outlined.CheckCircle, more = true) { page = MenuPage.Status }
                     Item(stringResource(R.string.common_color), Icons.Outlined.Palette, more = true) { page = MenuPage.Color }
                     Item(stringResource(if (node.icon == null) R.string.map_add_an_icon else R.string.map_change_the_icon), Icons.Outlined.EmojiEmotions) { onAction(NodeAction.PickIcon) }
 
                     // Its date: picked at once when it has none, and changed, timed or taken off when it has one.
-                    val shown = shownDate(node, rememberTimeWords())
+                    val words = rememberTimeWords()
+                    val shown = shownDate(node, words, rememberDatesNow(listOf(node), words.zone))
 
                     if (shown == null) {
                         Item(stringResource(R.string.map_date_add), Icons.Outlined.Event) { onAction(NodeAction.PickDate(DatePart.Day)) }
@@ -230,6 +254,7 @@ fun NodeMenu(
                     Item(stringResource(if (node.audio?.src?.let(::isVoiceMemo) == true) R.string.audio_record_again else R.string.audio_record_a_voice_memo), Icons.Outlined.Mic) { onAction(NodeAction.RecordMemo) }
                     Item(stringResource(if (node.image?.src?.let(::isSketchName) == true) R.string.sketch_keep_sketching else R.string.sketch_sketch), Icons.Outlined.Draw) { onAction(NodeAction.Sketch) }
                     Item(stringResource(R.string.files_add_a_file), Icons.Outlined.AttachFile) { onAction(NodeAction.AddFiles) }
+                    Item(stringResource(R.string.links_link_to_a_map), Icons.Outlined.AddLink) { onAction(NodeAction.LinkToMap) }
 
                     if (node.childCount > 0 && !node.isRoot) {
                         if (node.collapsed) {
@@ -241,6 +266,7 @@ fun NodeMenu(
 
                     HorizontalDivider()
                     Item(stringResource(R.string.map_copy), Icons.Outlined.ContentCopy) { onAction(NodeAction.Copy) }
+                    Item(stringResource(R.string.links_copy_link_to_this_idea), Icons.Outlined.Link) { onAction(NodeAction.CopyLink) }
 
                     when (pasteable) {
                         Pasteable.Ideas -> Item(stringResource(R.string.map_paste_as_ideas), Icons.Outlined.ContentPaste) { onAction(NodeAction.Paste) }
@@ -251,6 +277,12 @@ fun NodeMenu(
                     if (!node.isRoot) {
                         Item(stringResource(R.string.map_move), Icons.Outlined.OpenWith, more = true) { page = MenuPage.Move }
                         Item(stringResource(R.string.common_duplicate), Icons.Outlined.ControlPointDuplicate) { onAction(NodeAction.Duplicate) }
+
+                        // An idea with ideas under it can take them to a map of their own, staying here as a link to it.
+                        if (node.childCount > 0) {
+                            Item(stringResource(R.string.links_make_it_a_map_of_its_own), Icons.AutoMirrored.Outlined.CallSplit) { onAction(NodeAction.MakeMapOfItsOwn) }
+                        }
+
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = {

@@ -64,6 +64,15 @@ sealed interface VersionReason {
     /** A file as it came in, before Orbit wrote it its own way: its name, when it had one. */
     data class CameIn(val file: String?) : VersionReason
 
+    /** Before a link to the map, or to an idea in it, was made: it got the id and anchor the link names. Earlier versions read it as none. */
+    data object Linked : VersionReason
+
+    /** Before an idea's branch became a map of its own: the idea's name, and how many ideas went with it. Earlier versions read it as none. */
+    data class Split(val idea: String, val under: Int) : VersionReason
+
+    /** Before the assistant's first change to the map in a turn of its conversation. Earlier versions read it as none. */
+    data object Assistant : VersionReason
+
     /** The reason as it's kept. */
     fun toJson(): JsonObject = when (this) {
         Opened -> why("opened")
@@ -80,6 +89,9 @@ sealed interface VersionReason {
         Elsewhere -> why("elsewhere")
         Aside -> why("aside")
         is CameIn -> why("came-in", "file" to file?.let(::JsonPrimitive))
+        Linked -> why("linked")
+        is Split -> why("split", "idea" to JsonPrimitive(idea), "under" to JsonPrimitive(under))
+        Assistant -> why("assistant")
     }
 
     companion object {
@@ -105,6 +117,9 @@ sealed interface VersionReason {
                 "elsewhere" -> Elsewhere
                 "aside" -> Aside
                 "came-in" -> CameIn(text("file"))
+                "linked" -> Linked
+                "split" -> text("idea")?.let { Split(it, runCatching { json["under"]?.jsonPrimitive?.intOrNull }.getOrNull() ?: 0) }
+                "assistant" -> Assistant
                 else -> null
             }
         }

@@ -153,6 +153,36 @@ describe('changing goals', () => {
     expect(addAmount(999999999999998, 1)).toBe(999999999999999);
   });
 
+  test('small numbers keep every decimal place they\'re written with', () => {
+    // Past twelve places too: counted in trillionths, a ten-trillionth would come out as nothing.
+    expect(addAmount(0.0000000000001, 0.0000000000001)).toBe(0.0000000000002);
+    expect(addAmount(0.0000000000001, 1)).toBe(1.0000000000001);
+    expect(addAmount(1.0000000000001, -1)).toBe(0.0000000000001);
+    expect(addAmount(0.1234567890123456, 0.1)).toBe(0.2234567890123456);
+    expect(stepGoal(readGoal(goalNode({ target: 1, current: '0.00000000000005' })), 0.00000000000001)).toBe(0.00000000000006);
+
+    // At every number of places: past 22, no number holds the scale they're counted in exactly.
+    expect(addAmount(1e-23, 1e-23)).toBe(2e-23);
+    expect(addAmount(3e-25, 4e-25)).toBe(7e-25);
+    const missed: string[] = [];
+
+    for (let places = 1; places <= 300; places += 1) {
+      for (const [first, second] of [[1, 1], [1, 3], [3, 4], [7, 12345], [12345, -2]]) {
+        const sum = addAmount(Number(`${first}e-${places}`), Number(`${second}e-${places}`));
+
+        if (sum !== Number(`${first + second}e-${places}`)) {
+          missed.push(`${first}e-${places} + ${second}e-${places} = ${sum}`);
+        }
+      }
+    }
+
+    expect(missed).toEqual([]);
+
+    // The smallest numbers there are add as they are.
+    expect(addAmount(5e-324, 5e-324)).toBe(1e-323);
+    expect(addAmount(0, 5e-324)).toBe(5e-324);
+  });
+
   test('steps down stop at the low end of the goal; steps up may pass the target', () => {
     expect(stepGoal(readGoal(goalNode({ target: 5, current: 1 })), -1)).toBe(0);
     expect(stepGoal(readGoal(goalNode({ target: 5, current: 0 })), -1)).toBe(0);

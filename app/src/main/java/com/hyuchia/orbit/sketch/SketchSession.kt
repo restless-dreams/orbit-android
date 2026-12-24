@@ -96,8 +96,8 @@ class SketchSession(
     val canUndo: Boolean get() = steps.let { undone.isNotEmpty() }
     val canRedo: Boolean get() = steps.let { redone.isNotEmpty() }
 
-    /** Whether the sketch differs from how it began. */
-    val changed: Boolean get() = strokes !== start
+    /** Whether the sketch differs from how it began, a stroke still being drawn included. */
+    val changed: Boolean get() = strokes !== start || ink is InkInProgress.Drawing
 
     /** The sketch as it is now. */
     val sketch: Sketch get() = Sketch(paper, strokes)
@@ -107,7 +107,8 @@ class SketchSession(
     /** Until when touches of a finger draw nothing, a stylus being near (ms). */
     private var stylusNearUntil = Long.MIN_VALUE
 
-    private class Active(val pointer: Int, val tool: TouchTool, val startedAt: Long, val before: List<SketchStroke>, val ink: StrokeInk?, var at: SketchPoint)
+    /** The stroke being drawn, or the eraser's sweep: `before` is the sketch as it was, which Undo and Redo move on under it. */
+    private class Active(val pointer: Int, val tool: TouchTool, val startedAt: Long, var before: List<SketchStroke>, val ink: StrokeInk?, var at: SketchPoint)
 
     /** Takes a touch on the canvas. */
     fun touch(touch: SketchTouch) {
@@ -243,19 +244,37 @@ class SketchSession(
         ink = InkInProgress.Erasing(to, ERASER_RADIUS)
     }
 
-    /** Takes back the last change: a stroke, what one sweep of the eraser took, or a clear. */
+    /**
+     * Takes back the last change: a stroke, what one sweep of the eraser
+     * took, or a clear. A stroke still being drawn goes on, over the sketch
+     * as Undo leaves it, and is a change of its own once it's let go.
+     */
     fun undo() {
         val previous = undone.removeLastOrNull() ?: return
-        redone.addLast(strokes)
-        strokes = previous
-        steps += 1
+        redone.addLast(active?.before ?: strokes)
+        moveTo(previous)
     }
 
     fun redo() {
         val next = redone.removeLastOrNull() ?: return
-        undone.addLast(strokes)
-        strokes = next
+        undone.addLast(active?.before ?: strokes)
+        moveTo(next)
+    }
+
+    /** The sketch becomes `to`, by Undo or Redo: a sweep of the eraser under way goes on from there, taking what's under it. */
+    private fun moveTo(to: List<SketchStroke>) {
+        val current = active
+        strokes = to
         steps += 1
+
+        if (current != null) {
+            // The sketch as the state holds it: one equal to what it held keeps the list it had.
+            current.before = strokes
+
+            if (current.ink == null) {
+                erase(current.at)
+            }
+        }
     }
 
     /** Takes every stroke off the paper, with undo. */

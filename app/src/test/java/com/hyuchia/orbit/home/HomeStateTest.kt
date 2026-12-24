@@ -72,6 +72,22 @@ class HomeStateTest {
     }
 
     @Test
+    fun `maps found by their titles come before those found by their text or tags alone`() {
+        val maps = listOf(
+            map("tagged", "Holidays", modified = 4, tags = listOf("Lisbon")),
+            map("noted", "Conference talk", "Opening story about Lisbon\n", modified = 3),
+            map("titled", "Lisbon in May", modified = 2),
+            map("both", "Lisbon guide", "Lisbon by tram\n", modified = 1, tags = listOf("Lisbon")),
+        )
+
+        val state = homeState(maps, "lisbon", AppSettings(), tag = null)
+
+        assertEquals(listOf("titled", "both", "tagged", "noted"), state.results?.map { it.map.id })
+        // Found by its tags alone, no line of the map shows what matched.
+        assertEquals(listOf(null, null, null, "Opening story about Lisbon"), state.results?.map { it.snippet })
+    }
+
+    @Test
     fun `a YAML map is found by its ideas and notes, never by the words of its structure`() {
         val yaml = "title: Biology\nnodes:\n  - text: Cells\n    status: done\n    note: The smallest unit of life\n    children:\n      - text: Nucleus\n"
         val biology = map("biology", "Biology", MapText.searchText(yaml))

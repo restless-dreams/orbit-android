@@ -1,6 +1,8 @@
 package com.hyuchia.orbit.map
 
+import android.annotation.SuppressLint
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import androidx.compose.material3.MaterialTheme
@@ -117,6 +119,12 @@ fun MapCanvas(model: MapViewModel, modifier: Modifier = Modifier, keyboardFocus:
             onDispose { page.webView.removeOnAttachStateChangeListener(back) }
         }
 
+        // A finger, a pen or a key on the map is the person moving it: the assistant stops following a turn's changes.
+        DisposableEffect(page) {
+            hearMoves(page.webView, model::moved)
+            onDispose { hearMoves(page.webView, null) }
+        }
+
         // Drags from other apps, and ideas dragged out of the window and back: the page is the map's while it's here.
         DisposableEffect(page) {
             page.webView.setOnDragListener(MapDropListener(model.drops))
@@ -141,6 +149,47 @@ fun MapCanvas(model: MapViewModel, modifier: Modifier = Modifier, keyboardFocus:
                 }
             }
         }
+    }
+}
+
+/**
+ * Hears each press on `view`, a touch, a key or a mouse wheel's turn, as
+ * `onMove` (no longer, with none), and lets it go on to the page as it
+ * would: the page's own taps and clicks stay its own, so nothing here clicks
+ * for it. TalkBack's taps reach the map as flights the page reports
+ * ([MapViewModel.moves]).
+ */
+@SuppressLint("ClickableViewAccessibility")
+private fun hearMoves(view: View, onMove: (() -> Unit)?) {
+    if (onMove == null) {
+        view.setOnTouchListener(null)
+        view.setOnKeyListener(null)
+        view.setOnGenericMotionListener(null)
+        return
+    }
+
+    view.setOnGenericMotionListener { _, event ->
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
+            onMove()
+        }
+
+        false
+    }
+
+    view.setOnTouchListener { _, event ->
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            onMove()
+        }
+
+        false
+    }
+
+    view.setOnKeyListener { _, _, event ->
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            onMove()
+        }
+
+        false
     }
 }
 

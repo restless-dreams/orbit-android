@@ -12,8 +12,10 @@ import kotlinx.serialization.json.JsonObject
  * off, ends that turn ([changed]). So a copy that finishes late never puts
  * its picture over a newer one, nor gives its motion to a picture it wasn't
  * taken with. A caption or description changed meanwhile is the same
- * picture, and ends nothing. An idea's turn goes with it as new text gives it
- * a new id ([renamed]), and is never another idea's that took its old id.
+ * picture, and ends nothing. The map drawn anew with another picture on the
+ * idea, as an undo or a change from elsewhere gives it, ends it too
+ * ([replaced]). An idea's turn goes with it as new text gives it a new id ([renamed]), and
+ * is never another idea's that took its old id.
  */
 class PictureTurns {
     /** Each idea's latest turn, by its id now: every turn has a number of its own, whatever idea it's on. */
@@ -42,6 +44,12 @@ class PictureTurns {
         if (image == null || image is JsonNull || (image as? JsonObject)?.containsKey("src") != false) {
             next(nodeId)
         }
+    }
+
+    /** Ideas `ids` were given another picture, or none, by the map drawn anew (an undo, a change from elsewhere): what was on its way to them is older. */
+    @Synchronized
+    fun replaced(ids: Collection<String>) {
+        ids.forEach(::next)
     }
 
     /** Whether `turn` is still its idea's latest, under whatever id the idea has now: nothing has changed its picture since it was taken. */

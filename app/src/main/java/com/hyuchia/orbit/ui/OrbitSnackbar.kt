@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -64,6 +65,17 @@ private val SwipeVelocity = 125.dp
 private const val TEXT = "text"
 private const val ACTION = "action"
 private const val DISMISS = "dismiss"
+
+/**
+ * A snackbar's visuals with another action, before its own, such as Open
+ * beside Undo for a map just made: [other] runs as it's pressed, and the
+ * snackbar goes, as its own action takes it away.
+ */
+interface OtherAction {
+    val otherLabel: String?
+
+    fun other()
+}
 
 /**
  * Snackbars for any screen: Material's host, with its timing, its way in and
@@ -129,10 +141,28 @@ fun OrbitSnackbar(data: SnackbarData, modifier: Modifier = Modifier) {
                     Text(visuals.message, style = textStyle)
                 }
 
-                visuals.actionLabel?.let { label ->
+                val other = visuals as? OtherAction
+
+                if (visuals.actionLabel != null || other?.otherLabel != null) {
                     Box(Modifier.layoutId(ACTION)) {
-                        TextButton(onClick = data::performAction, colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor)) {
-                            Text(label)
+                        Row {
+                            other?.otherLabel?.let { label ->
+                                TextButton(
+                                    onClick = {
+                                        other.other()
+                                        data.dismiss()
+                                    },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor),
+                                ) {
+                                    Text(label)
+                                }
+                            }
+
+                            visuals.actionLabel?.let { label ->
+                                TextButton(onClick = data::performAction, colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor)) {
+                                    Text(label)
+                                }
+                            }
                         }
                     }
                 }
@@ -162,7 +192,7 @@ fun OrbitSnackbar(data: SnackbarData, modifier: Modifier = Modifier) {
             // Where the message's lines and the action's label fall: measured as their Texts measure them, rather than asked of their
             // baselines. The button keeps its label in its middle, rounded as Compose rounds a middle.
             val lines = measurer.measure(visuals.message, textStyle, constraints = Constraints(maxWidth = textMaxWidth))
-            val label = visuals.actionLabel?.let { measurer.measure(it, labelStyle) }
+            val label = (visuals.actionLabel ?: (visuals as? OtherAction)?.otherLabel)?.let { measurer.measure(it, labelStyle) }
 
             val actionBaseline = if (action != null && label != null) {
                 ((action.height - label.size.height) / 2f).roundToInt() + label.firstBaseline.roundToInt()

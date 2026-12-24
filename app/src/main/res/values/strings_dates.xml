@@ -22,6 +22,7 @@
     <string name="map_date_reminds_then">Orbit reminds you then</string>
     <string name="map_date_reminders_off">Reminders are off in Settings</string>
     <string name="map_date_notifications_off">Notifications are off for Orbit, so it can’t remind you</string>
+    <string name="map_date_reminder_notifications_off">Reminder notifications are off for Orbit, so it can’t remind you</string>
     <!-- Asked once, on Android 13 and later, as the first date is set. -->
     <string name="reminders_ask_title">Remind you when it comes?</string>
     <string name="reminders_ask_text">Orbit can remind you on this device when an idea’s date comes. Allow its notifications for that.</string>

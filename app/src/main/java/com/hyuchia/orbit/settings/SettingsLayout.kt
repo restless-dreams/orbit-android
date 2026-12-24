@@ -90,13 +90,15 @@ internal fun SettingsScaffold(
 /**
  * A setting that is on or off, as a row of Settings like the others: the
  * whole row switches it, and its switch shows which. TalkBack hears a switch.
+ * One that needs another on first is shown, greyed, while that one is off.
  */
 @Composable
-internal fun SettingToggle(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+internal fun SettingToggle(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     ListItem(
         onClick = { onChange(!checked) },
+        enabled = enabled,
         supportingContent = { Text(description) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
         // The switch stays level with the words, however many lines they take, as in Android's own settings.
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier

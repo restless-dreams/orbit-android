@@ -27,6 +27,9 @@ data class ShownMedia(
     val duration: Double? = null,
     val ended: Boolean = false,
     val asked: Long = since,
+
+    /** The picture's or video's address as it showed: another in the idea's place is another to show, from its start. */
+    val source: String? = null,
 ) {
     val isVideo: Boolean get() = kind == MediaKind.Video
 

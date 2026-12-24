@@ -141,27 +141,93 @@ private fun interfacesByAddress(): Map<String, String> {
 private fun addressKey(address: InetAddress): String = unmapped(address).address.joinToString(".") { (it.toInt() and 0xFF).toString() }
 
 /**
- * The address other devices in the room reach this one at: its own on the
- * Wi-Fi, on the hotspot it's sharing, or on a cable or USB tethering. Null
- * on mobile data alone, which doesn't take connections from other devices.
+ * The address other devices in the room reach this one at, as a URL's host
+ * writes it: its own on the Wi-Fi, on the hotspot it's sharing, or on a
+ * cable or USB tethering. Null on mobile data alone, which doesn't take
+ * connections from other devices, and on a network where it has no address
+ * others can type ([onRoomNetwork] tells the two apart).
  */
-fun localAddress(): String? {
+fun localAddress(): String? = typedHost(roomInterfaceAddresses())
+
+/** Whether this device is on a network a room shares, with an address there or not: on Wi-Fi with IPv6 alone, say. */
+fun onRoomNetwork(): Boolean = roomInterfaceAddresses().any { (_, address) -> isRoomAddress(address) }
+
+/** The addresses of the interfaces a room shares that are up, by the interface's name. */
+private fun roomInterfaceAddresses(): List<Pair<String, InetAddress>> {
     val interfaces = try {
         NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
     } catch (unavailable: SocketException) {
-        return null
+        return emptyList()
     }
 
-    val candidates = interfaces
+    return interfaces
         .filter { network -> isRoomInterface(network.name) && runCatching { network.isUp && !network.isLoopback && !network.isVirtual }.getOrDefault(false) }
-        .flatMap { network ->
-            network.inetAddresses.toList().filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }.map { network.name to it.hostAddress }
+        .flatMap { network -> network.inetAddresses.toList().map { network.name to it } }
+}
+
+/**
+ * Of `addresses`, by the name of the interface each is on, the one to give
+ * others to type, as a URL's host writes it: a private IPv4 address first,
+ * then IPv4's link-local one (169.254.x.x, as a cable between two devices
+ * gets), then IPv6's private one, in brackets ([fd12::5]); on Wi-Fi first,
+ * then a hotspot, then a cable or USB, the networks people in a room
+ * share. Never an IPv6 link-local address (fe80::): it needs the zone of
+ * the device typing it, which this one can't know, and browsers take none.
+ */
+internal fun typedHost(addresses: List<Pair<String, InetAddress>>): String? = addresses
+    .filter { (name, _) -> isRoomInterface(name) }
+    .mapNotNull { (name, address) -> typedRank(address)?.let { rank -> Triple(rank, ROOM_INTERFACES.indexOfFirst { name.startsWith(it) }, address) } }
+    .minWithOrNull(compareBy<Triple<Int, Int, InetAddress>> { it.first }.thenBy { it.second })
+    ?.third
+    ?.let(::hostText)
+
+/** How good an address is to type, lower first, or null for one others can't type. */
+private fun typedRank(address: InetAddress): Int? = when {
+    address.isLoopbackAddress -> null
+    address is Inet4Address && address.isSiteLocalAddress -> 0
+    address is Inet4Address && address.isLinkLocalAddress -> 1
+    address is Inet6Address && !address.isLinkLocalAddress && isRoomAddress(address) && (address.address[0].toInt() and 0xFE) == 0xFC -> 2
+    else -> null
+}
+
+/** An address as a URL's host writes it: 192.168.1.5, or IPv6 in brackets, shortened and without its zone ([fd12::5]). */
+internal fun hostText(address: InetAddress): String = when (address) {
+    is Inet6Address -> "[${ipv6Text(address.address)}]"
+    else -> address.hostAddress.orEmpty()
+}
+
+/** IPv6's 16 bytes written out as RFC 5952 says: lowercase, no leading zeros, and the longest run of two or more zero groups as ::. */
+internal fun ipv6Text(bytes: ByteArray): String {
+    val groups = (0 until 8).map { ((bytes[it * 2].toInt() and 0xFF) shl 8) or (bytes[it * 2 + 1].toInt() and 0xFF) }
+    var bestStart = -1
+    var bestLength = 1
+    var index = 0
+
+    while (index < 8) {
+        if (groups[index] != 0) {
+            index += 1
+            continue
         }
 
-    // Wi-Fi first, then a hotspot, then a cable or USB: the networks people in a room share.
-    return candidates
-        .sortedBy { (name, _) -> ROOM_INTERFACES.indexOfFirst { name.startsWith(it) } }
-        .firstOrNull()?.second
+        val start = index
+
+        while (index < 8 && groups[index] == 0) {
+            index += 1
+        }
+
+        if (index - start > bestLength) {
+            bestStart = start
+            bestLength = index - start
+        }
+    }
+
+    if (bestStart < 0) {
+        return groups.joinToString(":") { it.toString(16) }
+    }
+
+    val before = groups.subList(0, bestStart).joinToString(":") { it.toString(16) }
+    val after = groups.subList(bestStart + bestLength, 8).joinToString(":") { it.toString(16) }
+    return "$before::$after"
 }
 
 private val IPV4 = Regex("(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}")

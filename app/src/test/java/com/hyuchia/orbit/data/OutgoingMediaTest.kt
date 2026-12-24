@@ -83,13 +83,17 @@ class OutgoingMediaTest {
 
     private val frames = ByteArray(300) { (it * 7).toByte() }
 
+    /** A track's sample table of one chunk at `at`, of `samples` samples of `size` bytes each: where its frames are. */
+    private fun frameTable(at: Int, samples: Int = 1, size: Int = frames.size): ByteArray =
+        box("stbl", box("stsc", full(0, int(1), int(1), int(samples), int(1))), box("stsz", full(0, int(size), int(samples))), box("stco", full(0, int(1), int(at))))
+
     /** A phone's video: where it was filmed in `udta`, its maker in `meta`, its dates in its headers, and a phone's own trailer after it. */
     private fun cameraVideo(): ByteArray = box("ftyp", text("isom"), int(512), text("isomiso2mp41")) +
         box("mdat", frames) +
         box(
             "moov",
             header("mvhd"),
-            box("trak", header("tkhd"), box("mdia", header("mdhd"), box("hdlr", full(0, int(0), text("vide"), ByteArray(12), text("Video\u0000")))), box("udta", box("name", text("Camera")))),
+            box("trak", header("tkhd"), box("mdia", header("mdhd"), box("hdlr", full(0, int(0), text("vide"), ByteArray(12), text("Video\u0000"))), box("minf", frameTable(36))), box("udta", box("name", text("Camera")))),
             box("udta", box("©xyz", short(place.length), short(0x15C7), text(place))),
             box("meta", full(0, box("hdlr", full(0, int(0), text("mdta"), ByteArray(12), byteArrayOf(0))), box("keys", full(0, int(1), int(28), text("mdta"), text("com.android.manufacturer"))))),
         ) +
@@ -191,6 +195,68 @@ class OutgoingMediaTest {
     }
 
     @Test
+    fun `a video goes without what's in its media data beside its frames, either way, every frame where it was`() {
+        // ffmpeg's video, its media data made longer with what no track says is its frames, its movie after it, as cameras write it.
+        val located = File("src/test/resources/outgoing/located.mp4").readBytes()
+        val media = IsoBoxes.top(ArrayBytes(located)).first.single { it.type == "mdat" }
+        val extra = text("Hidden note $place http://127.0.0.1:18089/where?token=test-token")
+        val hiding = (located.copyOfRange(0, media.end.toInt()) + extra + located.copyOfRange(media.end.toInt(), located.size))
+            .also { ByteBuffer.wrap(it).putInt(media.start.toInt(), (media.end - media.start).toInt() + extra.size) }
+
+        val bytes = sent(OutgoingMedia.of(file("hiding.mp4", hiding))!!)
+        assertArrayEquals(OutgoingMedia.picture(hiding), bytes)
+        assertEquals(hiding.size, bytes.size)
+        assertFalse(bytes.says("Hidden note"))
+        assertFalse(bytes.says("127.0.0.1"))
+        // Every frame, the whole of the media data it had, as it was.
+        assertArrayEquals(located.copyOfRange(media.body.toInt(), media.end.toInt()), bytes.copyOfRange(media.body.toInt(), media.end.toInt()))
+    }
+
+    @Test
+    fun `a video whose index doesn't agree with itself doesn't go clean`() {
+        val type = box("ftyp", text("isom"), int(0), text("isom"))
+        val table = { sizes: ByteArray, chunks: ByteArray, at: Int -> box("moov", box("trak", box("mdia", box("minf", box("stbl", sizes, chunks, box("stco", full(0, int(1), int(at)))))))) }
+        val inTwo = box("stsc", full(0, int(1), int(1), int(2), int(1)))
+        val whole = { sizes: ByteArray -> table(sizes, inTwo, 0).let { movie -> type + table(sizes, inTwo, type.size + movie.size + 8) + box("mdat", frames) } }
+
+        // Two samples of 150 bytes in its one chunk: the frames, whole.
+        assertEquals(whole(box("stsz", full(0, int(150), int(2)))).size, sent(OutgoingMedia.of(file("agrees.mp4", whole(box("stsz", full(0, int(150), int(2))))))!!).size)
+        // Three samples where the chunks hold two, or a chunk past the end of the file.
+        assertNull(OutgoingMedia.of(file("three.mp4", whole(box("stsz", full(0, int(100), int(3)))))))
+        assertNull(OutgoingMedia.of(file("past.mp4", whole(box("stsz", full(0, int(1000), int(2)))))))
+        // Auxiliary information, which may be anywhere in the media data.
+        val auxiliary = type + box("moov", box("trak", box("mdia", box("minf", box("stbl", box("saio", full(0, int(1), int(0)))))))) + box("mdat", frames)
+        assertNull(OutgoingMedia.of(file("auxiliary.mp4", auxiliary)))
+    }
+
+    @Test
+    fun `a video whose index has more chunks than any video doesn't go, nor fill the memory`() {
+        // A million chunks of a byte each, a byte apart, in 6 MB: each a place to keep, and a gap to write over.
+        val chunks = 1 shl 20
+        val type = box("ftyp", text("isom"), int(0), text("isom"))
+
+        val movie = { mediaAt: Int ->
+            val offsets = ByteBuffer.allocate(4 * chunks)
+
+            for (chunk in 0 until chunks) {
+                offsets.putInt(mediaAt + 2 * chunk)
+            }
+
+            box("moov", box("trak", box("mdia", box("minf", box("stbl", box("stsc", full(0, int(1), int(1), int(1), int(1))), box("stsz", full(0, int(1), int(chunks))), box("stco", full(0, int(chunks), offsets.array())))))))
+        }
+
+        val video = type + movie(type.size + movie(0).size + 8) + box("mdat", ByteArray(2 * chunks))
+        val written = file("chunks.mp4", video)
+        val threads = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val before = threads.currentThreadAllocatedBytes
+
+        assertNull(OutgoingMedia.of(written))
+        assertNull(OutgoingMedia.picture(video))
+        val allocated = threads.currentThreadAllocatedBytes - before
+        assertTrue("allocated $allocated bytes", allocated < 16L * 1024 * 1024)
+    }
+
+    @Test
     fun `a QuickTime movie's media keeps no user data of its own`() {
         // QuickTime lets a track's media, and its media information, carry user data and metadata too.
         val media = box(
@@ -241,12 +307,40 @@ class OutgoingMediaTest {
     }
 
     @Test
+    fun `a video whose track says its frames are elsewhere, at an address or a path, doesn't go clean, and is asked about`() {
+        val reference = { flags: Int, address: String? ->
+            box("dinf", box("dref", full(0, int(1), box("url ", byteArrayOf(0, 0, 0, flags.toByte()), address?.let { text("$it\u0000") } ?: ByteArray(0)))))
+        }
+
+        val video = { information: ByteArray ->
+            box("ftyp", text("isom"), int(0), text("isom")) + box("moov", header("mvhd"), box("trak", header("tkhd"), box("mdia", header("mdhd"), box("minf", box("vmhd", full(0, ByteArray(8))), information)))) + box("mdat", frames)
+        }
+
+        // As every writer leaves it: this file, by its flag.
+        val here = video(reference(1, null))
+        assertEquals(here.size, sent(OutgoingMedia.of(file("here.mp4", here))!!).size)
+
+        for ((index, address) in listOf("http://127.0.0.1:18089/frames?token=test-token", "file:///storage/emulated/0/DCIM/frames.mp4").withIndex()) {
+            val elsewhere = video(reference(0, address))
+            assertNull(address, OutgoingMedia.of(file("elsewhere-$index.mp4", elsewhere)))
+            assertNull(address, OutgoingMedia.picture(elsewhere))
+            assertNotNull(address, OutgoingMedia.uncleanable(file("asked-$index.mp4", elsewhere)))
+        }
+    }
+
+    @Test
     fun `free space, fragments and when a live stream's fragments were made go without what they kept`() {
         // An editor that freed a box may leave what it said in the free space; fragments may carry their own user data.
+        // Its fragment's one run of one sample, the frames, in the media data right after the fragment, as its offset from the fragment's start says.
+        val fragment = { offset: Int ->
+            val run = box("trun", byteArrayOf(0, 0, 0x02, 0x01), int(1), int(offset), int(frames.size))
+            box("moof", box("mfhd", full(0, int(1))), box("traf", box("tfhd", full(0, int(1))), run, box("udta", box("©day", text("2026-10-21")))))
+        }
+
         val video = box("ftyp", text("iso6"), int(0), text("iso6")) +
             box("moov", header("mvhd"), box("free", text("udta ©xyz $place")), box("trak", header("tkhd"), box("mdia", header("mdhd"), box("minf", box("vmhd", full(0, ByteArray(8))))))) +
             box("prft", full(0, int(1), ByteArray(8) { 9 }, int(0))) +
-            box("moof", box("mfhd", full(0, int(1))), box("traf", box("tfhd", full(0, int(1))), box("udta", box("©day", text("2026-10-21"))))) +
+            fragment(fragment(0).size + 8) +
             box("mdat", frames) +
             box("skip", text("Test leftover"))
         val bytes = sent(OutgoingMedia.of(file("fragments.mp4", video))!!)
@@ -298,9 +392,9 @@ class OutgoingMediaTest {
     fun `a movie cut short in its media data after a whole one doesn't go, as its index points at frames that aren't there`() {
         // As the review's probe made one: the movie's frames in a second media data box, cut short after a whole first one.
         val type = box("ftyp", text("isom"), int(0), text("isom"))
-        val movie = { chunkAt: Int -> box("moov", box("trak", box("mdia", box("minf", box("stbl", box("stco", full(0, int(1), int(chunkAt)))))))) }
-        val first = box("mdat", text("Test complete frames"))
         val later = box("mdat", text("Test later frames that aren't whole"))
+        val movie = { chunkAt: Int -> box("moov", box("trak", box("mdia", box("minf", frameTable(chunkAt, size = later.size - 8))))) }
+        val first = box("mdat", text("Test complete frames"))
         val laterAt = type.size + movie(0).size + first.size
         val whole = type + movie(laterAt + 8) + first + later
         val cut = whole.copyOfRange(0, laterAt + 13)

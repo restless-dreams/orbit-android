@@ -64,6 +64,17 @@
     <string name="export_could_not_make">Orbit couldn’t make this file. Try again in a moment.</string>
     <string name="export_no_room">Orbit couldn’t make this file. Is this device’s storage full?</string>
     <string name="export_could_not_save">Orbit couldn’t save this file there. Try another place.</string>
+    <string name="export_could_not_keep">Orbit couldn’t keep a copy of the file that’s there while it replaces it, so it left that file as it was. Save it as a new file, or make room on this device.</string>
+    <string name="export_could_not_put_back">Orbit couldn’t save this file there, nor put back the file it was replacing. Orbit kept that file on this device, for you to save somewhere else.</string>
+    <string name="export_could_not_put_back_or_keep">Orbit couldn’t save this file there, nor put back the file it was replacing. Try another place.</string>
+    <string name="export_locked_before_saving">Private maps locked before this file was saved, so Orbit didn’t save it. Unlock them and save it again.</string>
+    <string name="export_saved">Orbit saved the file.</string>
+    <string name="export_kept_title">Orbit kept a file it couldn’t put back</string>
+    <string name="export_kept_text">Saving over “%1$s” didn’t work, and Orbit couldn’t put back what it held before, so it kept that on this device. Save it somewhere, or let it go.</string>
+    <string name="export_kept_text_unnamed">Saving over a file didn’t work, and Orbit couldn’t put back what it held before, so it kept that on this device. Save it somewhere, or let it go.</string>
+    <string name="export_kept_save">Save it</string>
+    <string name="export_kept_let_go">Let it go</string>
+    <string name="export_kept_file_name">Orbit file</string>
     <string name="export_too_much_to_copy">This is too much to copy at once. Share or save it instead.</string>
     <!-- In the YAML and OPML rows of a map Orbit only shows, which it won't write anew. -->
     <string name="export_newer_map_not_written">A newer version of Orbit made this map, so this one can’t write it this way. Update Orbit, or export it as markdown.</string>

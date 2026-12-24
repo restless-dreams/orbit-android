@@ -114,3 +114,4 @@ Releasing for the first time on a store takes longer than the release itself: F-
     - A new Gradle: F-Droid's build server runs Gradle through its own `gradlew-fdroid`, which knows each version's checksum, so check that it knows the new one before the wrapper moves to it.
     - The target SDK: Google Play asks updates to target a recent Android, a year behind the newest at most. Move `targetSdk` with the libraries, and try what the new Android changes for apps.
     - Then see what resolves (`./gradlew :app:dependencies --configuration libreReleaseRuntimeClasspath`): a library the libre build didn't have before needs a look (AGENTS.md, "No Google Play services in libre"), and the licenses screen lists it by itself.
+      A license no library had before needs its text in `app/config/licenses/`, which `LicenseTextsTest` asks for: the build never downloads one (CONTRIBUTING.md, "The licenses screen").

@@ -1,4 +1,8 @@
 import com.android.build.api.variant.ResValue
+import java.util.Timer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.timer
 
 plugins {
     alias(libs.plugins.android.application)
@@ -39,8 +43,8 @@ android {
         minSdk = 29
         targetSdk = 36
         // One more with each release, whatever its name: stores and Android tie every update to it.
-        versionCode = 7
-        versionName = "0.5.1"
+        versionCode = 8
+        versionName = "0.6.0"
         // Big videos are made smaller only with an encoder in the phone's hardware, quick and kind to its battery
         // (media/VideoMaker.kt). Debug builds take the software one too, so emulators, which have no other, make them.
         buildConfigField("boolean", "SOFTWARE_VIDEO_ENCODING", "false")
@@ -171,7 +175,13 @@ androidComponents {
 }
 
 // The open-source notices: every library the app ships, and Orbit and the font, which aren't libraries the plugin finds.
+// Offline, the plugin takes every license text from config/licenses/ (CONTRIBUTING.md, "The licenses screen"). Online,
+// it downloads the texts of the licenses libraries' POMs name, from spdx.org or SPDX's data on GitHub, whichever answers,
+// as they are that day: two builds of one commit would differ (F-Droid publishes a version only when its build matches
+// the release's APK byte for byte), and a build without a network would list those licenses without their texts.
 aboutLibraries {
+    offlineMode = true
+
     collect {
         configPath = file("config")
     }
@@ -221,6 +231,8 @@ dependencies {
     implementation(libs.coil.gif)
     // Pictures from the web, in the details and full screen.
     implementation(libs.coil.network.okhttp)
+    // The assistant's requests to the AI makers: HTTPS, server-sent events, nothing else (assistant/MakerHttp.kt).
+    implementation(libs.okhttp)
     // Pictures full screen, zoomed and flicked away.
     implementation(libs.telephoto.zoomable.image.coil3)
     implementation(libs.telephoto.flick)
@@ -256,6 +268,9 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    // A fake AI maker on the test's own machine: recorded answers, never the network.
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.okhttp.tls)
     testImplementation(libs.icu4j)
     // Android's framework on the JVM, for the tests that need it (see robolectric.properties), and Glance's widget tests.
     testImplementation(libs.robolectric)
@@ -279,6 +294,111 @@ dependencies {
 // which CI runs, compares the screens with them.
 roborazzi {
     outputDir.set(file("src/test/screenshots"))
+}
+
+/**
+ * Names a unit test still running `limitMinutes` after it started, instead of leaving CI's job to time out with a log
+ * that says nothing: it logs the test, and what every thread of the test JVM running it is doing (`jcmd Thread.print`),
+ * then stops that JVM, so the build fails there. It watches from the build's process, as Gradle reports each test's
+ * start and end, so the tests run as they always did: Robolectric's keep their own thread, which JUnit's `Timeout`
+ * would take from them.
+ */
+class HangingTestWatch(private val limitMinutes: Long) : TestListener {
+    @Transient
+    private var running: MutableMap<String, Long>? = null
+
+    @Transient
+    private var watch: Timer? = null
+
+    override fun beforeSuite(suite: TestDescriptor) {
+        if (suite.parent == null) {
+            val started = ConcurrentHashMap<String, Long>()
+            running = started
+            watch = timer("Hanging unit tests", daemon = true, period = 15_000L) { look(started) }
+        }
+    }
+
+    override fun afterSuite(suite: TestDescriptor, result: TestResult) {
+        if (suite.parent == null) {
+            watch?.cancel()
+        }
+    }
+
+    override fun beforeTest(test: TestDescriptor) {
+        running?.put("${test.className}.${test.name}", System.nanoTime())
+    }
+
+    override fun afterTest(test: TestDescriptor, result: TestResult) {
+        running?.remove("${test.className}.${test.name}")
+    }
+
+    private fun look(started: MutableMap<String, Long>) {
+        val now = System.nanoTime()
+
+        for ((test, start) in started) {
+            if (now - start > TimeUnit.MINUTES.toNanos(limitMinutes) && started.remove(test) != null) {
+                stop(test)
+            }
+        }
+    }
+
+    // The test JVM is one of this build's own processes; the one running the test names its class in a thread's stack.
+    private fun stop(test: String) {
+        val log = Logging.getLogger(HangingTestWatch::class.java)
+        val className = test.substringBeforeLast('.').substringBefore('[')
+        val executors = ProcessHandle.current().descendants().toList().filter { "Gradle Test Executor" in it.info().commandLine().orElse("") }
+        val dumps = executors.associateWith { executor -> threads(executor) }
+        val hanging = if (executors.size == 1) dumps else dumps.filterValues { className in it }
+
+        if (hanging.isEmpty()) {
+            log.error("$test is still running after $limitMinutes min, and no test JVM's threads name it, so none is stopped. Their threads:")
+            dumps.values.forEach(log::error)
+            return
+        }
+
+        log.error("$test is still running after $limitMinutes min: stopping its test JVM. Its threads:")
+
+        for ((executor, dump) in hanging) {
+            log.error(dump)
+            executor.destroyForcibly()
+        }
+    }
+
+    private fun threads(executor: ProcessHandle): String {
+        val java = File(executor.info().command().orElse("java"))
+        val jcmd = java.resolveSibling("jcmd").takeIf { it.exists() }?.path ?: "jcmd"
+        val output = File.createTempFile("threads", ".txt")
+
+        try {
+            val process = ProcessBuilder(jcmd, executor.pid().toString(), "Thread.print").redirectErrorStream(true).redirectOutput(output).start()
+
+            // A JVM that never reaches a safepoint never answers: its threads go unsaid, and it's stopped all the same.
+            if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                return "jcmd ${executor.pid()} Thread.print didn't answer in 30 seconds."
+            }
+
+            return output.readText()
+        } finally {
+            output.delete()
+        }
+    }
+}
+
+// A unit test that hangs fails the build with its name and its threads, after ten minutes, or orbit.unitTestMinutes;
+// not with --debug-jvm, where a test waits at a breakpoint as long as it's looked at.
+val unitTestMinutes = providers.gradleProperty("orbit.unitTestMinutes").map(String::toLong).orElse(10L)
+
+tasks.withType<Test>().configureEach {
+    val minutes = unitTestMinutes
+
+    doFirst {
+        val test = this as Test
+
+        if (!test.debugOptions.enabled.get()) {
+            test.addTestListener(HangingTestWatch(minutes.get()))
+        }
+    }
 }
 
 // The libraries the release builds ship are locked (gradle.lockfile), so one that's new or changes shows in review as

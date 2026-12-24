@@ -57,6 +57,7 @@ import java.nio.file.Files
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Pictures and live photos' movies from the phone take a while to copy in,
@@ -358,6 +359,48 @@ class PictureCopiesTest {
         HELD.getValue("movie").countDown()
         scope.coroutineContext.job.children.toList().joinAll()
         assertEquals(1, motions.size)
+    }
+
+    @Test
+    fun `of two movies chosen for a live photo, the last one chosen goes on it, whichever copy finishes first`() = runBlocking {
+        lake("media/picture-1.jpg")
+        FILES["older"] = File("src/test/resources/live/iphone-live.mov")
+        FILES["newer"] = File("src/test/resources/live/iphone-live.mov")
+        HELD["older"] = CountDownLatch(1)
+        REACHED["older"] = CountDownLatch(1)
+
+        // The first movie chosen comes from far away; the one chosen after it, for the same picture, is copied in at once.
+        adding.addMotion("lake", address("older"), context.contentResolver)
+        withContext(Dispatchers.IO) { REACHED.getValue("older").await(WAIT_MILLISECONDS, TimeUnit.MILLISECONDS) }
+        adding.addMotion("lake", address("newer"), context.contentResolver)
+        until { synchronized(motions) { motions.size == 1 } }
+        val newer = motions.single().second.getValue("motion").jsonObject.getValue("src").jsonPrimitive.content
+
+        // The first one's copy finishes now: the picture keeps the newer movie, and the late copy goes.
+        HELD.getValue("older").countDown()
+        scope.coroutineContext.job.children.toList().joinAll()
+
+        assertEquals(1, motions.size)
+        assertEquals(listOf("picture-1.jpg", newer.removePrefix("media/")).sorted(), media())
+    }
+
+    @Test
+    fun `a pasted picture the map no longer takes once it's copied in stays out, and so does its copy`() = runBlocking {
+        lake("media/picture-1.jpg")
+        FILES["slow"] = animation("orbit.gif")
+        HELD["slow"] = CountDownLatch(1)
+        REACHED["slow"] = CountDownLatch(1)
+        val takes = AtomicBoolean(true)
+
+        // Pasted, and while it copies in, the map stops taking pastes: it locked, say, unlocked again or not.
+        adding.addPicture("lake", address("slow"), context.contentResolver, pasted = true, takes = { takes.get() })
+        withContext(Dispatchers.IO) { REACHED.getValue("slow").await(WAIT_MILLISECONDS, TimeUnit.MILLISECONDS) }
+        takes.set(false)
+        HELD.getValue("slow").countDown()
+        scope.coroutineContext.job.children.toList().joinAll()
+
+        assertTrue(updates.isEmpty())
+        assertEquals(listOf("picture-1.jpg"), media())
     }
 
     /** A page that says a drop lands on the lake. */

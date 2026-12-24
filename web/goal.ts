@@ -136,20 +136,23 @@ const places = (value: number): number => {
 
 /**
  * `amount` added to `value` as decimals add, so 0.1 and 0.2 make 0.3: both
- * counted in the smallest unit either is written in. Counts past the whole
- * numbers JavaScript holds exactly would come out wrong, so numbers that
- * large add as they are, to the nearest number there is.
+ * counted in the smallest unit either is written in, however small. Counts
+ * past the whole numbers JavaScript holds exactly would come out wrong, as
+ * would units past the smallest number it holds, so numbers that large, or
+ * that small, add as they are, to the nearest number there is.
  */
 export const addAmount = (value: number, amount: number): number => {
-  const scale = 10 ** Math.min(12, Math.max(places(value), places(amount)));
+  const decimals = Math.max(places(value), places(amount));
+  const scale = 10 ** decimals;
   const valueCount = Math.round(value * scale);
   const amountCount = Math.round(amount * scale);
 
-  if (Math.abs(valueCount) > Number.MAX_SAFE_INTEGER / 2 || Math.abs(amountCount) > Number.MAX_SAFE_INTEGER / 2) {
+  if (!Number.isFinite(scale) || Math.abs(valueCount) > Number.MAX_SAFE_INTEGER / 2 || Math.abs(amountCount) > Number.MAX_SAFE_INTEGER / 2) {
     return value + amount + 0;
   }
 
-  return (valueCount + amountCount) / scale + 0;
+  // Read back as the decimal it is, rather than divided by the scale: past 22 places, no number holds the scale exactly.
+  return Number(`${valueCount + amountCount}e-${decimals}`) + 0;
 };
 
 /**

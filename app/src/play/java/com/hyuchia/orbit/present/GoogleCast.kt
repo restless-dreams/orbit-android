@@ -1,6 +1,8 @@
 package com.hyuchia.orbit.present
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.ContextThemeWrapper
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -145,11 +147,31 @@ internal interface TvChannel {
 
     /** Hears each message the TV sends, until it's given null. */
     fun listen(listener: ((String) -> Unit)?)
+
+    /** Whether the phone is connected to the TV now: not while Cast has the session suspended, as on a Wi-Fi that drops for a moment. */
+    val connected: Boolean
+
+    /** Whether Cast has the session suspended, to resume it: not once it has ended, as when the TV went or the presenter stopped casting. */
+    val suspended: Boolean
+
+    /** Runs `action` once, on the main thread, when Cast resumes the session after it was suspended; never once it ends. */
+    fun whenReconnected(action: () -> Unit)
+
+    /**
+     * Stops casting to the TV, from the main thread: its session ends, and
+     * the receiver with it, so the TV shows nothing more of the phone's.
+     * Nothing when the phone has moved on to another TV, or none.
+     */
+    fun disconnect()
 }
 
 /** The app's channel on a Cast session. */
 private class SessionChannel(private val session: CastSession) : TvChannel {
     override val name: String? = session.castDevice?.friendlyName
+
+    override val connected: Boolean get() = session.isConnected
+
+    override val suspended: Boolean get() = session.isSuspended
 
     override fun send(message: String, failed: (Int) -> Unit) {
         session.sendMessage(NAMESPACE, message).setResultCallback { status ->
@@ -168,6 +190,57 @@ private class SessionChannel(private val session: CastSession) : TvChannel {
             }
         } catch (failure: IOException) {
             Logs.warn(TAG, "Couldn't listen to the TV, or stop", failure)
+        }
+    }
+
+    override fun whenReconnected(action: () -> Unit) {
+        val manager = started.value?.sessionManager ?: return
+        val main = Handler(Looper.getMainLooper())
+
+        val listener = object : SessionManagerListener<CastSession> {
+            private var done = false
+
+            override fun onSessionResumed(resumed: CastSession, wasSuspended: Boolean) {
+                if (resumed === session && !done) {
+                    finish()
+                    action()
+                }
+            }
+
+            override fun onSessionEnded(ended: CastSession, error: Int) {
+                if (ended === session) {
+                    finish()
+                }
+            }
+
+            // Cast goes through its listeners as it calls them: this one goes once it's done.
+            private fun finish() {
+                done = true
+                main.post { manager.removeSessionManagerListener(this, CastSession::class.java) }
+            }
+
+            override fun onSessionStarting(starting: CastSession) = Unit
+            override fun onSessionStarted(started: CastSession, sessionId: String) = Unit
+            override fun onSessionStartFailed(failed: CastSession, error: Int) = Unit
+            override fun onSessionEnding(ending: CastSession) = Unit
+            override fun onSessionResuming(resuming: CastSession, sessionId: String) = Unit
+            override fun onSessionResumeFailed(failed: CastSession, error: Int) {
+                if (failed === session) {
+                    finish()
+                }
+            }
+
+            override fun onSessionSuspended(suspended: CastSession, reason: Int) = Unit
+        }
+
+        manager.addSessionManagerListener(listener, CastSession::class.java)
+    }
+
+    override fun disconnect() {
+        val manager = started.value?.sessionManager ?: return
+
+        if (manager.currentCastSession === session) {
+            manager.endCurrentSession(true)
         }
     }
 }
@@ -189,7 +262,14 @@ private class SessionChannel(private val session: CastSession) : TvChannel {
  * A presentation's end goes to the TV at once, never in line behind what's
  * still on its way: a command sent before it, waiting or being made ready,
  * such as a map whose pictures are being shrunk as a private map locks,
- * never reaches the TV. The TV stays connected, for the next presentation.
+ * never reaches the TV. The TV stays connected, for the next presentation,
+ * unless an end doesn't reach it, as Cast says, while the phone is still
+ * connected to it: then the TV may still show the map, a private one that
+ * just locked with the screen off say, and the phone stops casting to it
+ * ([TvChannel.disconnect]). A session Cast has suspended keeps casting, to
+ * resume, and the end goes again as it does: the TV's receiver puts the map
+ * away by itself only once no phone is connected to it, which a phone back
+ * soon enough, or another one, never lets happen.
  *
  * A message that doesn't reach the TV, as Cast says, leaves it out of step
  * with the presenter: the presenter hears it ([trouble]), and can send the
@@ -238,6 +318,12 @@ class CastAudience internal constructor(
     /** Whether the presentation is over on this TV: what doesn't reach it from then on doesn't matter. */
     @Volatile
     private var closed = false
+
+    /** Whether the phone stopped casting to the TV, as an end didn't reach it ([unheardEnd]). */
+    private var disconnected = false
+
+    /** Whether an end that didn't reach the TV goes again once Cast resumes the session it suspended ([unheardEnd]). */
+    private var endOwed = false
 
     /** The commands on their way to the TV, in order, until the audience closes. */
     private val delivery: Job
@@ -307,7 +393,7 @@ class CastAudience internal constructor(
         greet()
     }
 
-    /** The TV stays connected, back on its waiting screen, ready for the next presentation. */
+    /** The TV stays connected, back on its waiting screen, ready for the next presentation, once it hears that the presentation is over. */
     override fun close() {
         // The screen's work ends with the presentation: what's still on its way is dropped, and the TV hears the end now.
         delivery.cancel()
@@ -317,21 +403,68 @@ class CastAudience internal constructor(
         channel.listen(null)
     }
 
+    /**
+     * An end didn't reach the TV: nothing says it stopped showing the map,
+     * which its receiver keeps on screen for as long as the phone is
+     * connected, so the phone stops casting to it. The end the presentation
+     * stops with is enough, as a private map locks with the screen off and
+     * its screen goes only once the phone is woken. While Cast has the
+     * session suspended, the end is owed: it goes again as the session
+     * resumes, and stops the casting in turn when it doesn't reach the TV.
+     * A session that has ended owes nothing: its receiver went with it, or
+     * goes as the TV loses the phone.
+     */
+    private fun unheardEnd() {
+        if (disconnected || endOwed) {
+            return
+        }
+
+        if (!channel.connected && !channel.suspended) {
+            Logs.note(TAG, "The presentation's end didn't reach the TV, whose session has ended")
+            return
+        }
+
+        if (!channel.connected) {
+            Logs.warn(TAG, "The presentation's end didn't reach the TV, which the phone has lost for now: it goes again as the phone is back")
+            endOwed = true
+
+            channel.whenReconnected {
+                endOwed = false
+                end()
+            }
+
+            return
+        }
+
+        Logs.warn(TAG, "The presentation's end didn't reach the TV: casting to it stops")
+        disconnected = true
+        channel.disconnect()
+    }
+
     /** The phone's hello, with the protocol it speaks, and the app's language and words. */
     private fun greet() {
         deliver(protocolJson.encodeToString(SenderHello.serializer(), SenderHello(AUDIENCE_PROTOCOL, BuildConfig.VERSION_NAME)))
         deliver(protocolJson.encodeToString(LanguageCommand.serializer(), LanguageCommand(words)))
     }
 
-    /** The presentation ends on the TV now: what was sent before, still waiting or being made ready, never goes. */
+    /**
+     * The presentation ends on the TV now: what was sent before, still
+     * waiting or being made ready, never goes. An end that doesn't reach
+     * the TV stops the casting ([unheardEnd]).
+     */
     private fun end() {
         ended += 1
-        deliver(protocolJson.encodeToString(AudienceCommand.serializer(), AudienceCommand.End))
+        deliver(protocolJson.encodeToString(AudienceCommand.serializer(), AudienceCommand.End), ::unheardEnd)
     }
 
-    private fun deliver(json: String) {
+    /** Sends `json` to the TV, in parts when it's too long for one message; `unheard` hears when one doesn't reach it. */
+    private fun deliver(json: String, unheard: () -> Unit = {}) {
         val sending = sendings
-        val failed = { status: Int -> missed(status, sending) }
+
+        val failed = { status: Int ->
+            missed(status, sending)
+            unheard()
+        }
 
         if (json.length <= CAST_PART_LENGTH) {
             channel.send(json, failed)

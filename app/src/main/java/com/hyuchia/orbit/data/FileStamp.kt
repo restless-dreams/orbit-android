@@ -2,6 +2,7 @@ package com.hyuchia.orbit.data
 
 import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
 import android.system.StructStat
 import android.system.StructTimespec
 import java.io.File
@@ -39,6 +40,14 @@ data class FileStamp(val path: String, val size: Long, val modified: Long, val c
     fun isOpenAt(descriptor: FileDescriptor): Boolean =
         opened(descriptor, path)?.let { it.size == size && it.modified == modified && it.changed == changed && it.identity == identity } == true
 
+    /**
+     * This stamp as a line of text to keep, which another stamp has only
+     * while the file is this one, unchanged: its identity, size, time and
+     * change time. Null when it has no change time or identity to tell a
+     * file written again in place at the same size and time by.
+     */
+    val token: String? get() = if (changed == null || identity == null) null else "$identity/$size/$modified/$changed"
+
     companion object {
         /**
          * The stamp of `file` itself, never of what it links to: a link put
@@ -47,6 +56,28 @@ data class FileStamp(val path: String, val size: Long, val modified: Long, val c
          */
         fun of(file: File): FileStamp? = try {
             if (ON_ANDROID) android(file) else unix(file.toPath(), file.path, LinkOption.NOFOLLOW_LINKS) ?: basic(file)
+        } catch (unreadable: IOException) {
+            null
+        } catch (refused: SecurityException) {
+            null
+        }
+
+        /**
+         * The stamp of the regular file open at `descriptor`, told by the
+         * descriptor alone, said for `name`: as one a folder's app opened
+         * for this app is, whose path this app can't see. Null for anything
+         * else (a pipe, as a cloud drive's app may give), or when it can't
+         * be told: on a JVM that keeps its descriptors' numbers to itself,
+         * there's no path to say it by either.
+         */
+        fun ofOpen(descriptor: FileDescriptor, name: String): FileStamp? = try {
+            if (ON_ANDROID) {
+                Os.fstat(descriptor).takeIf { OsConstants.S_ISREG(it.st_mode) }?.let { stamp(it, name) }
+            } else {
+                descriptorNumber(descriptor)?.let { unix(Paths.get("/proc/self/fd/$it"), name, regularOnly = true) }
+            }
+        } catch (failed: ErrnoException) {
+            null
         } catch (unreadable: IOException) {
             null
         } catch (refused: SecurityException) {
@@ -83,13 +114,17 @@ data class FileStamp(val path: String, val size: Long, val modified: Long, val c
 
         private fun nanoseconds(time: StructTimespec): Long = time.tv_sec * 1_000_000_000L + time.tv_nsec
 
-        /** The stamp from what Linux says of the file at `at`, or null where its storage doesn't say. */
-        private fun unix(at: Path, path: String, vararg options: LinkOption): FileStamp? {
+        /** The stamp from what Linux says of the file at `at`, or null where its storage doesn't say, or, `regularOnly`, when it isn't a regular file. */
+        private fun unix(at: Path, path: String, vararg options: LinkOption, regularOnly: Boolean = false): FileStamp? {
             val attributes = try {
-                Files.readAttributes(at, "unix:size,lastModifiedTime,ctime,ino,dev", *options)
+                Files.readAttributes(at, "unix:size,lastModifiedTime,ctime,ino,dev,mode", *options)
             } catch (unsupported: UnsupportedOperationException) {
                 return null
             } catch (unknown: IllegalArgumentException) {
+                return null
+            }
+
+            if (regularOnly && (attributes["mode"] as? Int)?.let { it and FILE_TYPE == REGULAR_FILE } != true) {
                 return null
             }
 
@@ -118,6 +153,12 @@ data class FileStamp(val path: String, val size: Long, val modified: Long, val c
         } catch (closed: RuntimeException) {
             null
         }
+
+        /** The bits of a Unix file mode that say what kind of file it is. */
+        private const val FILE_TYPE = 0xF000
+
+        /** Those bits for a regular file. */
+        private const val REGULAR_FILE = 0x8000
 
         /** Whether this is Android, whose own calls say what a file and a descriptor are; elsewhere, as in tests, Java's and Linux's. */
         private val ON_ANDROID = System.getProperty("java.vendor").orEmpty().contains("Android")

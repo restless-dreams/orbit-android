@@ -23,6 +23,11 @@
         <item quantity="one">The file wasn’t added: its idea is gone</item>
         <item quantity="other">The %d files weren’t added: their idea is gone</item>
     </plurals>
+    <!-- Files chosen in the editor that were copied in while their private map locked, even unlocked again since: they weren't added. -->
+    <plurals name="files_not_added_now">
+        <item quantity="one">The file wasn’t added: the map can’t change right now</item>
+        <item quantity="other">The %d files weren’t added: the map can’t change right now</item>
+    </plurals>
     <!-- While a file is copied in. %1$s is its name. -->
     <string name="files_copying">Copying %1$s…</string>
     <!-- Under the file being copied, while more follow it. -->

@@ -8,6 +8,7 @@ import android.content.MutableContextWrapper
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -80,8 +81,12 @@ internal const val PAGE_POLICY = "default-src 'none'; script-src 'self'; style-s
     "img-src 'self' https: data: blob:; media-src 'self' https: blob:; font-src 'self' data:; connect-src 'self' https: data: blob:; " +
     "frame-src $PLAYER_FRAMES; object-src 'none'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests"
 
-/** A job the page couldn't do, and why ([kind]): the page can't do any, or couldn't do this one. */
-class PageException(message: String, val kind: Kind = Kind.JobFailed) : Exception(message) {
+/**
+ * A job the page couldn't do, and why ([kind]): the page can't do any, or couldn't do this one. `crashed`, for a
+ * page that [Kind.Stopped], when its process crashed rather than being stopped by Android or the page closed: the
+ * job may be what crashed it, and would again.
+ */
+class PageException(message: String, val kind: Kind = Kind.JobFailed, val crashed: Boolean = false) : Exception(message) {
     enum class Kind(
         /** Whether no page can do jobs for a while: another try now, or for the next map, would fail the same. */
         val lasting: Boolean,
@@ -97,6 +102,9 @@ class PageException(message: String, val kind: Kind = Kind.JobFailed) : Exceptio
 
         /** The page's process stopped, or the page closed: a new page can do the job. */
         Stopped(lasting = false),
+
+        /** The page stopped answering while it had jobs, and was let go ([OrbitPage.watchesJobs]): a new page can do the job. */
+        WentQuiet(lasting = false),
 
         /** The page answered this job with an error of its own, in its words, maybe not the app's language. */
         Refused(lasting = false),
@@ -125,6 +133,13 @@ class OrbitPage internal constructor(
 
     /** Whether Orbit is in sight: the page's watchdogs count only that time. */
     private val sight: Lifecycle = ProcessLifecycleOwner.get().lifecycle,
+
+    /**
+     * Keeps a line about a job that ended without its answer: what kind of
+     * job, how long it waited, and why. Never anything of a map's, so
+     * release builds keep it ([com.hyuchia.orbit.data.CrashLog.note]).
+     */
+    private val troubles: (String) -> Unit = {},
 ) : MapPage {
     /** The page's path: the only one of the app's own this view loads as a page. */
     private val pagePath: String? = pageUrl.toUri().path
@@ -143,6 +158,9 @@ class OrbitPage internal constructor(
     private val waiting = WaitingCommands()
     private var nextJob = 1
     private val jobs = mutableMapOf<Int, CompletableDeferred<JsonElement?>>()
+
+    /** Each job's kind and when it was asked, by its number, while it lasts: what a line about its trouble says ([troubles]). */
+    private val jobsAsked = mutableMapOf<Int, AskedJob>()
 
     /** Where commands go once the page said hello: back to its own frame, on the channel it said hello on. */
     private var channel: ((String) -> Unit)? = null
@@ -179,6 +197,9 @@ class OrbitPage internal constructor(
     /** Whether the page's process stopped, or the page was destroyed. */
     private var stopped = false
 
+    /** Whether the page's process stopped as it crashed, rather than Android stopping it. */
+    private var crashed = false
+
     /** Whether the page itself didn't load: every job fails at once, rather than waiting for it. */
     private var loadFailed = false
 
@@ -202,16 +223,60 @@ class OrbitPage internal constructor(
     /** Gives up on a page that hasn't said the map it was sent is ready ([READY_WAIT]), as one stuck drawing it. */
     private val notReady = SightedWait(watching) { didNotLoad("The page didn't say the map was ready") }
 
+    /**
+     * Whether the page's jobs are watched for a page that stopped answering:
+     * the pool's spare page's, which no screen shows ([PagePool]). While it
+     * has jobs, a page that said nothing for [JOB_SILENCE] since its last job
+     * was sent is asked to answer, and one that doesn't answer in
+     * [ANSWER_WAIT] is given up on ([onStuck]), however many jobs came after
+     * the ask, which waits ahead of them: every job on it fails then,
+     * rather than each waiting out its own [REQUEST_TIMEOUT]. The page answers
+     * between its jobs' steps, so the ask waits behind any step that doesn't
+     * pause (a map tool on the biggest map, a picture's layout), and the
+     * other pages' too, as they share one renderer: [ANSWER_WAIT] is far past
+     * the longest measured. A job that's merely slow, as a picture of a map
+     * waiting on the web, is on a page that answers, and keeps its time; and
+     * while a job that can work long without a pause is on the page ([runsLong]:
+     * a picture bigger than a thumbnail, an import, a conversion), the page is
+     * never given up on: its jobs keep their own time.
+     */
+    var watchesJobs = false
+        set(value) {
+            field = value
+
+            if (value) {
+                watchJobs()
+            } else {
+                stopWatchingJobs()
+            }
+        }
+
+    /** Hears that the page stopped answering, its jobs failed already: whoever keeps it lets it go. Without one, it's destroyed. */
+    var onStuck: (() -> Unit)? = null
+
+    /** Whether the page said anything since its jobs' watch last looked. */
+    private var heard = false
+
+    /** Looks whether a page with jobs said anything for a while, and asks one that didn't to answer. */
+    private val quiet = SightedWait(watching) { lookAtQuiet() }
+
+    /** Gives up on a page asked to answer that didn't. */
+    private val unanswered = SightedWait(watching) { stuck() }
+
     /** Pauses the waits while Orbit is out of sight, and counts again once it's back. */
     private val sightWatcher = LifecycleEventObserver { _, event ->
         when (event) {
             Lifecycle.Event.ON_STOP -> {
                 notStarted.pause()
                 notReady.pause()
+                quiet.pause()
+                unanswered.pause()
             }
             Lifecycle.Event.ON_START -> {
                 notStarted.resume()
                 notReady.resume()
+                quiet.resume()
+                unanswered.resume()
             }
             else -> Unit
         }
@@ -239,6 +304,18 @@ class OrbitPage internal constructor(
     /** The language and words the page last heard from [speak]. */
     private var spoken: PageWords? = null
 
+    /**
+     * Whether the view has been in a window, as a screen's page is. WebView
+     * counts a view that never was as one that shows, so its page works off
+     * screen; but one that was only while it's in a window that shows. Out
+     * of it, the page is hidden for good, and Chromium freezes a page that's
+     * hidden for five minutes: what's sent to it then waits until it shows
+     * again, which off screen it never does. So the pool never keeps such a
+     * page as its spare ([PagePool.give]).
+     */
+    var wasInWindow = false
+        private set
+
     val webView: WebView = createView(application, mapsDirectory)
 
     init {
@@ -254,8 +331,8 @@ class OrbitPage internal constructor(
         send(command, job = null)
     }
 
-    /** Sends a command: `job` is its number, for a job's. */
-    private fun send(command: MapCommand, job: Int?) {
+    /** Sends a command, `job` its number for a job's, and returns it as it went. */
+    private fun send(command: MapCommand, job: Int?): String {
         val kind = when (command) {
             is MapCommand.Load -> {
                 expectedMap = command.mapId
@@ -273,11 +350,14 @@ class OrbitPage internal constructor(
         }
 
         updateReadableMaps()
-        sendEncoded(protocolJson.encodeToString(MapCommand.serializer(), command), kind, job)
+        val encoded = protocolJson.encodeToString(MapCommand.serializer(), command)
+        sendEncoded(encoded, kind, job)
 
         if (kind == WaitingCommands.Kind.NewMap) {
             awaitReady()
         }
+
+        return encoded
     }
 
     private fun updateReadableMaps() {
@@ -388,7 +468,7 @@ class OrbitPage internal constructor(
     /** Sends a job and waits for its answer. */
     override suspend fun <T> request(answer: DeserializationStrategy<T>, command: (job: Int) -> MapCommand): T {
         if (stopped) {
-            throw PageException(application.getString(R.string.page_stopped), PageException.Kind.Stopped)
+            throw PageException(application.getString(R.string.page_stopped), PageException.Kind.Stopped, crashed)
         }
 
         if (!drawsMaps) {
@@ -419,15 +499,25 @@ class OrbitPage internal constructor(
 
         // An answer that never comes (a message lost, a page stuck) is given up on, rather than waited for forever.
         val value = try {
-            send(sent, job)
+            jobsAsked[job] = AskedJob(commandKind(send(sent, job)), SystemClock.uptimeMillis(), runsLong(sent))
+
+            // The page's silence counts from its latest job, one it's working on may hold the others up a while; but a
+            // check already sent keeps its time, as it's ahead of this job in the page's queue: on a page that's stuck,
+            // jobs coming one after another would otherwise put off finding it out for good.
+            if (!unanswered.waiting) {
+                quiet.cancel()
+                watchJobs()
+            }
+
             withTimeout(REQUEST_TIMEOUT) { result.await() }
         } catch (late: TimeoutCancellationException) {
-            Logs.warn(TAG, "The page didn't answer job $job in $REQUEST_TIMEOUT")
+            troubled(job, "got no answer")
             throw PageException(application.getString(R.string.page_did_not_answer), PageException.Kind.DidNotAnswer)
         } finally {
             // Answered, given up on, or no longer wanted by whoever asked: a job left behind would keep the page busy for good.
             val unanswered = jobs.remove(job) != null
             val unsent = waiting.forget(job)
+            jobsAsked.remove(job)
 
             // One the page has, it calls off: its parsing, drawing and pictures would go on for no one.
             if (unanswered && !unsent) {
@@ -437,6 +527,7 @@ class OrbitPage internal constructor(
             jobGrants = jobGrants.filterValues { it.job != job }
 
             if (jobs.isEmpty()) {
+                stopWatchingJobs()
                 onIdle?.invoke()
             }
         }
@@ -458,6 +549,84 @@ class OrbitPage internal constructor(
         val key = ByteArray(16).also(keys::nextBytes).joinToString("") { "%02x".format(it) }
         jobGrants = jobGrants + (key to JobGrant(job, mapId))
         return jobBaseUrl(key)
+    }
+
+    /**
+     * A job's kind, as the protocol names its command (`mapTool`, `snapshot`), when it was asked, by the uptime clock,
+     * and whether it can work long without a pause ([runsLong]).
+     */
+    private class AskedJob(val kind: String, val at: Long, val long: Boolean)
+
+    /** How long `asked` has waited, in whole seconds. */
+    private fun waited(asked: AskedJob): Long = (SystemClock.uptimeMillis() - asked.at) / 1_000
+
+    /** Keeps a line about job `job`, which `ended` without its answer: its kind and how long it waited, nothing of its map. */
+    private fun troubled(job: Int, ended: String) {
+        val each = jobsAsked[job] ?: return
+        trouble("Job ${each.kind} $ended after ${waited(each)} s")
+    }
+
+    /** Keeps `line`, about the page's jobs and never a map, in the phone's log in every build, and where [troubles] keeps it. */
+    private fun trouble(line: String) {
+        Logs.error(TAG, line)
+        troubles(line)
+    }
+
+    /** Watches the page's jobs, if it has any to watch, from its hello: see [watchesJobs]. */
+    private fun watchJobs() {
+        if (!watchesJobs || !ready || !isAlive || destroyed || jobs.isEmpty() || quiet.waiting || unanswered.waiting) {
+            return
+        }
+
+        heard = false
+        quiet.start(JOB_SILENCE.inWholeMilliseconds, inSight)
+    }
+
+    private fun stopWatchingJobs() {
+        quiet.cancel()
+        unanswered.cancel()
+    }
+
+    /**
+     * A while after the watch last looked: a page that said something since,
+     * or that has a job that can work long without a pause, is left to its
+     * jobs; one that said nothing is asked to answer, with a check of no text,
+     * which the page answers as soon as what it's working on pauses.
+     */
+    private fun lookAtQuiet() {
+        if (!watchesJobs || !isAlive || destroyed || jobs.isEmpty()) {
+            return
+        }
+
+        if (heard || jobsAsked.values.any { it.long }) {
+            watchJobs()
+            return
+        }
+
+        val ping = nextJob++
+        sendEncoded(protocolJson.encodeToString(MapCommand.serializer(), MapCommand.Check(ping, "")), WaitingCommands.Kind.Job, ping)
+        unanswered.start(ANSWER_WAIT.inWholeMilliseconds, inSight)
+    }
+
+    /**
+     * The page didn't answer, though asked: its jobs fail now, as ones a new
+     * page can do ([PageException.Kind.WentQuiet]), and whoever keeps the page
+     * lets it go ([onStuck]). The line kept says each job's kind and wait.
+     */
+    private fun stuck() {
+        if (!isAlive || destroyed || jobs.isEmpty()) {
+            return
+        }
+
+        // One that can work long without a pause came meanwhile: the page keeps it, and its time.
+        if (jobsAsked.values.any { it.long }) {
+            watchJobs()
+            return
+        }
+
+        trouble("The page stopped answering, with jobs waiting (${jobsAsked.values.joinToString { "${it.kind} ${waited(it)} s" }}): let go")
+        abandon(application.getString(R.string.page_did_not_answer), PageException.Kind.WentQuiet)
+        (onStuck ?: ::destroy).invoke()
     }
 
     private var attachment = 0
@@ -490,7 +659,7 @@ class OrbitPage internal constructor(
 
     fun destroy() {
         detach()
-        abandon(application.getString(R.string.page_closed), PageException.Kind.Stopped)
+        abandon(application.getString(R.string.page_closed), PageException.Kind.Stopped, ended = "lost its page, which closed")
         destroyView()
         stopped = true
         listener = null
@@ -508,10 +677,11 @@ class OrbitPage internal constructor(
         }
     }
 
-    /** Stops waiting for the page to start, or to say its map is ready. */
+    /** Stops waiting for the page to start, to say its map is ready, or to answer while it has jobs. */
     private fun stopWatching() {
         notStarted.cancel()
         notReady.cancel()
+        stopWatchingJobs()
         sight.removeObserver(sightWatcher)
     }
 
@@ -532,7 +702,7 @@ class OrbitPage internal constructor(
         ready = false
         channel = null
         stopWatching()
-        abandon(application.getString(R.string.page_did_not_load))
+        abandon(application.getString(R.string.page_did_not_load), ended = "lost its page, which didn't load")
         listener?.invoke(MapMessage.DidNotLoad)
     }
 
@@ -631,6 +801,14 @@ class OrbitPage internal constructor(
             return
         }
 
+        // Whatever it says, the page is answering: its jobs' watch starts again ([watchesJobs]).
+        heard = true
+
+        if (unanswered.waiting) {
+            unanswered.cancel()
+            watchJobs()
+        }
+
         val element = try {
             protocolJson.parseToJsonElement(data).jsonObject
         } catch (error: IllegalArgumentException) {
@@ -658,8 +836,9 @@ class OrbitPage internal constructor(
                 ready = true
                 notStarted.cancel()
                 waiting.take().forEach(reply)
-                // A map sent before the hello reaches the page only now.
+                // A map sent before the hello reaches the page only now, and so do its jobs.
                 awaitReady()
+                watchJobs()
             }
             is MapMessage.Ready, is MapMessage.Error -> notReady.cancel()
             is MapMessage.Result -> {
@@ -694,12 +873,15 @@ class OrbitPage internal constructor(
 
     /**
      * The page will do nothing more: every job fails with `reason`, as `kind` (a page that didn't load, unless it
-     * stopped or closed), and nothing waits for a hello that won't come.
+     * stopped or closed), and nothing waits for a hello that won't come. A line is kept for each job, saying it
+     * `ended` so, unless the page's own line said it already.
      */
-    private fun abandon(reason: String, kind: PageException.Kind = PageException.Kind.DidNotLoad) {
-        jobs.values.forEach { it.completeExceptionally(PageException(reason, kind)) }
+    private fun abandon(reason: String, kind: PageException.Kind = PageException.Kind.DidNotLoad, ended: String? = null) {
+        ended?.let { jobs.keys.forEach { job -> troubled(job, it) } }
+        jobs.values.forEach { it.completeExceptionally(PageException(reason, kind, crashed)) }
         jobs.clear()
         waiting.clear()
+        stopWatchingJobs()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -756,6 +938,18 @@ class OrbitPage internal constructor(
             settings.setNeedInitialFocus(false)
             // Pages work while no screen shows them: thumbnails are drawn off screen.
             setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+
+            // Once in a window, the page is hidden whenever it's out of one (see wasInWindow).
+            addOnAttachStateChangeListener(
+                object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(view: View) {
+                        wasInWindow = true
+                    }
+
+                    override fun onViewDetachedFromWindow(view: View) = Unit
+                },
+            )
+
             webViewClient = PageClient(assets, files)
             webChromeClient = QuietChrome(players = pageUrl == AUDIENCE_URL)
 
@@ -860,9 +1054,10 @@ class OrbitPage internal constructor(
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             Logs.warn(TAG, "The page's process stopped (crashed: ${detail.didCrash()})")
             stopped = true
+            crashed = detail.didCrash()
             ready = false
             channel = null
-            abandon(application.getString(R.string.page_stopped), PageException.Kind.Stopped)
+            abandon(application.getString(R.string.page_stopped), PageException.Kind.Stopped, ended = "lost its page, whose process stopped")
             stopWaitingForFocus()
             (view.parent as? ViewGroup)?.removeView(view)
             destroyView()
@@ -904,8 +1099,39 @@ class OrbitPage internal constructor(
 
         /** How long the page has to say the map it was sent is ready: the biggest draw in seconds on slow phones, never a minute and a half. */
         val READY_WAIT = 90.seconds
+
+        /** How long a watched page with jobs may say nothing before it's asked to answer ([watchesJobs]): a map tool answers in a second. */
+        val JOB_SILENCE = 10.seconds
+
+        /**
+         * How long a page asked to answer has to. The longest step a page takes without a pause, measured on Android
+         * 10's emulator with Chromium 101, was 4 seconds (add_nodes on the city library, 250,000 characters; a
+         * thumbnail of it, or of a map of 2,000 ideas, under half a second): this is many times that, for slower phones.
+         */
+        val ANSWER_WAIT = 30.seconds
     }
 }
+
+/**
+ * Whether `command` is a job that can work long without a pause, in which a page answers nothing: a picture bigger
+ * than a thumbnail (an export's), reading a file to open or import it, or a conversion.
+ */
+internal fun runsLong(command: MapCommand): Boolean = when (command) {
+    is MapCommand.ImportFile, is MapCommand.Convert, is MapCommand.Check, is MapCommand.MapFromText -> true
+    is MapCommand.Snapshot -> {
+        val width = command.width
+        val height = command.height
+        val scale = command.scale ?: 2.0
+        width == null || height == null || width * height * scale * scale > THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 4.0
+    }
+    else -> false
+}
+
+/** A command's kind, as the protocol names it (`mapTool`, say): the first field of `encoded`, or `unknown`, so a line about it never holds a map's text. */
+internal fun commandKind(encoded: String): String = COMMAND_KIND.find(encoded)?.groupValues?.get(1) ?: "unknown"
+
+/** The kind a command, encoded, starts with. */
+private val COMMAND_KIND = Regex("""^\{"type":"([A-Za-z]{1,32})"""")
 
 /** A message's kind (`saved`, say), or `unknown` for anything that isn't one of the protocol's words, so a log never holds a map's text. */
 internal fun messageKind(element: JsonObject?): String =

@@ -48,6 +48,14 @@ class CastMediaStateTest {
             hears = listener
         }
 
+        override val connected: Boolean = true
+
+        override val suspended: Boolean = false
+
+        override fun whenReconnected(action: () -> Unit) = Unit
+
+        override fun disconnect() = Unit
+
         /** The receiver says `message`, as JSON on the app's channel. */
         fun says(message: String) {
             hears?.invoke(message)

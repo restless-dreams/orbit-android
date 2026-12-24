@@ -100,7 +100,8 @@ data class MapMetadata(
      * What this version doesn't know or can't read, as it was written: the
      * fields a newer version added or changed stay in the file when this one
      * writes it, so going back to an older version and forward again loses
-     * nothing.
+     * nothing. A field this version knows, set or cleared here since, is
+     * written as it was set ([overwriting]).
      */
     @Transient val extras: Map<String, JsonElement> = emptyMap(),
 
@@ -123,6 +124,9 @@ data class MapMetadata(
      */
     val folderFileUnknown: Boolean get() = unreadable || SYNC_FIELD in extras
 
+    /** Whether this device's answers are kept in a shape this version can't read, so it can't tell which they are. */
+    val studyUnknown: Boolean get() = unreadable || STUDY_FIELD in extras
+
     /** How each card is going, from this device's answers and the other devices': each as its latest answer left it. */
     val studyProgress: Map<String, StudyCard> get() = mergedProgress(study, studyElsewhere)
 
@@ -132,6 +136,14 @@ data class MapMetadata(
     /** Whether these details keep something about `idea`, by its id: its place on the path, its rehearsal's time, or how its card is going, here or on another device. */
     fun remembers(idea: String): Boolean =
         idea in path.orEmpty() || rehearsal?.containsKey(idea) == true || study?.containsKey(idea) == true || studyElsewhere.orEmpty().values.any { idea in it }
+
+    /**
+     * These details with `fields`, by their names in `meta.json`, as this
+     * version set them: what it couldn't read of them goes ([extras]), so a
+     * field it clears stays cleared, while one it leaves alone keeps what it
+     * couldn't read, for the version that wrote it.
+     */
+    fun overwriting(vararg fields: String): MapMetadata = copy(extras = extras - fields.toSet())
 
     /**
      * These details with the ideas new text gave new ids, `renames` from the
@@ -146,10 +158,13 @@ data class MapMetadata(
         val progress = studyProgress
         val cards = renames.mapNotNull { (from, to) -> progress[from]?.let { to to it } }.toMap()
 
+        // An idea whose id one renamed takes had it before, and has it no more: what's kept about it gives way.
+        val stale = renames.values.toSet() - renames.keys
+
         return copy(
-            path = path?.map { renames[it] ?: it },
-            rehearsal = rehearsal?.mapKeys { (idea, _) -> renames[idea] ?: idea },
-            study = if (cards.isEmpty()) study else study.orEmpty() - renames.keys + cards,
+            path = path?.filter { it !in stale }?.map { renames[it] ?: it },
+            rehearsal = rehearsal?.filterKeys { it !in stale }?.mapKeys { (idea, _) -> renames[idea] ?: idea },
+            study = if (cards.isEmpty() && stale.none { study?.containsKey(it) == true }) study else study.orEmpty() - renames.keys - stale + cards,
         )
     }
 }
@@ -169,6 +184,13 @@ data class LockedCover(
 ) {
     /** Nothing to show: a cover with neither an emoji nor a name is none. */
     val isEmpty: Boolean get() = icon.isNullOrBlank() && name.isNullOrBlank()
+
+    /**
+     * This cover with the emoji and name its owner chose, either or both
+     * none: what this version couldn't read of them goes, so one cleared
+     * stays cleared, and what it doesn't know of the cover stays.
+     */
+    fun chosen(icon: String?, name: String?): LockedCover = LockedCover(icon, name, extras - LockedCoverSerializer.texts.toSet())
 }
 
 /** The longest a cover's name may be: a few words, for a card's title line. */
@@ -176,7 +198,8 @@ const val COVER_NAME_LIMIT = 32
 
 /** Reads and writes a [LockedCover] as a JSON object, keeping in [LockedCover.extras] the fields this version doesn't know or can't read. */
 internal object LockedCoverSerializer : KSerializer<LockedCover> {
-    private val texts = listOf("icon", "name")
+    /** The fields it reads, as text: its emoji and name. */
+    val texts = listOf("icon", "name")
 
     override val descriptor: SerialDescriptor = SerialDescriptor("com.hyuchia.orbit.data.LockedCover", JsonObject.serializer().descriptor)
 
@@ -197,7 +220,8 @@ internal object LockedCoverSerializer : KSerializer<LockedCover> {
 /**
  * A map's file in the folder maps are kept in (see [FolderSync]): the folder,
  * the file's name there, the text both sides had when they last matched, and
- * the file's time and size then, to tell at a glance it hasn't changed since.
+ * the file's time and size then, and its [stamp] where the folder gives one,
+ * to tell at a glance it hasn't changed since.
  */
 @Serializable
 data class SyncRecord(
@@ -240,6 +264,14 @@ data class SyncRecord(
      * restored from a backup has, is trusted less until this one matches it.
      */
     val install: String? = null,
+
+    /**
+     * The file's [SyncFolder.stamp] when it last matched, where the folder
+     * gives one, taken before its text was read: while the file has it, it's
+     * unchanged, even at the same time and size as another text. Earlier
+     * versions don't read it.
+     */
+    val stamp: String? = null,
 ) {
     /**
      * A deleted map's record whose file its details couldn't tell
@@ -255,6 +287,15 @@ data class SyncRecord(
      * forget it at their first sync.
      */
     val untold: Boolean get() = file.isEmpty()
+
+    /**
+     * Set before a map's first file is made, by the name it's to be made by
+     * (see [FolderSync]), and not yet seen holding the map: a file there
+     * holding anything but nothing or all of it may be another's, made by
+     * that name just before, and isn't taken for the map's. Once the
+     * folder's app says it made the file, the record names it with size 0.
+     */
+    val beforeItsFile: Boolean get() = writing != null && size < 0 && modified == 0L && hash == digest("")
 
     /**
      * A private map's deletion as [gone] leaves it, with no text to tell its
@@ -276,7 +317,7 @@ data class SyncRecord(
      * [DELETION_PATIENCE] on.
      */
     fun gone(since: Long, folder: String = this.folder, file: String = this.file) =
-        copy(folder = folder, file = file, hash = "", modified = 0, size = -1, missingSince = since, writing = null, private = true)
+        copy(folder = folder, file = file, hash = "", modified = 0, size = -1, missingSince = since, writing = null, private = true, stamp = null)
 
     companion object {
         /** The deletion of a map kept in the folder at `folder` whose details can't say which file is its: its text's [digest] (`hash`), and whether it was private. */
@@ -285,7 +326,25 @@ data class SyncRecord(
 }
 
 /** [MapMetadata.sync]'s field in `meta.json`. */
-private const val SYNC_FIELD = "sync"
+internal const val SYNC_FIELD = "sync"
+
+/** [MapMetadata.pinned]'s field in `meta.json`. */
+internal const val PINNED_FIELD = "pinned"
+
+/** [MapMetadata.cover]'s field in `meta.json`. */
+internal const val COVER_FIELD = "cover"
+
+/** [MapMetadata.focus]'s field in `meta.json`. */
+internal const val FOCUS_FIELD = "focus"
+
+/** [MapMetadata.view]'s field in `meta.json`. */
+internal const val VIEW_FIELD = "view"
+
+/** [MapMetadata.path]'s field in `meta.json`. */
+internal const val PATH_FIELD = "path"
+
+/** [MapMetadata.study]'s field in `meta.json`. */
+private const val STUDY_FIELD = "study"
 
 /** Reads and writes `meta.json`, keeping what this version doesn't know (see [MapMetadata.extras] and [MapMetadata.extrasWithin]). */
 internal object MetadataFile {

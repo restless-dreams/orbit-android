@@ -40,6 +40,9 @@ class RemindersTest {
 
     private val shownReminders = mutableListOf<Reminder>()
 
+    /** Whether Android shows Orbit's reminders: not while its notifications, or its reminders' own, are off. */
+    private var showing = true
+
     /** The maps whose reminders showing were made to say nothing of them, as each reading of the maps asked. */
     private val keptPrivate = mutableListOf<Pair<Set<String>, List<Reminder>>>()
 
@@ -68,9 +71,14 @@ class RemindersTest {
             }
         },
         notices = object : ReminderNotices {
-            override fun post(reminder: Reminder, at: Instant) {
+            override fun post(reminder: Reminder, at: Instant): Boolean {
+                if (!showing) {
+                    return false
+                }
+
                 shown += "${reminder.mapTitle}: ${reminder.idea}"
                 shownReminders += reminder
+                return true
             }
 
             override fun keepPrivate(private: Set<String>, reminders: List<Reminder>) {
@@ -96,7 +104,8 @@ class RemindersTest {
     private fun map(id: String, title: String = id.replaceFirstChar(Char::titlecase), private: Boolean = false, key: String = texts[id].hashCode().toString(), unreadable: Boolean = false) =
         MapSummary(id, MapOutline(title, 0, 0), modified = 0, metadata = MapMetadata(isPrivate = private), searchText = "", contentKey = key, unreadable = unreadable)
 
-    private suspend fun follow(vararg maps: MapSummary, on: Boolean = true) = reminders.follow(maps.toList(), { id -> reads.merge(id, 1, Int::plus); texts[id] }, on)
+    private suspend fun follow(vararg maps: MapSummary, on: Boolean = true, showWaiting: Boolean = false) =
+        reminders.follow(maps.toList(), { id -> reads.merge(id, 1, Int::plus); texts[id] }, on, showWaiting)
 
     @Test
     fun `a date reminds when it comes, once, and the next one is set`() = runTest {
@@ -303,6 +312,179 @@ class RemindersTest {
     }
 
     @Test
+    fun `a done idea opened again never hands what came of its reminder to another with its name and date`() = runTest {
+        // Two ideas called Bags for 18:30, the first done: the second's reminder comes, in Madrid.
+        texts["trip"] = bags(firstStatus = "done")
+        zone = ZoneId.of("Europe/Madrid")
+        now = at("2026-11-18T08:00")
+        follow(map("trip"))
+        now = at("2026-11-18T18:31")
+        reminders.ring(on = true)
+        assertEquals(listOf(listOf(1)), shownReminders.map { it.path })
+
+        // Flown west, where 18:30 is ahead again, the first is opened again: its own reminder comes then, and the
+        // second's, which came, doesn't come again.
+        zone = ZoneId.of("America/Mexico_City")
+        now = at("2026-11-18T11:31")
+        texts["trip"] = bags(firstStatus = "todo")
+        follow(map("trip"))
+        now = at("2026-11-18T18:30")
+        reminders.ring(on = true)
+
+        assertEquals(listOf(listOf(1), listOf(0)), shownReminders.map { it.path })
+    }
+
+    @Test
+    fun `an idea with an anchor keeps its reminder as the ideas with its name and date move`() = runTest {
+        texts["trip"] = "# Trip\n## Bags <!-- orbit due: \"2026-11-18 18:30\" -->\n## Bags <!-- orbit due: \"2026-11-18 18:30\", anchor: k3j2m1 -->"
+        follow(map("trip"))
+        now = at("2026-11-18T18:31")
+        reminders.ring(on = true)
+        assertEquals(listOf(listOf(0) to null, listOf(1) to "k3j2m1"), shownReminders.map { it.path to it.anchor })
+
+        // Swapped, and the anchored one copied by hand, anchor and all, as the phone flies west, where 18:30 is ahead
+        // again: the two that came don't come again, and the copy, a new idea, does.
+        texts["trip"] = "# Trip\n## Bags <!-- orbit due: \"2026-11-18 18:30\", anchor: k3j2m1 -->\n## Bags <!-- orbit due: \"2026-11-18 18:30\" -->\n" +
+            "## Bags <!-- orbit due: \"2026-11-18 18:30\", anchor: k3j2m1 -->"
+        zone = ZoneId.of("America/Los_Angeles")
+        now = at("2026-11-18T12:00")
+        follow(map("trip"))
+        now = at("2026-11-18T18:31")
+        reminders.ring(on = true)
+
+        // An anchor names one idea: a second with it is told apart as the ideas without one are.
+        assertEquals(listOf(listOf(0) to null, listOf(1) to "k3j2m1", listOf(2) to null), shownReminders.map { it.path to it.anchor })
+    }
+
+    @Test
+    fun `a reminder Android won't show now stays to come, and shows once it can`() = runTest {
+        follow(map("trip"))
+
+        // Orbit's reminders are turned off in Android's settings as the flights' moment comes: nothing shows, and it's
+        // not let go.
+        showing = false
+        now = at("2026-11-18T18:31")
+        reminders.ring(on = true)
+        assertEquals(emptyList<String>(), shown)
+        assertEquals(at("2026-11-19T09:00"), alarm)
+
+        // On again, an alarm rings from what was read before: it waits still, as its idea may be done since.
+        showing = true
+        now = at("2026-11-18T20:00")
+        reminders.ring(on = true)
+        assertEquals(emptyList<String>(), shown)
+
+        // Orbit back on screen reads the maps as their folder has them: it shows then, once.
+        follow(map("trip"), showWaiting = true)
+        follow(map("trip"), showWaiting = true)
+        reminders.ring(on = true)
+        assertEquals(listOf("Trip: Book the flights"), shown)
+
+        // Orbit's own Reminders setting turned off lets them go instead: turned on again, they stay away.
+        follow(map("trip"), on = false)
+        now = at("2026-11-19T09:30")
+        reminders.ring(on = false)
+        reminders.ring(on = true)
+        assertEquals(listOf("Trip: Book the flights"), shown)
+    }
+
+    @Test
+    fun `a reminder that waited for Android never shows once its idea is done elsewhere`() = runTest {
+        follow(map("trip"))
+        showing = false
+        now = at("2026-11-18T18:31")
+        reminders.ring(on = true)
+        assertEquals(emptyList<String>(), shown)
+
+        // The flights booked on the laptop while Orbit's notifications were off, and on again: Orbit back on screen
+        // reads the map as the folder brought it, where the idea is done, and shows nothing of it.
+        showing = true
+        texts["trip"] = texts.getValue("trip").replace("## Book the flights", "- [x] Book the flights")
+        now = at("2026-11-18T20:00")
+        follow(map("trip"), showWaiting = true)
+        reminders.ring(on = true)
+        assertEquals(emptyList<String>(), shown)
+
+        // Opened again, it's a reminder whose moment came while it was done: it stays away too.
+        texts["trip"] = texts.getValue("trip").replace("- [x] Book the flights", "## Book the flights")
+        follow(map("trip"), showWaiting = true)
+        assertEquals(emptyList<String>(), shown)
+    }
+
+    @Test
+    fun `back on screen, the folder is synced and the maps read for waiting reminders only when some wait`() = runTest {
+        val ran = mutableListOf<String>()
+
+        suspend fun cameBack() = reminders.showWaiting(
+            fresh = { ran += "sync" },
+            maps = { ran += "maps"; listOf(map("trip")) },
+            read = { id -> texts[id] },
+            on = { true },
+        )
+
+        // None waiting: nothing more runs than the sync Orbit starts anyway.
+        follow(map("trip"))
+        now = at("2026-11-18T18:31")
+        reminders.ring(on = true)
+        cameBack()
+        assertEquals(emptyList<String>(), ran)
+        assertEquals(listOf("Trip: Book the flights"), shown)
+
+        // One waiting for Android: the sync ends before the maps are read, and it shows then.
+        showing = false
+        now = at("2026-11-19T09:01")
+        reminders.ring(on = true)
+        showing = true
+        cameBack()
+        assertEquals(listOf("sync", "maps"), ran)
+        assertEquals(listOf("Trip: Book the flights", "Trip: Pack the bags"), shown)
+
+        // Shown, it waits no more.
+        cameBack()
+        assertEquals(listOf("sync", "maps"), ran)
+    }
+
+    @Test
+    fun `a reminder the file couldn't keep as come doesn't come again`() = runTest {
+        follow(map("trip"))
+
+        // The folder takes no more writes, as a full disk wouldn't: the flights come, and ring after ring, not again.
+        folder.setWritable(false)
+
+        try {
+            now = at("2026-11-18T18:31")
+            reminders.ring(on = true)
+            reminders.ring(on = true)
+            assertEquals(listOf("Trip: Book the flights"), shown)
+        } finally {
+            folder.setWritable(true)
+        }
+
+        // The file takes the next one, with what came: another run of Orbit doesn't show them again either.
+        reminders.ring(on = true)
+
+        val again = Reminders(file, alarms = object : ReminderAlarms {
+            override fun set(at: Long) = Unit
+
+            override fun cancel() = Unit
+        }, notices = object : ReminderNotices {
+            override fun post(reminder: Reminder, at: Instant): Boolean {
+                shown += reminder.idea
+                return true
+            }
+
+            override fun keepPrivate(private: Set<String>, reminders: List<Reminder>) = Unit
+        }, clock = { now }, zone = { zone })
+
+        again.ring(on = true)
+        assertEquals(listOf("Trip: Book the flights"), shown)
+    }
+
+    /** Two ideas called Bags for 18:30 on 18 November, the first with `firstStatus`. */
+    private fun bags(firstStatus: String): String =
+        "# Trip\n## Bags <!-- orbit due: \"2026-11-18 18:30\", status: $firstStatus -->\n## Bags <!-- orbit due: \"2026-11-18 18:30\" -->"
+
+    @Test
     fun `a map made private has its reminders that show say nothing of it`() = runTest {
         follow(map("trip"))
         assertEquals(emptyList<Pair<Set<String>, List<Reminder>>>(), keptPrivate)
@@ -327,8 +509,9 @@ class RemindersTest {
                 alarm = null
             }
         }, notices = object : ReminderNotices {
-            override fun post(reminder: Reminder, at: Instant) {
+            override fun post(reminder: Reminder, at: Instant): Boolean {
                 shown += reminder.idea
+                return true
             }
 
             override fun keepPrivate(private: Set<String>, reminders: List<Reminder>) = Unit

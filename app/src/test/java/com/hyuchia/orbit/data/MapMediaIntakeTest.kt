@@ -5,6 +5,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
@@ -27,10 +29,13 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
+import org.robolectric.shadows.util.DataSource
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import java.util.Locale
 
 /**
@@ -159,6 +164,37 @@ class MapMediaIntakeTest {
     }
 
     @Test
+    fun aLivePhotosMotionLeftOutSaysWhetherItWasTooBigOrCouldntBeCopied() {
+        val root = folder.newFolder("store")
+        val store = MapStore(File(root, "maps"), File(root, "trash"), File(root, "history"), File(root, "deletions.json"), english, System::currentTimeMillis, installed = 0, clockTrusted = { true })
+        File(store.directory, "trip").mkdirs()
+        File(store.directory, "trip/$MAP_FILE").writeText("# Trip\n")
+        val intake = MapMediaIntake(store) { Long.MAX_VALUE }
+        val still = { ImageDecoder.createSource(ByteBuffer.wrap(live("iphone-still.jpg"))) }
+
+        // A motion the storage stops taking as it's written: the picture comes alone, and not for its size.
+        val failing = MotionToKeep(10, null, "mp4") { throw IOException("The storage stopped taking it") }
+        val unreadable = intake.addStill("trip", still(), failing)
+        assertEquals(MotionLeftOut.Unreadable, unreadable.motionLeftOut)
+        assertEquals(null, unreadable.motion)
+
+        // One past what a picture and its motion may come to.
+        val big = MotionToKeep(MEDIA_FILE_LIMIT, null, "mp4") { fail("A motion too big isn't copied") }
+        assertEquals(MotionLeftOut.TooBig, intake.addStill("trip", still(), big).motionLeftOut)
+
+        // One that fits comes with it, and nothing is said.
+        val small = MotionToKeep(10, null, "mp4") { output -> output.write(ByteArray(10)) }
+        val live = intake.addStill("trip", still(), small)
+        assertEquals(null, live.motionLeftOut)
+        assertTrue(File(store.directory, "trip/${live.motion!!.src}").isFile)
+
+        // Nothing of the motion that failed was left: the three pictures, and the one motion that came.
+        val media = File(store.directory, "trip/$MEDIA_DIRECTORY").list().orEmpty()
+        assertEquals(media.toList().toString(), 4, media.size)
+        assertEquals(1, media.count { it.contains("motion") })
+    }
+
+    @Test
     fun aLivePhotoWhoseMovieCantBeCopiedLeavesNoCopyOfItsStillBehind() = runBlocking {
         val id = maps.add("# Trip\n")
         FILES["still"] = Shared("IMG_0911.HEIC", "image/heic", live("iphone-live.heic"))
@@ -251,6 +287,33 @@ class MapMediaIntakeTest {
         }
 
         assertEquals(listOf("video-1.mp4"), media(id))
+    }
+
+    @Test
+    fun aVideoThatFillsTheMapsRoomExactlyComesWithoutThePosterThatWouldTakeItPast() = runBlocking {
+        // Made at a moment of its own, so the video's name, and the frame the phone reads from it for its poster, are known.
+        maps = MapRepository(folder.newFolder("timed-maps"), folder.newFolder("timed-trash"), starters, english, clock = { 1_000L })
+        maps.load()
+        val id = mapWith("video-1.mp4" to MAP_MEDIA_LIMIT - 1_000)
+        val video = File(maps.folder(id), "$MEDIA_DIRECTORY/video-${1_000L.toString(36)}.mp4")
+        ShadowMediaMetadataRetriever.addScaledFrame(DataSource.toDataSource(video.path), 0, 1280, 1280, Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888))
+
+        // The last kilobyte of the map's room, which the video alone fills: its poster has no room left.
+        val added = maps.addMadeVideo(id, estimate = 1_000) { file -> file.writeBytes(ByteArray(1_000)) }
+
+        assertEquals("$MEDIA_DIRECTORY/${video.name}", added.src)
+        assertEquals(null, added.thumbnail)
+        assertEquals(listOf("video-1.mp4", video.name), media(id))
+        assertEquals(MAP_MEDIA_LIMIT, maps.mediaSizeNow(id))
+
+        // With room for it too, a video brings its poster.
+        val roomy = mapWith("video-1.mp4" to MAP_MEDIA_LIMIT - 1_000_000)
+        val second = File(maps.folder(roomy), "$MEDIA_DIRECTORY/video-${1_000L.toString(36)}.mp4")
+        ShadowMediaMetadataRetriever.addScaledFrame(DataSource.toDataSource(second.path), 0, 1280, 1280, Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888))
+        val withPoster = maps.addMadeVideo(roomy, estimate = 1_000) { file -> file.writeBytes(ByteArray(1_000)) }
+
+        assertEquals("$MEDIA_DIRECTORY/${second.nameWithoutExtension}.jpg", withPoster.thumbnail)
+        assertTrue(File(maps.folder(roomy), withPoster.thumbnail!!).length() > 0)
     }
 
     @Test

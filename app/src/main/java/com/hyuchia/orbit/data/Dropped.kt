@@ -6,9 +6,11 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.Html
+import androidx.core.net.toUri
 import com.hyuchia.orbit.BuildConfig
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.Words
+import kotlinx.serialization.Serializable
 import java.io.IOException
 import java.io.InputStream
 import kotlin.coroutines.cancellation.CancellationException
@@ -88,35 +90,46 @@ fun droppedFile(address: String, type: String?, name: String?): DroppedItem? {
     }
 }
 
+/** An item of a drag, as it came, kept to read later: another app's address, or text. */
+@Serializable
+data class DroppedClipItem(val address: String? = null, val text: String? = null)
+
+/** What a drag's `clip` holds, as it came, read without asking its app anything: so it can be kept, and read later ([droppedItems]). */
+fun clipItems(clip: ClipData): List<DroppedClipItem> = (0 until clip.itemCount).mapNotNull { index ->
+    val item = clip.getItemAt(index)
+    item.uri?.let { DroppedClipItem(address = it.toString()) } ?: itemText(item)?.let { DroppedClipItem(text = it) }
+}
+
+/** The type a drag's `clip` says all its items are, when it says just one. */
+fun clipType(clip: ClipData): String? = clip.description.takeIf { it.mimeTypeCount == 1 }?.getMimeType(0)
+
 /**
  * What a drag let go on Orbit holds, item by item. Files come only from
  * other apps' content addresses, never from a path on the phone or Orbit's
  * own shared files, which would let an app have Orbit read its private files.
  */
-fun droppedItems(clip: ClipData, resolver: ContentResolver): List<DroppedItem> {
-    val description = clip.description
+fun droppedItems(clip: ClipData, resolver: ContentResolver): List<DroppedItem> = droppedItems(clipItems(clip), clipType(clip), resolver)
 
-    return (0 until clip.itemCount).mapNotNull { index ->
-        val item = clip.getItemAt(index)
-        val uri = item.uri
+/** What a drag's items (`items`, kept as they came, see [clipItems]) hold, `type` being the one the drag said they all are. */
+fun droppedItems(items: List<DroppedClipItem>, type: String?, resolver: ContentResolver): List<DroppedItem> = items.mapNotNull { item ->
+    val uri = item.address?.toUri()
 
-        when {
-            uri != null && (uri.scheme == "https" || uri.scheme == "http") -> DroppedItem.Text(uri.toString())
-            uri != null -> if (importable(uri.scheme, uri.authority, "${BuildConfig.APPLICATION_ID}.files")) droppedContent(uri, resolver, description) else null
-            else -> droppedText(item)
-        }
+    when {
+        uri != null && (uri.scheme == "https" || uri.scheme == "http") -> DroppedItem.Text(uri.toString())
+        uri != null -> if (importable(uri.scheme, uri.authority, "${BuildConfig.APPLICATION_ID}.files")) droppedContent(uri, resolver, type) else null
+        else -> item.text?.takeIf { it.isNotBlank() }?.let(DroppedItem::Text)
     }
 }
 
-private fun droppedContent(uri: Uri, resolver: ContentResolver, description: ClipDescription): DroppedItem? {
+private fun droppedContent(uri: Uri, resolver: ContentResolver, said: String?): DroppedItem? {
     // An app that can't say what its file is, or is no longer there to say, gives nothing to read either.
-    val type = fromProvider { resolver.getType(uri) } ?: description.takeIf { it.mimeTypeCount == 1 }?.getMimeType(0)
+    val type = fromProvider { resolver.getType(uri) } ?: said
     return droppedFile(uri.toString(), type, displayName(uri, resolver))
 }
 
-private fun droppedText(item: ClipData.Item): DroppedItem? {
+private fun itemText(item: ClipData.Item): String? {
     val text = item.text?.toString() ?: item.htmlText?.let { html -> Html.fromHtml(html, Html.FROM_HTML_MODE_COMPACT).toString() }
-    return text?.takeIf { it.isNotBlank() }?.let(DroppedItem::Text)
+    return text?.takeIf { it.isNotBlank() }
 }
 
 /**

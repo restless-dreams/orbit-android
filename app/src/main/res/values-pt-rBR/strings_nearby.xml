@@ -60,6 +60,7 @@
     <string name="nearby_arrival_update_yours_with">Você já tem este mapa. Atualizar o seu com esta versão, que vem com %1$s? A sua versão atual fica no histórico.</string>
     <string name="nearby_arrival_title">“%1$s”.</string>
     <string name="nearby_arrival_title_with">“%1$s” com %2$s.</string>
+    <string name="nearby_arrival_comes_with">Vem com %1$s.</string>
     <string name="nearby_arrival_sent_from_address">Enviado de %1$s, nesta rede.</string>
     <string name="nearby_arrival_position">%1$d de %2$d</string>
     <string name="nearby_check_code">Código de verificação %1$s</string>
@@ -73,6 +74,8 @@
 
     <!-- Um mapa aberto no navegador de um computador -->
     <string name="nearby_connect_to_the_computer_wifi">Conecte este dispositivo à mesma rede Wi-Fi do computador e depois volte aqui.</string>
+    <!-- On a network that gives this device no address to type, as a Wi-Fi with IPv6 alone. -->
+    <string name="nearby_no_address_for_the_computer">Nesta rede, este dispositivo não tem um endereço que você possa digitar no computador, como numa rede Wi-Fi só com IPv6. Ative o hotspot dele e conecte o computador a ele. Depois, volte aqui.</string>
     <string name="nearby_open_in_the_computer_browser">No navegador do computador, na mesma rede Wi-Fi, abra:</string>
     <string name="nearby_shared_map_stays_while_this_is_open">O mapa fica lá enquanto esta tela estiver aberta. Na página, Baixar para o Orbit leva o mapa para o Orbit no computador.</string>
     <string name="nearby_lockout_stop_sharing">Um dispositivo digitou códigos errados demais, então precisa esperar antes de tentar de novo. Se não foi ninguém aqui, feche esta tela para parar de compartilhar o mapa.</string>
@@ -131,6 +134,8 @@
         <item quantity="many">Códigos errados demais. Tente de novo daqui a %1$d minutos, com o código no celular.</item>
         <item quantity="other">Códigos errados demais. Tente de novo daqui a %1$d minutos, com o código no celular.</item>
     </plurals>
+    <!-- A device turned away while as many of its codes, or everyone's, are still being checked: there's nothing to wait out. -->
+    <string name="nearby_tries_being_checked">Muitas tentativas estão sendo verificadas agora. Tente de novo.</string>
     <string name="nearby_join_the_presentation">Entrar na apresentação</string>
     <string name="nearby_join">Entrar</string>
     <string name="nearby_pin_on_the_presenter_phone">O PIN no celular de quem apresenta</string>

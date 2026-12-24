@@ -1,6 +1,7 @@
 package com.hyuchia.orbit.data
 
 import com.hyuchia.orbit.FileWords
+import com.hyuchia.orbit.R
 import com.hyuchia.orbit.privacy.mentionedFilledIn
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -207,6 +208,39 @@ class ExportAllTest {
     }
 
     @Test
+    fun `a private changed copy made open afterwards isn't taken for it again, so the zip brings it back private beside it, once`() = runTest {
+        val source = phone("source")
+        val sourceId = source.add("# Journal\n- Before\n")
+        val target = phone("target")
+        target.importAll(ByteArrayInputStream(export(source)))
+        val localId = target.maps.value!!.single().id
+        target.setPrivate(localId, true)
+        source.write(sourceId, "# Journal\n- After\n", checkpoint = Checkpoint.Always)
+        source.setPrivate(sourceId, true)
+        val archive = export(source)
+        assertEquals(ImportedMaps(added = 1, alreadyHere = 0), target.importAll(ByteArrayInputStream(archive)))
+        val changedCopy = target.maps.value!!.single { it.id != localId }.id
+
+        // The copy made open on purpose: it stays as it is, open, and the zip's private map comes in beside it, private,
+        // with its versions.
+        target.setPrivate(changedCopy, false)
+        val openVersions = target.versions(changedCopy).size
+
+        assertEquals(ImportedMaps(added = 1, alreadyHere = 0), target.importAll(ByteArrayInputStream(archive)))
+        val again = target.maps.value!!.single { it.id != localId && it.id != changedCopy }
+        assertTrue(again.metadata.isPrivate)
+        assertEquals("# Journal\n- After\n", target.read(again.id))
+        assertEquals(1, target.versions(again.id).size)
+        assertFalse(target.summary(changedCopy)!!.metadata.isPrivate)
+        assertEquals("# Journal\n- After\n", target.read(changedCopy))
+        assertEquals(openVersions, target.versions(changedCopy).size)
+
+        // Brought in again, it finds that private copy, by its identity alone while private maps are locked: none more comes.
+        assertEquals(ImportedMaps(added = 0, alreadyHere = 1, privateAlreadyHere = 1), target.importAll(ByteArrayInputStream(archive)) { it.metadata.isPrivate })
+        assertEquals(3, target.maps.value!!.size)
+    }
+
+    @Test
     fun `a changed copy of a map that's private here never goes into a map with its text that's open to anyone`() = runTest {
         val source = phone("source")
         val sourceId = source.add("# Journal\n- Before\n")
@@ -307,6 +341,57 @@ class ExportAllTest {
         } catch (refused: IOException) {
             assertEquals(emptyList<MapSummary>(), other.maps.value)
         }
+    }
+
+    @Test
+    fun `a map from a zip leaves its record of a file in another device's folder behind, even one this version can't read`() = runTest {
+        val target = phone("target")
+        val details = """{"created":5,"sync":{"folder":["in a newer shape"]},"futureField":"x"}"""
+
+        target.importAll(ByteArrayInputStream(zip("journal/map.md" to "# Journal\n- Today\n".toByteArray(), "journal/meta.json" to details.toByteArray())))
+
+        val journal = target.maps.value!!.single()
+        assertNull(journal.metadata.sync)
+        assertFalse(journal.metadata.folderFileUnknown)
+        val written = File(root, "target/maps/${journal.id}/meta.json").readText()
+        assertFalse(written, written.contains("\"sync\""))
+        assertTrue(written, written.contains("\"futureField\":\"x\""))
+    }
+
+    @Test
+    fun `maps only a newer Orbit may change refuse a zip before reading any of it, and unpack nothing`() = runTest {
+        val maps = File(root, "phone/maps")
+        phone("phone").add("# Journal\n- Today\n")
+        File(maps, ".layout.json").writeText("""{"version":${LAYOUT_VERSION + 1},"compatible":${LAYOUT_VERSION + 1}}""")
+        val readOnly = phone("phone")
+        assertFalse(readOnly.writable.value)
+        val bytes = zip("trip/map.md" to "# Trip\n- Lisbon\n".toByteArray())
+        var read = 0L
+
+        val input = object : ByteArrayInputStream(bytes) {
+            override fun read(): Int = super.read().also {
+                if (it >= 0) {
+                    read += 1
+                }
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = super.read(buffer, offset, length).also {
+                if (it > 0) {
+                    read += it
+                }
+            }
+        }
+
+        try {
+            readOnly.importAll(input)
+            fail("Import maps took a zip into maps a newer Orbit keeps")
+        } catch (refused: IOException) {
+            assertEquals(words.string(R.string.data_newer_version_keeps_maps), refused.message)
+        }
+
+        assertEquals(0L, read)
+        assertEquals(emptyList<File>(), File(root, "phone/unpacking").listFiles().orEmpty().toList())
+        assertEquals(listOf("Journal"), readOnly.maps.value!!.map { it.title })
     }
 
     @Test

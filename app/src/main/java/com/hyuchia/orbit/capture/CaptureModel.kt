@@ -25,6 +25,11 @@ internal class CaptureModel(private val capture: suspend (target: MapSummary, id
 
     /** What went wrong adding them, under the field until they're tried again: they're still there. */
     var problem by mutableStateOf<String?>(null)
+        private set
+
+    /** The map `problem` is about, which it names: the sheet shows it only while that map may be named. */
+    var problemFor by mutableStateOf<String?>(null)
+        private set
 
     /** What adding them says once they're in: the sheet says it, and closes. */
     var added by mutableStateOf<String?>(null)
@@ -37,16 +42,23 @@ internal class CaptureModel(private val capture: suspend (target: MapSummary, id
         }
 
         adding = true
-        problem = null
+        forgetProblem()
 
         viewModelScope.launch {
             when (val outcome = capture(target, ideas, text)) {
                 is CaptureOutcome.Added -> added = outcome.said
                 is CaptureOutcome.NotAdded -> {
                     problem = outcome.problem
+                    problemFor = target.id
                     adding = false
                 }
             }
         }
+    }
+
+    /** What went wrong goes: another map was chosen, or the one it names locked. */
+    fun forgetProblem() {
+        problem = null
+        problemFor = null
     }
 }

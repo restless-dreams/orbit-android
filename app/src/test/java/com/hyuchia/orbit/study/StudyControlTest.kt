@@ -83,7 +83,7 @@ class StudyControlTest {
     }
 
     /** Studying the map on a screen of its own, in `scope`, with the map's `answers`. */
-    private fun TestScope.studying(scope: CoroutineScope = backgroundScope, answers: StudyWriting = StudyWriting(backgroundScope, keep)) = StudyControl(
+    private fun TestScope.studying(scope: CoroutineScope = backgroundScope, answers: StudyWriting = StudyWriting(backgroundScope, { change, _ -> keep(change) })) = StudyControl(
         scope = scope,
         ui = ui,
         send = { sent += it },
@@ -223,7 +223,8 @@ class StudyControlTest {
         val ser = StudyCard(box = 1, due = today, first = today - 3)
         val estar = StudyCard(box = 2, due = today + 3, first = today - 3)
 
-        for (readOnly in ReadOnly.entries) {
+        // A map in the trash isn't studied: its session ends as it goes there (see StudyAnswersTest).
+        for (readOnly in ReadOnly.entries.filter { it != ReadOnly.Deleted }) {
             // Orbit read only Ser's branch, say, or a newer Orbit gave Estar's another id.
             ui.value = MapUi(ready = true, map = MapState("Spanish verbs", nodes.take(3)), readOnly = readOnly)
             progress = mapOf("ser" to ser, "estar" to estar)
@@ -641,7 +642,7 @@ class StudyControlTest {
 
     @Test
     fun `answers a screen that closed couldn't keep count in the next screen's session, which says so, and are written once`() = runTest {
-        val writes = StudyWrites(backgroundScope, { _, change -> keep(change) })
+        val writes = StudyWrites(backgroundScope, { _, change, _ -> keep(change) })
         assertSame(writes.of("verbs"), writes.of("verbs"))
         val screen = CoroutineScope(backgroundScope.coroutineContext + Job())
         val first = studying(scope = screen, answers = writes.of("verbs"))
@@ -672,7 +673,7 @@ class StudyControlTest {
 
     @Test
     fun `a newer Orbit keeping the maps is why answers wait, as the maps say`() = runTest {
-        val writing = StudyWriting(backgroundScope, keep, problemOf = { AnswersUnsaved.Newer })
+        val writing = StudyWriting(backgroundScope, { change, _ -> keep(change) }, problemOf = { AnswersUnsaved.Newer })
         val control = studying(answers = writing)
         full = true
         control.start("verbs")

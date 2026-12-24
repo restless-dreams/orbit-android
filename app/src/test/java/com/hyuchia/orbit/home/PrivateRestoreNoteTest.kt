@@ -17,6 +17,7 @@ import com.hyuchia.orbit.data.keepRestoredPrivateMapsNote
 import com.hyuchia.orbit.data.privateMapsLeftOutOfRestore
 import com.hyuchia.orbit.theme.LocalAppSettings
 import com.hyuchia.orbit.theme.OrbitTheme
+import com.hyuchia.orbit.waitRunningMainUntil
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -58,7 +59,7 @@ class PrivateRestoreNoteTest {
             CompositionLocalProvider(LocalAppSettings provides AppSettings(dynamicColor = false, storageNoteDismissed = true)) {
                 OrbitTheme(dark = false) {
                     if (open) {
-                        HomeScreen(onOpen = {}, onPresent = {}, onStudy = {}, onNewMap = {}, onImported = {}, onSettings = {}, onTrash = {}, onSend = {})
+                        HomeScreen(onOpen = {}, onPresent = {}, onStudy = {}, onNewMap = {}, onImporting = {}, onSettings = {}, onTrash = {}, onSend = {})
                     }
                 }
             }
@@ -68,7 +69,7 @@ class PrivateRestoreNoteTest {
         compose.onNodeWithText("Import maps in Settings brings them back, still private", substring = true).assertExists()
         compose.onNodeWithText("Got it").performClick()
         compose.waitUntil(timeoutMillis = 5_000) { !shows(TITLE) }
-        compose.waitUntil(timeoutMillis = 5_000) { privateMapsLeftOutOfRestore(app.filesDir) == 0 }
+        compose.waitRunningMainUntil(timeoutMillis = 5_000) { privateMapsLeftOutOfRestore(app.filesDir) == 0 }
 
         // Home again, as after Orbit starts again: it isn't said twice.
         open = false
@@ -85,7 +86,7 @@ class PrivateRestoreNoteTest {
         compose.setContent {
             CompositionLocalProvider(LocalAppSettings provides AppSettings(dynamicColor = false, syncFolder = "content://folder")) {
                 OrbitTheme(dark = false) {
-                    HomeScreen(onOpen = {}, onPresent = {}, onStudy = {}, onNewMap = {}, onImported = {}, onSettings = {}, onTrash = {}, onSend = {})
+                    HomeScreen(onOpen = {}, onPresent = {}, onStudy = {}, onNewMap = {}, onImporting = {}, onSettings = {}, onTrash = {}, onSend = {})
                 }
             }
         }

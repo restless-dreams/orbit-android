@@ -1,5 +1,6 @@
 package com.hyuchia.orbit.map
 
+import android.graphics.drawable.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,10 +27,12 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.NearMe
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,12 +58,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.asDrawable
 import coil3.compose.AsyncImage
 import com.hyuchia.orbit.R
@@ -68,6 +73,7 @@ import com.hyuchia.orbit.media.FirstFrame
 import com.hyuchia.orbit.media.GalleryItem
 import com.hyuchia.orbit.media.LiveMark
 import com.hyuchia.orbit.media.MediaKind
+import com.hyuchia.orbit.media.PlayingOnlyOnScreen
 import com.hyuchia.orbit.media.SoundCard
 import com.hyuchia.orbit.media.posterOf
 import com.hyuchia.orbit.media.soundOf
@@ -113,6 +119,7 @@ fun DetailsPanel(model: MapViewModel, ui: MapUi, node: MapNode, sheet: Boolean) 
     val children = ui.map?.nodes.orEmpty().filter { it.parentId == node.id }
     val changeable = ui.readOnly == null
     val opening = rememberFileOpening(model)
+    val untitled = stringResource(R.string.common_untitled)
 
     PanelFrame(
         title = node.label,
@@ -139,6 +146,11 @@ fun DetailsPanel(model: MapViewModel, ui: MapUi, node: MapNode, sheet: Boolean) 
         ) {
             IdeaFacts(node)
 
+            // The center's details count the ideas on other maps that link here, which open "Linked from".
+            if (node.isRoot) {
+                LinkedHere(model)
+            }
+
             val goal = Goal.of(node)
             val following = ui.progress.followsItsIdeas(node)
             val under = ui.progress.under(node)
@@ -157,8 +169,20 @@ fun DetailsPanel(model: MapViewModel, ui: MapUi, node: MapNode, sheet: Boolean) 
                 LinkCard(Icons.Outlined.Language, embed.caption ?: stringResource(R.string.common_web_page), embed.src) { openLink(context, embed.src) }
             }
 
+            // A link to another map goes there from here, saying where: by the map's cover while it's a locked private one.
+            val mapTarget = rememberLinkTarget(model, node.link)
+
             node.link?.let { link ->
-                if (link.startsWith("#")) {
+                if (mapTarget != null) {
+                    GoToMapButton(mapTarget) {
+                        // The details close as the map goes, or flies; they stay while the screen says why it can't.
+                        val step = model.linking.follow(link, node.id, node.label(untitled))
+
+                        if (step is LinkStep.Opens || step is LinkStep.InPlace) {
+                            model.show(null)
+                        }
+                    }
+                } else if (link.startsWith("#")) {
                     val target = ui.nodes[link.removePrefix("#")]
 
                     FilledTonalButton(onClick = {
@@ -169,7 +193,9 @@ fun DetailsPanel(model: MapViewModel, ui: MapUi, node: MapNode, sheet: Boolean) 
                         Text("  ${stringResource(R.string.map_go_to, target?.label ?: link)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
-                    LinkCard(Icons.AutoMirrored.Outlined.OpenInNew, stringResource(R.string.map_open_link), link) { openLink(context, link) }
+                    LinkCard(Icons.AutoMirrored.Outlined.OpenInNew, stringResource(R.string.map_open_link), link) {
+                        openLink(context, link) { url -> model.linking.follow(url, node.id, node.label(untitled)) }
+                    }
                 }
             }
 
@@ -188,6 +214,8 @@ fun DetailsPanel(model: MapViewModel, ui: MapUi, node: MapNode, sheet: Boolean) 
                     },
                     checks = ui.noteChecks[node.id].orEmpty(),
                     onCheck = if (checkable) { check -> model.checkNote(node.id, check) } else null,
+                    onMapLink = { url -> model.linking.follow(url, node.id, linkWords(note, url)) },
+                    mapLinkName = rememberMapLinkNames(model),
                 )
             } else if (node.image == null && node.video == null && node.audio == null && node.embed == null && node.link == null && node.files.isEmpty() && !node.isGoal && !following) {
                 Text(stringResource(R.string.map_no_note_yet), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -233,7 +261,8 @@ internal fun IdeaFacts(node: MapNode) {
     // An idea of no kind is an idea like any other: it says nothing of it, as of a kind the page draws as none.
     val kind = kindOf(node)?.takeIf { it.type != null }
     val status = node.shownStatus
-    val date = shownDate(node, rememberTimeWords())
+    val words = rememberTimeWords()
+    val date = shownDate(node, words, rememberDatesNow(listOf(node), words.zone))
     val tags = node.tags
 
     if (kind == null && status == null && node.priority == null && date == null && tags.isEmpty()) {
@@ -276,6 +305,21 @@ internal fun IdeaFacts(node: MapNode) {
     }
 }
 
+/** How many ideas on other maps link to this one, when any do: pressed, "Linked from" lists them. */
+@Composable
+private fun LinkedHere(model: MapViewModel) {
+    val linked by model.backlinks.collectAsStateWithLifecycle()
+    val count = linked?.size ?: 0
+
+    if (count > 0) {
+        AssistChip(
+            onClick = { model.showLinkedFrom(true) },
+            label = { Text(pluralStringResource(R.plurals.links_links_here, count, count)) },
+            leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(AssistChipDefaults.IconSize)) },
+        )
+    }
+}
+
 /** One of an idea's facts: `text` after its `mark`, in `color`, which screen readers hear as `said`. */
 @Composable
 private fun Fact(text: String, said: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant, mark: @Composable () -> Unit) {
@@ -306,14 +350,16 @@ private fun DetailsSound(model: MapViewModel, item: GalleryItem) {
 /**
  * The idea's picture; a tap shows it full screen. An animated GIF or WebP
  * plays here too, and while Android's animations are off, its first frame
- * shows with a play button, which plays it full screen. A live photo shows
- * its mark, and plays full screen.
+ * shows with a play button, which plays it full screen; it stops while
+ * Orbit isn't on screen. A live photo shows its mark, and plays full screen.
  */
 @Composable
 private fun Picture(model: MapViewModel, image: Media, onView: () -> Unit) {
     val resources = LocalResources.current
     var still by remember(image.src) { mutableStateOf(false) }
     var failed by remember(image.src) { mutableStateOf(false) }
+    var animation by remember(image.src) { mutableStateOf<Animatable?>(null) }
+    PlayingOnlyOnScreen(animation)
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // A picture that can't load (a dead address, or one the app won't fetch) says so in a line, rather than leaving
@@ -337,7 +383,11 @@ private fun Picture(model: MapViewModel, image: Media, onView: () -> Unit) {
                 contentDescription = image.alt,
                 // A sketch is round, as its planet: all of it shows.
                 contentScale = if (isSketchName(image.src)) ContentScale.Fit else ContentScale.Crop,
-                onSuccess = { loaded -> still = loaded.result.image.asDrawable(resources) is FirstFrame },
+                onSuccess = { loaded ->
+                    val drawable = loaded.result.image.asDrawable(resources)
+                    still = drawable is FirstFrame
+                    animation = drawable as? Animatable
+                },
                 onError = { failed = true },
                 modifier = Modifier.fillMaxSize(),
             )

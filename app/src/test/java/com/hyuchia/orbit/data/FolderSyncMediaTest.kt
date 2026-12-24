@@ -228,7 +228,7 @@ class FolderSyncMediaTest {
         FolderSync(device.maps, device.settings, CoroutineScope(Dispatchers.Default), File(root, "$name/folder-notes.json"), words, TestEditor(words), elapsed = { clock }) { folder }
 
     @Test
-    fun `a picture this device's write left only the start of as Orbit stopped is written again whole, under its name`() = runTest {
+    fun `a picture's write Orbit stopping cut short can't be told from another's file, which stays, and the map's goes under a name of its own`() = runTest {
         val phone = Device("phone").start()
         phone.maps.add("# Trip\n![](media/photo.jpg)\n", pictures = mapOf("photo.jpg" to photoA))
         folder.cutNextMediaWrite = true
@@ -238,9 +238,29 @@ class FolderSyncMediaTest {
 
         restarted(phone, "phone").syncNow()
 
-        assertArrayEquals(photoA, folder.mediaFiles["photo.jpg"])
-        assertEquals(setOf("photo.jpg"), folder.mediaFiles.keys)
-        assertEquals("# Trip\n![](media/photo.jpg)\n", folder.texts["Trip.md"])
+        assertArrayEquals(photoA.copyOf(150), folder.mediaFiles["photo.jpg"])
+        assertArrayEquals(photoA, folder.mediaFiles["photo-2.jpg"])
+        assertEquals("# Trip\n![](media/photo-2.jpg)\n", folder.texts["Trip.md"])
+    }
+
+    @Test
+    fun `another app's shorter file put where Orbit stopping cut a picture's write short is never written over`() = runTest {
+        val phone = Device("phone").start()
+        val longer = "abcdef".toByteArray()
+        val trip = phone.maps.add("# Trip\n![](media/photo.jpg)\n", pictures = mapOf("photo.jpg" to longer))
+        folder.cutNextMediaWrite = true
+        folder.cutMediaWriteStops = { Died() }
+        phone.sync.syncNow()
+        assertArrayEquals("abc".toByteArray(), folder.mediaFiles["photo.jpg"])
+
+        // Another app's file by that name, which holds only the start of the map's too.
+        folder.mediaFiles["photo.jpg"] = "ab".toByteArray()
+        folder.mediaTimes["photo.jpg"] = 99_000
+        restarted(phone, "phone").syncNow()
+
+        assertArrayEquals("ab".toByteArray(), folder.mediaFiles["photo.jpg"])
+        assertArrayEquals(longer, folder.mediaFiles["photo-2.jpg"])
+        assertEquals("# Trip\n![](media/photo-2.jpg)\n", phone.maps.read(trip))
     }
 
     @Test
@@ -679,5 +699,25 @@ class FolderSyncMediaTest {
         phone.sync.syncNow()
         assertArrayEquals(photoA, phone.maps.picture(phone.map("Trip").id, "photo.jpg")!!.readBytes())
         assertNull(phone.sync.state.value.problem)
+    }
+
+    @Test
+    fun `a shared file that hasn't arrived here counts at the folder's size toward what an older device keeps only part of`() = runTest {
+        folder.change("Verbs.md", "# Verbs\n![](media/picture-1.jpg)\n")
+        folder.mediaFiles["picture-1.jpg"] = ByteArray(1)
+        folder.mediaListedSizes["picture-1.jpg"] = 60_000_000L
+        val now = System.currentTimeMillis()
+        val old = FolderDevice("old-00001", "Old phone", appVersion = "0.4.0", appVersionCode = 5, mapFormat = 1, mediaTypes = listOf("jpg"), synced = now)
+        val current = FolderDevice("phone-0001", "Phone", appVersion = "1.0", appVersionCode = 6, mapFormat = 1, mediaTypes = listOf("jpg"), synced = now, mediaFileLimit = MEDIA_FILE_LIMIT, mapMediaLimit = MAP_MEDIA_LIMIT)
+        folder.devices["${old.id}.json"] = FolderDeviceRecords.encode(old)
+        val maps = MapRepository(File(root, "phone/maps"), File(root, "phone/trash"), starters, words).also { it.load() }
+        val settings = SettingsRepository(settingsStoreIn(File(root, "phone/settings.preferences_pb")))
+        settings.update { it.copy(syncFolder = "memory") }
+        val sync = FolderSync(maps, settings, CoroutineScope(Dispatchers.Default), File(root, "phone/folder-notes.json"), words, TestEditor(words), device = { current }) { folder }
+
+        sync.syncNow()
+
+        assertTrue(maps.maps.value!!.single().missingMedia.contains("picture-1.jpg"))
+        assertEquals(listOf("Verbs"), sync.state.value.partly[old.id])
     }
 }

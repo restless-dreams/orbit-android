@@ -97,4 +97,38 @@ class FilesTest {
         // Windows-1252 with a stray byte before the end isn't UTF-8 cut short.
         assertFalse(endsMidCharacter(byteArrayOf(0x43, 0xE9.toByte(), 0x20, 0xE9.toByte())))
     }
+
+    @Test
+    fun `a UTF-16 file that stops partway through a character is still arriving, whichever way round its bytes go`() {
+        val littleEnd = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+        val bigEnd = byteArrayOf(0xFE.toByte(), 0xFF.toByte())
+
+        for ((mark, charset) in listOf(littleEnd to Charsets.UTF_16LE, bigEnd to Charsets.UTF_16BE)) {
+            val whole = mark + "## 🧳 To pack\n".toByteArray(charset)
+            val packing = mark + "## 🧳".toByteArray(charset)
+
+            // Cut inside a code unit: an odd number of bytes after the mark.
+            assertTrue(endsMidCharacter(whole.copyOf(whole.size - 1)))
+            // Cut between 🧳's two code units: it ends in the first of them.
+            assertTrue(endsMidCharacter(packing.copyOf(packing.size - 2)))
+            assertFalse(endsMidCharacter(whole))
+            assertFalse(endsMidCharacter(packing))
+            assertFalse(endsMidCharacter(mark))
+        }
+
+        // A UTF-8 file with its mark is told as any UTF-8 file is.
+        val marked = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "## 🧳".toByteArray()
+        assertTrue(endsMidCharacter(marked.copyOf(marked.size - 1)))
+        assertFalse(endsMidCharacter(marked))
+    }
+
+    @Test
+    fun `a UTF-16 file that stays cut partway through a character reads as what's whole of it`() {
+        val mark = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+        val whole = mark + "# Trip\n- Lisbon\n".toByteArray(Charsets.UTF_16LE)
+        val packing = mark + "# 🧳".toByteArray(Charsets.UTF_16LE)
+
+        assertEquals("# Trip\n- Lisbon", decodeText(whole.copyOf(whole.size - 1)))
+        assertEquals("# ", decodeText(packing.copyOf(packing.size - 2)))
+    }
 }

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The fake AI the assistant's journey serves on the phone's own loopback, 127.0.0.1, for Orbit to talk to (FakeAi). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Orbit, which the journeys open and send files and text to, as any app on the phone may. -->
     <queries>
         <package android:name="com.hyuchia.orbit" />
@@ -15,6 +18,17 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/journey_files" />
+        </provider>
+        <!-- A place to save files into, as an app that keeps documents offers one in Android's save screen. -->
+        <provider
+            android:name=".JourneyDocuments"
+            android:authorities="com.hyuchia.orbit.journeys.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
         </provider>
     </application>
 </manifest>

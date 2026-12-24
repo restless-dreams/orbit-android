@@ -13,6 +13,7 @@ import com.hyuchia.orbit.data.OutgoingMedia
 import com.hyuchia.orbit.data.mapMediaFile
 import com.hyuchia.orbit.data.mediaType
 import com.hyuchia.orbit.data.readAtMost
+import com.hyuchia.orbit.ui.Opened
 import com.hyuchia.orbit.ui.openMapExport
 import com.hyuchia.orbit.ui.shareMapExport
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +45,9 @@ sealed interface Shared {
 
     /** It didn't go: it couldn't be read or written. */
     data object Failed : Shared
+
+    /** It didn't open: no app on the phone opens a file like it. */
+    data object NoApp : Shared
 }
 
 /**
@@ -127,15 +131,13 @@ suspend fun openVideoInAnotherApp(context: Context, mapId: String, file: File): 
     when {
         judged == null -> Shared.Failed
         outgoing == null -> Shared.NotClean(judged.stamp)
-        else -> {
+        else -> opened(
             openMapExport(context, mapId, file.name, videoType(file)) { output ->
                 // Not begun on a storage without room for all of it, and some to spare.
                 invoke(outgoing.size)
                 outgoing.writeTo(output)
-            }
-
-            Shared.Clean
-        }
+            },
+        )
     }
 } catch (failed: IOException) {
     Logs.warn("OrbitMedia", "A video couldn't be opened in another app", failed)
@@ -159,13 +161,13 @@ suspend fun openVideoAsItIs(context: Context, mapId: String, file: File, stamp: 
     if (outgoing == null) {
         Shared.Failed
     } else {
-        openMapExport(context, mapId, file.name, videoType(file)) { output ->
-            // Not begun on a storage without room for all of it, and some to spare.
-            invoke(outgoing.size)
-            outgoing.writeTo(output)
-        }
-
-        Shared.Clean
+        opened(
+            openMapExport(context, mapId, file.name, videoType(file)) { output ->
+                // Not begun on a storage without room for all of it, and some to spare.
+                invoke(outgoing.size)
+                outgoing.writeTo(output)
+            },
+        )
     }
 } catch (changed: FileChanged) {
     Shared.Changed
@@ -173,6 +175,9 @@ suspend fun openVideoAsItIs(context: Context, mapId: String, file: File, stamp: 
     Logs.warn("OrbitMedia", "A video couldn't be opened in another app as it is", failed)
     Shared.Failed
 }
+
+/** What opening a video's copy came to: nothing to say once an app opened it, or the map locked as it would have; else that no app opens it. */
+private fun opened(opened: Opened): Shared = if (opened == Opened.NoApp) Shared.NoApp else Shared.Clean
 
 /**
  * How `file` of the map `mapId` goes once the person chose to share it as

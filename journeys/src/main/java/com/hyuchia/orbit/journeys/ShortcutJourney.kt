@@ -8,13 +8,15 @@ import com.hyuchia.orbit.journeys.Orbit.WELCOME_CARD
 import com.hyuchia.orbit.journeys.Orbit.clear
 import com.hyuchia.orbit.journeys.Orbit.described
 import com.hyuchia.orbit.journeys.Orbit.drawn
-import com.hyuchia.orbit.journeys.Orbit.focusedField
 import com.hyuchia.orbit.journeys.Orbit.label
 import com.hyuchia.orbit.journeys.Orbit.openMap
 import com.hyuchia.orbit.journeys.Orbit.start
 import com.hyuchia.orbit.journeys.Orbit.type
 import com.hyuchia.orbit.journeys.Phone.device
+import com.hyuchia.orbit.journeys.Phone.eventually
+import com.hyuchia.orbit.journeys.Phone.keyboardShows
 import com.hyuchia.orbit.journeys.Phone.shows
+import com.hyuchia.orbit.journeys.Phone.tapWhenStill
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -52,14 +54,18 @@ class ShortcutJourney {
         Orbit.home()
         described("More options for $WELCOME_CARD").click()
         label("Rename").click()
-        focusedField()
+
+        // The keyboard comes up for the field as it's tapped (on some phones, only then), and the dialog moves above
+        // it: on a tablet, Rename where it was before is under the keyboard.
+        tapWhenStill(By.clazz("android.widget.EditText").focused(true).pkg(ORBIT), "the new name's field")
+        eventually("the keyboard for the new name") { keyboardShows() }
         type(RENAMED)
-        label("Rename").click()
+        tapWhenStill(By.clazz("android.widget.TextView").text("Rename").pkg(ORBIT), "the dialog's Rename")
         label(RENAMED_CARD)
 
         openOrbitShortcuts()
         shows(By.text(RENAMED_CARD).pkg(Launcher.name), "the map's shortcut, renamed").click()
-        drawn(RENAMED)
+        Launcher.mapOpened(RENAMED)
     }
 
     private companion object {

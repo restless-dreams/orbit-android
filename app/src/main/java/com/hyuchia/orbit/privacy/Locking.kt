@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import com.hyuchia.orbit.container
+import com.hyuchia.orbit.ui.OtherAction
 
 /**
  * Runs `onLock` each time private maps lock while this screen is there:
@@ -41,8 +42,15 @@ class MapMessage(
 
     override val actionLabel: String? = null,
     override val duration: SnackbarDuration = SnackbarDuration.Short,
-) : SnackbarVisuals {
+
+    /** Another action before its own, such as Open beside Undo, and what it does. */
+    override val otherLabel: String? = null,
+
+    private val onOther: () -> Unit = {},
+) : SnackbarVisuals, OtherAction {
     override val withDismissAction: Boolean = false
+
+    override fun other() = onOther()
 }
 
 /**

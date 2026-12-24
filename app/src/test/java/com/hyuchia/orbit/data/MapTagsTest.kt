@@ -1,9 +1,32 @@
 package com.hyuchia.orbit.data
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class MapTagsTest {
+    @Test
+    fun `tags are found where Orbit finds them, and read as Orbit reads them, and a tag added goes where Orbit reads it`() {
+        // The same cases web/tags.test.ts checks Orbit's reading against: what Orbit reads in each is written there.
+        val cases = Json.parseToJsonElement(requireNotNull(javaClass.classLoader?.getResource("map-tags.json")).readText()).jsonArray
+
+        for (case in cases.map { it.jsonObject }) {
+            val why = case.getValue("why").jsonPrimitive.content
+            val text = case.getValue("text").jsonPrimitive.content
+            val tags = case.getValue("tags").jsonArray.map { it.jsonPrimitive.content }
+
+            assertEquals(why, tags, MapTags.read(text))
+
+            case["added"]?.jsonPrimitive?.content?.let { added ->
+                assertEquals(why, added, MapTags.write(text, tags + "new"))
+                assertEquals(why, tags + "new", MapTags.read(added))
+            }
+        }
+    }
+
     @Test
     fun `tags are read from a list on one line, a tag a line, or words apart with commas`() {
         assertEquals(listOf("work", "japan trip"), MapTags.read("---\ntags: [work, japan trip]\n---\n\n# Trip\n"))

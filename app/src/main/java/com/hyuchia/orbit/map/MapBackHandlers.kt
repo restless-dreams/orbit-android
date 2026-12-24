@@ -37,14 +37,47 @@ internal fun BesideListBackHandler(enabled: Boolean, scale: Animatable<Float, An
 }
 
 /**
- * Back on the map's screen: swiping back flies up a level, with the map
- * shrinking under the finger by `backScale` like any screen does, and closes
- * what's over the map, the field being typed in first.
+ * Back on a map reached by a link between maps: it goes back to the map the
+ * link was followed from (`onReturn`), on a phone as beside the list, the
+ * screen shrinking under the finger by `scale`. Added after
+ * [BesideListBackHandler], so it goes before it, and before the map's own
+ * handlers ([MapBackHandlers]) and its lock's, so each of them goes first.
  */
 @Composable
-internal fun MapBackHandlers(model: MapViewModel, ui: MapUi, talk: Talk, backScale: Animatable<Float, AnimationVector1D>) {
+internal fun LinkBackHandler(onReturn: (() -> Unit)?, scale: Animatable<Float, AnimationVector1D>) {
     val scope = rememberCoroutineScope()
-    val canGoUp = ui.path.size > 1 || !ui.focused
+
+    PredictiveBackHandler(enabled = onReturn != null) { events ->
+        try {
+            events.collect { event -> scale.snapTo(1f - 0.06f * event.progress) }
+            onReturn?.invoke()
+        } catch (cancelled: CancellationException) {
+            // Swiped back in: the map stays.
+        } finally {
+            scope.launch { scale.animateTo(1f, tween(220)) }
+        }
+    }
+}
+
+/**
+ * Whether Back flies up the map: from an idea below the center, or from the
+ * whole map's view back to focus, but not from the idea a link `landed` on,
+ * where Back goes back where the link was followed from.
+ */
+internal fun backFliesUp(ui: MapUi, landed: String?): Boolean =
+    (ui.path.size > 1 || !ui.focused) && !(ui.focused && landed != null && ui.sun?.id == landed)
+
+/**
+ * Back on the map's screen: swiping back flies up a level, with the map
+ * shrinking under the finger by `backScale` like any screen does, and closes
+ * what's over the map, the field being typed in first. On a map reached by a
+ * link, the idea it `landed` on doesn't fly up: Back goes back where the
+ * link was followed from ([LinkBackHandler]).
+ */
+@Composable
+internal fun MapBackHandlers(model: MapViewModel, ui: MapUi, talk: Talk, backScale: Animatable<Float, AnimationVector1D>, landed: String? = null) {
+    val scope = rememberCoroutineScope()
+    val canGoUp = backFliesUp(ui, landed)
 
     PredictiveBackHandler(enabled = canGoUp && !ui.editing && ui.source == null && ui.presentation == null && ui.study == null && ui.panel == null && ui.sketch == null) { events ->
         try {

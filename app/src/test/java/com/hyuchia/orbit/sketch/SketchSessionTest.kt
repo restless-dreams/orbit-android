@@ -2,6 +2,7 @@ package com.hyuchia.orbit.sketch
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -238,6 +239,94 @@ class SketchSessionTest {
         sketching.touch(SketchTouch.Move(3, (1..20).map { step -> sample(200f + step * 30f, 300f, 1_000 + step * 8L) }))
         sketching.touch(SketchTouch.Up(3, sample(800f, 300f, 1_200)))
         assertEquals(2, sketching.strokes.size)
+    }
+
+    @Test
+    fun `undo while the next stroke is drawn takes back the one before, and undoing the new stroke leaves neither`() {
+        val sketching = session()
+        sketching.draw(200f to 300f, 800f to 300f)
+        val first = sketching.strokes.single()
+
+        // A second finger, or Ctrl+Z, while the next stroke is still being drawn: the first goes, the new one goes on.
+        sketching.draw(200f to 700f, 800f to 700f, pointer = 1, start = 1_000, lift = false)
+        sketching.undo()
+        assertTrue(sketching.strokes.isEmpty())
+        assertTrue(sketching.changed)
+
+        sketching.touch(SketchTouch.Up(1, sample(800f, 700f, 1_200)))
+        val second = sketching.strokes.single()
+        assertNotSame(first, second)
+
+        // Undoing the new stroke leaves the paper as Undo left it, without the first; Redo brings the new one back, alone.
+        sketching.undo()
+        assertTrue(sketching.strokes.isEmpty())
+        sketching.redo()
+        assertEquals(listOf(second), sketching.strokes)
+        assertFalse(sketching.canRedo)
+        sketching.undo()
+        assertTrue(sketching.strokes.isEmpty())
+        assertFalse(sketching.canUndo)
+    }
+
+    @Test
+    fun `redo while the next stroke is drawn brings back the one undone, under the new one`() {
+        val sketching = session()
+        sketching.draw(200f to 300f, 800f to 300f)
+        val first = sketching.strokes.single()
+        sketching.undo()
+
+        sketching.draw(200f to 700f, 800f to 700f, pointer = 1, start = 1_000, lift = false)
+        sketching.redo()
+        assertEquals(listOf(first), sketching.strokes)
+
+        sketching.touch(SketchTouch.Up(1, sample(800f, 700f, 1_200)))
+        assertEquals(2, sketching.strokes.size)
+        assertSame(first, sketching.strokes.first())
+
+        // The new stroke is a step of its own, and the first one's after it.
+        sketching.undo()
+        assertEquals(listOf(first), sketching.strokes)
+        sketching.undo()
+        assertTrue(sketching.strokes.isEmpty())
+    }
+
+    @Test
+    fun `undo during a sweep of the eraser goes on erasing from where undo leaves the sketch, one step again`() {
+        val sketching = session()
+        sketching.draw(200f to 300f, 800f to 300f)
+        val top = sketching.strokes.single()
+        sketching.draw(200f to 700f, 800f to 700f, start = 1_000)
+        val bottom = sketching.strokes.last()
+
+        // The eraser takes the bottom stroke, and while it's still down, Undo takes the bottom stroke's drawing back.
+        sketching.erasing = true
+        sketching.draw(500f to 650f, 500f to 750f, start = 2_000, lift = false)
+        assertEquals(listOf(top), sketching.strokes)
+        sketching.undo()
+        assertEquals(listOf(top), sketching.strokes)
+
+        // Lifted, the sweep took nothing more than Undo had: no step of its own. Redo brings the bottom stroke back.
+        sketching.touch(SketchTouch.Up(0, sample(500f, 750f, 2_200)))
+        assertEquals(listOf(top), sketching.strokes)
+        sketching.redo()
+        assertEquals(listOf(top, bottom), sketching.strokes)
+        sketching.undo()
+        sketching.undo()
+        assertTrue(sketching.strokes.isEmpty())
+    }
+
+    @Test
+    fun `a stroke still being drawn counts as a change`() {
+        val sketching = session()
+        sketching.draw(200f to 500f, 800f to 500f, lift = false)
+        assertTrue(sketching.strokes.isEmpty())
+        assertTrue(sketching.changed)
+
+        // The eraser at work over nothing isn't one.
+        val erasing = session()
+        erasing.erasing = true
+        erasing.draw(200f to 500f, 800f to 500f, lift = false)
+        assertFalse(erasing.changed)
     }
 
     @Test

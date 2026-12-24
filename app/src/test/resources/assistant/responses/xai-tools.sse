@@ -1,0 +1,8 @@
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_x","status":"in_progress","output":[]}}
+
+data: {"type":"response.reasoning_text.delta","sequence_number":1,"item_id":"rs_x","output_index":0,"delta":"thinking"}
+
+data: {"type":"response.completed","sequence_number":2,"response":{"id":"resp_x","status":"completed","output":[{"id":"rs_x","type":"reasoning","summary":[],"encrypted_content":"xai-encrypted-reasoning","status":"completed"},{"id":"fc_x","type":"function_call","call_id":"call_x1","name":"read_map","arguments":"{\"map\":\"trip\"}","status":"completed"}],"usage":{"input_tokens":20,"output_tokens":10}}}
+
+data: [DONE]
+

@@ -427,10 +427,32 @@ class OrbitPageTest {
         next.destroy()
     }
 
+    @Test
+    fun `a spare that didn't load is destroyed as a page given back takes its place`() {
+        val pool = PagePool(context, maps)
+        val spare = pool.take()
+        pool.give(spare)
+        failToLoad(spare)
+
+        // A page no screen showed, given back: it becomes the spare, and the one that didn't load goes, view and all.
+        val given = OrbitPage(context, maps)
+        pool.give(given)
+
+        assertTrue(shadowOf(spare.webView).wasDestroyCalled())
+        assertSame(given, pool.take())
+        given.destroy()
+    }
+
+    /**
+     * What [sight] belongs to, held for the whole test: the registry keeps only a weak reference to it, and once the
+     * garbage collector takes it, the registry throws on a change of state and quietly ignores new observers.
+     */
+    private val sightOwner = object : LifecycleOwner {
+        override val lifecycle: Lifecycle get() = sight
+    }
+
     /** Orbit in sight, or not, as Android says it: the page's watchdogs count only the time it is. */
-    private val sight = LifecycleRegistry.createUnsafe(object : LifecycleOwner {
-        override val lifecycle: Lifecycle get() = throw UnsupportedOperationException()
-    }).also { it.currentState = Lifecycle.State.STARTED }
+    private val sight: LifecycleRegistry = LifecycleRegistry.createUnsafe(sightOwner).also { it.currentState = Lifecycle.State.STARTED }
 
     /** A page whose watchdogs follow [sight]. */
     private fun watchedPage() = OrbitPage(context, maps, sight = sight)

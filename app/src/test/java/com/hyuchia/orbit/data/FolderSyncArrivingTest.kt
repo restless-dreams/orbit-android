@@ -74,6 +74,38 @@ class FolderSyncArrivingTest {
     }
 
     @Test
+    fun `a UTF-16 file cut partway through a character comes in once it has settled, as what's whole of it, and isn't written back until its map changes`() = runTest {
+        start()
+        val bytes = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + "# Trip\n- Lisbon\n".toByteArray(Charsets.UTF_16LE)
+        val cut = bytes.copyOf(bytes.size - 1)
+        folder.arriving("Trip.md", cut)
+        val written = mutableListOf<String>()
+        folder.afterWrite = { written += it }
+        sync.syncNow()
+        assertEquals(emptyList<String>(), maps.maps.value!!.map { it.title })
+
+        clock += SETTLING.inWholeMilliseconds
+        sync.syncNow()
+        val trip = maps.maps.value!!.single()
+        assertEquals("# Trip\n- Lisbon", maps.read(trip.id))
+
+        // Its bytes stay as they came, the cut one too, sync after sync.
+        clock += SETTLING.inWholeMilliseconds
+        sync.syncNow()
+        sync.syncNow()
+        assertEquals(emptyList<String>(), written)
+
+        // Changed here, the map's text is written, whole, once the file it goes over has stayed as it is a while again.
+        maps.write(trip.id, "# Trip\n- Lisbon\n- Porto\n")
+        sync.syncNow()
+        assertEquals(emptyList<String>(), written)
+        clock += SETTLING.inWholeMilliseconds
+        sync.syncNow()
+        assertEquals(listOf("Trip.md"), written)
+        assertEquals("# Trip\n- Lisbon\n- Porto\n", folder.texts["Trip.md"])
+    }
+
+    @Test
     fun `a file too big to be a map stays only in the folder, and the notes say so`() = runTest {
         folder.change("Big notes.md", "# Big notes\n")
         folder.listedSizes["Big notes.md"] = MAP_TEXT_LIMIT + 1

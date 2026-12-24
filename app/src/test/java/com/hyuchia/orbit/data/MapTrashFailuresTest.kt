@@ -412,8 +412,8 @@ class MapTrashFailuresTest {
     @Test
     fun `a save that finds its map gone keeps nothing in what deleting it for good left in the trash`() = runTest {
         val repository = loaded()
-        val opened = repository.now()
         val id = repository.add("# Journal\n- Today\n")
+        val opened = repository.trashMark(id)
         repository.setPrivate(id, true)
         val trashed = repository.delete(id)!!
         assertTrue(File(trashed.folder, MAP_FILE).delete())
@@ -427,7 +427,7 @@ class MapTrashFailuresTest {
 
         // Still listed, its text gone: a save from its screen finds it there, and keeps nothing in it.
         assertEquals(listOf(id), repository.trash.value.map { it.id })
-        assertFalse(repository.keepAsideInTrash(id, "# Journal\n- Today, typed\n", deletedSince = opened))
+        assertFalse(repository.keepAsideInTrash(id, "# Journal\n- Today, typed\n", since = opened))
         assertFalse(File(trashed.folder, TRASHED_HISTORY).exists())
 
         // So the next start finishes deleting it.
@@ -655,5 +655,25 @@ class MapTrashFailuresTest {
         assertTrue("maps/$id/map.md" in backup(newPhone = false))
         assertFalse(waiting in backup(newPhone = false))
         assertTrue(waiting in backup(newPhone = true))
+    }
+
+    @Test
+    fun `a map deleted only as it was read stays, whole, once an edit lands after that reading`() = runTest {
+        val repository = loaded()
+        val id = repository.add("# Flights\n- Outbound\n")
+        // What the caller found the map with, as a split's Undo checks its new map is as it was made.
+        val read = repository.read(id)
+
+        // An edit lands after that check, before the deletion is asked for.
+        assertEquals(WriteResult.Written, repository.write(id, "# Flights\n- Outbound\n- Return\n", base = read))
+
+        assertNull(repository.delete(id, unlessChangedFrom = read))
+        assertEquals("# Flights\n- Outbound\n- Return\n", repository.read(id))
+        assertEquals(listOf(id), repository.maps.value.orEmpty().map { it.id })
+        assertEquals(emptyList<TrashedMap>(), repository.trash.value)
+
+        // As the edit left it, it goes.
+        assertEquals(id, repository.delete(id, unlessChangedFrom = repository.read(id))?.id)
+        assertEquals(emptyList<MapSummary>(), repository.maps.value.orEmpty())
     }
 }

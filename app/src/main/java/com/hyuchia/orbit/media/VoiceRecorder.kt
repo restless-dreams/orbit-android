@@ -378,6 +378,19 @@ class VoiceRecorder(private val context: Context, internal val file: File, priva
     }
 }
 
+/** The folder in the app's cache that voice memos are recorded into, a take at a time. */
+internal const val RECORDINGS_DIRECTORY = "recordings"
+
+/**
+ * Deletes the takes left in `folder` from before `started`, as Orbit
+ * starts: ones Android stopped Orbit with as they were recorded or saved,
+ * which no recorder has back in a new process, since a map's screen opens
+ * with its recorder closed. A take recorded since stays.
+ */
+internal fun sweepLeftoverTakes(folder: File, started: Long) {
+    folder.listFiles()?.filter { it.isFile && it.lastModified() < started }?.forEach { it.delete() }
+}
+
 /** A take's waveform keeps at most this many levels through a screen made again: more than any width draws. */
 private const val KEPT_LEVELS = 1_000
 

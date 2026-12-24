@@ -1,6 +1,8 @@
 package com.hyuchia.orbit.page
 
 import com.hyuchia.orbit.FileWords
+import com.hyuchia.orbit.assistant.StepFailure
+import com.hyuchia.orbit.assistant.failureIn
 import com.hyuchia.orbit.present.AUDIENCE_PROTOCOL
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.descriptors.elementNames
@@ -131,6 +133,104 @@ class ProtocolTest {
         val sent = (examples("map", "messages") + examples("audience", "messages")).map { it.type }.toSet()
 
         assertEquals(sent, kinds(MapMessage.serializer()) - MADE_BY_THE_APP)
+    }
+
+    @Test
+    fun `the app reads the answers to the assistant's calls of the map tools, with all they say`() {
+        val answers = examples.getValue("map").jsonObject.getValue("answers").jsonObject
+        val readers = listOf("tool", "toolIcon", "toolMarked", "toolPlaced", "toolRemoved", "toolRefused", "mapTool").associateWith { MapToolAnswer.serializer() }
+
+        assertEquals(readers.keys, answers.keys)
+
+        for ((kind, reader) in readers) {
+            val example = answers.getValue(kind)
+            val read = canonical(protocolJson.encodeToJsonElement(reader, protocolJson.decodeFromJsonElement(reader, example)))
+
+            assertTrue("The app doesn't read all of $kind's answer: it read $read from $example", says(read, canonical(example)))
+        }
+    }
+
+    @Test
+    fun `the app reads the answer to each of the page's other jobs, each way it comes, with all it says`() {
+        val jobs = examples.getValue("map").jsonObject.getValue("jobs").jsonObject
+        // What the app reads each with, by the command it answers.
+        val readers = mapOf<String, KSerializer<*>>(
+            "check" to CheckedMap.serializer(),
+            "importFile" to ImportedFile.serializer(),
+            "editMap" to EditedMap.serializer(),
+            "keepLinks" to KeptText.serializer(),
+            "link" to LinkedIdea.serializer(),
+            "find" to FoundIdea.serializer(),
+            "planSplit" to PlannedSplit.serializer(),
+            "split" to SplitMade.serializer(),
+            "copy" to CopiedIdea.serializer(),
+            "paste" to PastedIdeas.serializer(),
+            "addNodes" to PastedIdeas.serializer(),
+            "dropAt" to DropPlace.serializer(),
+        )
+
+        assertEquals(readers.keys, jobs.keys)
+
+        for ((job, reader) in readers) {
+            for (example in jobs.getValue(job).jsonArray) {
+                @Suppress("UNCHECKED_CAST")
+                val read = canonical(protocolJson.encodeToJsonElement(reader as KSerializer<Any?>, protocolJson.decodeFromJsonElement(reader, example)))
+
+                assertTrue("The app doesn't read all of $job's answer: it read $read from $example", says(read, canonical(example)))
+            }
+        }
+
+        // Each job with a reader of its answers here is one the app sends the page. A job whose answer has no reader here
+        // isn't caught: its examples are held to the app's reader only once it's added above.
+        assertEquals(emptySet<String>(), readers.keys - examples("map", "commands").map { it.type }.toSet())
+    }
+
+    @Test
+    fun `answers the page gives a job read as the app acts on them, a refusal, a map that makes none, an idea not found`() {
+        val jobs = examples.getValue("map").jsonObject.getValue("jobs").jsonObject
+        fun <T> read(job: String, reader: KSerializer<T>): List<T> = jobs.getValue(job).jsonArray.map { protocolJson.decodeFromJsonElement(reader, it) }
+
+        assertEquals(listOf(null, "newer", "unreadable", "idea"), read("editMap", EditedMap.serializer()).map { it.refused })
+        assertEquals(listOf(Renamed("trip-to-japan", "japan-in-spring")), read("editMap", EditedMap.serializer()).first().renamed)
+        assertEquals(listOf(2, 0), read("importFile", ImportedFile.serializer()).map { it.maps.size })
+        assertEquals("password-protected", read("importFile", ImportedFile.serializer()).last().error?.code)
+        assertEquals(listOf("x3f9k2", null), read("link", LinkedIdea.serializer()).map { it.anchor })
+        assertEquals(listOf("tokyo", null), read("find", FoundIdea.serializer()).map { it.id })
+        assertEquals(listOf(null, "center"), read("planSplit", PlannedSplit.serializer()).map { it.refused })
+        assertEquals(listOf(null, "changed"), read("split", SplitMade.serializer()).map { it.refused })
+        assertEquals(listOf(null), read("keepLinks", KeptText.serializer()).drop(1).map { it.markdown })
+        assertTrue(read("check", CheckedMap.serializer()).single().diagnostics.none { it.isError })
+    }
+
+    @Test
+    fun `the app reads what a step did more closely than its tool says, an icon, a status, a place among the same siblings, the ideas a removal took`() {
+        val answers = examples.getValue("map").jsonObject.getValue("answers").jsonObject
+        val icon = protocolJson.decodeFromJsonElement(MapToolAnswer.serializer(), answers.getValue("toolIcon"))
+        val marked = protocolJson.decodeFromJsonElement(MapToolAnswer.serializer(), answers.getValue("toolMarked"))
+        val placed = protocolJson.decodeFromJsonElement(MapToolAnswer.serializer(), answers.getValue("toolPlaced"))
+        val removed = protocolJson.decodeFromJsonElement(MapToolAnswer.serializer(), answers.getValue("toolRemoved"))
+
+        assertEquals("icon" to listOf("Tokyo", "🗼"), icon.detail to icon.names)
+        assertEquals("status" to listOf("Shibuya", "done", "todo"), marked.detail to marked.names)
+        assertEquals(Triple("placed", 0, listOf("Kyoto", "Trip to Japan")), Triple(placed.detail, placed.count, placed.names))
+        assertEquals(Triple(2, listOf("tokyo"), listOf("shibuya", "the-crossing")), Triple(removed.count, removed.nodes, removed.removed))
+        assertEquals(listOf(Renamed("tokio", "tokyo")), protocolJson.decodeFromJsonElement(MapToolAnswer.serializer(), answers.getValue("mapTool")).renamed)
+    }
+
+    @Test
+    fun `each way Orbit's map tools fail, as the library the pages are built on words it, reads as its reason`() {
+        val failures = examples.getValue("map").jsonObject.getValue("toolFailures").jsonArray.map { it.jsonObject }
+        val reasons = failures.map { StepFailure.valueOf(it.getValue("reason").jsonPrimitive.content) }
+
+        failures.zip(reasons).forEach { (failure, reason) ->
+            val text = failure.getValue("text").jsonPrimitive.content
+            assertEquals(text, reason, failureIn(text))
+        }
+
+        // Among them, sentences that start with ideas whose titles start as Orbit's own do: "Mom needs a ride", "Dad takes kids".
+        assertTrue(failures.any { it.getValue("text").jsonPrimitive.content.startsWith("\"Mom needs a ride\" #mom-needs-a-ride is the root") })
+        assertTrue(failures.any { it.getValue("text").jsonPrimitive.content.startsWith("\"Dad takes kids\" #dad-takes-kids can't go under itself") })
+        assertTrue(reasons.containsAll(listOf(StepFailure.NoSuchIdea, StepFailure.UnclearIdea, StepFailure.LeftOut, StepFailure.OutlineUnreadable, StepFailure.NotTaken, StepFailure.CantArrange, StepFailure.MapLocked)))
     }
 
     @Test

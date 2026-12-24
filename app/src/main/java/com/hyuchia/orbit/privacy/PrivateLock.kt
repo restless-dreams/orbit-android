@@ -117,9 +117,23 @@ class PrivateLock(private val clock: () -> Long, screenLock: Boolean = true) {
         }
     }
 
-    /** Whether the phone has a screen lock now: it can be set or removed while Orbit is away. */
+    /**
+     * Whether the phone has a screen lock now: it can be set or removed while
+     * Orbit is away. Without one, every private map showed; gaining one locks
+     * them all, as Orbit starts, and whatever showed of them goes as it does
+     * when they lock ([newlyLocked]): their assistant's conversations too.
+     */
     fun screenLockIs(present: Boolean) {
+        val gained = present && !screenLock
         screenLock = present
+
+        if (gained) {
+            locks += 1
+            unlocked = false
+            keptOpen = emptySet()
+            lockedAway = true
+        }
+
         publish()
     }
 
@@ -176,7 +190,8 @@ class PrivateLock(private val clock: () -> Long, screenLock: Boolean = true) {
     private fun current(): PrivateView = if (screenLock) {
         PrivateView(locked = !unlocked, keptOpen = keptOpen, lockedAway = lockedAway && !unlocked, locks = locks)
     } else {
-        PrivateView(locked = false, lockable = false)
+        // Still counted, so the screen lock going isn't heard as their locking.
+        PrivateView(locked = false, lockable = false, locks = locks)
     }
 
     private fun publish() {

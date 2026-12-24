@@ -81,6 +81,7 @@
     <string name="data_video_kind_unknown">Orbit guarda los videos como archivos MP4, WebM o QuickTime, y este es de un tipo que no conoce.</string>
     <string name="data_no_room_for_video">No hay espacio en este dispositivo para ese video.</string>
     <string name="data_no_room_for_pasted_media">No hay espacio en este dispositivo para las imágenes, los videos y los audios de esas ideas.</string>
+    <string name="data_no_room_for_branch_media">No hay espacio en este dispositivo para las imágenes, los videos, los audios y los archivos de esas ideas, así que se quedan donde están.</string>
     <string name="data_more_than_a_map_keeps">Eso es más de lo que admite un mapa.</string>
     <string name="data_megabytes">%1$s MB</string>
     <string name="data_gigabytes">%1$s GB</string>

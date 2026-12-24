@@ -15,7 +15,7 @@
 
 ## Get it
 
-Download the APK from [orbit.hyuchia.com/android](https://orbit.hyuchia.com/android) or this repository's [releases](https://github.com/restless-dreams/orbit-android/releases): it tells you when there's a new version. Coming soon to Google Play, F-Droid and AppGallery. Or build it yourself: see [Building](#building).
+Get it on [Google Play](https://play.google.com/store/apps/details?id=com.hyuchia.orbit) or [AppGallery](https://appgallery.cloud.huawei.com/app/C119751373), coming soon to F-Droid. Or download the APK from [orbit.hyuchia.com/android](https://orbit.hyuchia.com/android) or this repository's [releases](https://github.com/restless-dreams/orbit-android/releases): it tells you when there's a new version. Or build it yourself: see [Building](#building).
 
 ## What it does
 

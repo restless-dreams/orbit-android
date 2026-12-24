@@ -38,9 +38,9 @@ const val MEDIA_FILE_LIMIT_UP_TO_0_4_0 = 50_000_000L
 const val MAP_MEDIA_LIMIT_UP_TO_0_4_0 = 90_000_000L
 
 /**
- * The most a web page of a map carries of its pictures, as their files are,
- * each as many times as the map shows it: more than a map could hold in all
- * before maps took a gigabyte, so every map whose page carried all its
+ * The most a web page of a map carries of its pictures, as they go inside
+ * it, each as many times as the map shows it: more than a map could hold in
+ * all before maps took a gigabyte, so every map whose page carried all its
  * pictures still does, and a page stays one a browser opens. Its sounds and
  * motions have budgets of their own ([PAGE_SOUNDS_LIMIT], [PAGE_MOTIONS_LIMIT]).
  */
@@ -48,24 +48,30 @@ internal const val PAGE_PICTURES_LIMIT = 100L * 1024 * 1024
 
 /**
  * The pictures of the map in `mapFolder` that go inside its web page, by
- * name: those `markdown` shows, in its order, while they come to at most
- * `limit` bytes, each as many times as it's shown. One past what's left
- * stays out, and a smaller one after it may still go: the page shows its
- * idea without it, and Export says how many stay on this device.
+ * name, each with what it comes to as it goes, as `size` says (null for one
+ * that doesn't go at all): those `markdown` shows, in its order, while they
+ * come to at most `limit` bytes, each as many times as it's shown, so the
+ * page's room holds what the page carries, a HEIC drawn again as a bigger
+ * JPEG too. One past what's left stays out, and a smaller one after it may
+ * still go: the page shows its idea without it, and Export says how many
+ * stay on this device. `goingOn` hears of each picture before it's
+ * measured, and throws to stop: a plan made again as the map changes stops
+ * the one before it.
  */
-internal fun picturesFitting(markdown: String, mapFolder: File, limit: Long = PAGE_PICTURES_LIMIT): Set<String> {
+internal fun picturesFitting(markdown: String, mapFolder: File, limit: Long = PAGE_PICTURES_LIMIT, goingOn: () -> Unit = {}, size: (File) -> Long?): Map<String, Long> {
     // What the map shows, not the files its ideas hold, which a page lists without carrying, nor what it names only in code.
     val shown = MediaNames.places(withoutFiles(MediaNames.withoutCode(markdown))).map { it.groupValues[2] }.filter { !isVideoName(it) && !isSoundName(it) }.groupingBy { it }.eachCount()
     var room = limit
-    val fitting = LinkedHashSet<String>()
+    val fitting = LinkedHashMap<String, Long>()
 
     for ((name, times) in shown) {
+        goingOn()
         val file = mapMediaFile(mapFolder, name)?.takeIf { isMediaName(name) } ?: continue
-        val takes = file.length() * times
+        val goes = size(file) ?: continue
 
-        if (takes <= room) {
-            room -= takes
-            fitting += name
+        if (goes * times <= room) {
+            room -= goes * times
+            fitting[name] = goes
         }
     }
 

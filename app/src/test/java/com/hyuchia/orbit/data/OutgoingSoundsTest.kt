@@ -310,6 +310,30 @@ class OutgoingSoundsTest {
         override fun read(at: Long, count: Int): ByteArray = source.read(at, count).also { read += it.size }
     }
 
+    @Test(timeout = 20_000)
+    fun `thousands of Lyrics3 tags after an MP3's frames are read about once, not each to the end of the file`() {
+        // Ten thousand short Lyrics3 tags after the frames, then one the file ends in, cut short: each was read to the end of the file.
+        val frames = mp3Frames()
+        val tags = (1..10_000).fold(ByteArrayOutputStream()) { all, _ -> all.apply { write(text("LYRICSBEGINLYRICS200")) } }.toByteArray()
+        val many = frames + tags + text("LYRICSBEGIN")
+        val bytes = CountingBytes(ArrayBytes(many))
+        val threads = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val before = threads.currentThreadAllocatedBytes
+
+        val (_, end) = MpegFrames.plan(bytes)!!
+        assertEquals(frames.size.toLong(), end)
+        assertTrue("read ${bytes.read} bytes of ${many.size}", bytes.read <= 4L * many.size)
+        val allocated = threads.currentThreadAllocatedBytes - before
+        assertTrue("allocated $allocated bytes for ${many.size}", allocated < 64L * many.size)
+        assertArrayEquals(frames, cleaned(file("lyrics.mp3", many)))
+
+        // And the first Lyrics3's, which give no size, ten thousand of them that the file ends with, each found from its end.
+        val old = frames + (1..10_000).fold(ByteArrayOutputStream()) { all, _ -> all.apply { write(text("LYRICSBEGINTest lyricsLYRICSEND")) } }.toByteArray()
+        val oldBytes = CountingBytes(ArrayBytes(old))
+        assertEquals(frames.size.toLong(), MpegFrames.plan(oldBytes)!!.second)
+        assertTrue("read ${oldBytes.read} bytes of ${old.size}", oldBytes.read <= 4L * old.size)
+    }
+
     @Test
     fun `a FLAC's frames are read once, however many there are`() {
         val original = fixture("frames.flac").readBytes()

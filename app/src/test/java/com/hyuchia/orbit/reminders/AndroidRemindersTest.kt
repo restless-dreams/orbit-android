@@ -4,10 +4,12 @@ import android.Manifest
 import android.app.AlarmManager
 import android.app.Application
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hyuchia.orbit.ACTION_OPEN_MAP
@@ -15,6 +17,9 @@ import com.hyuchia.orbit.EXTRA_MAP_ID
 import com.hyuchia.orbit.EXTRA_OPEN_MARK
 import com.hyuchia.orbit.OpenMark
 import com.hyuchia.orbit.ResourceWords
+import com.hyuchia.orbit.map.NotificationsState
+import com.hyuchia.orbit.map.notificationsAllowed
+import com.hyuchia.orbit.map.notificationsState
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -197,6 +202,48 @@ class AndroidRemindersTest {
         assertNull(notice.extras.getCharSequence(NotificationCompat.EXTRA_TEXT))
     }
 
+    /** A notification as Orbit 0.5.0 showed `reminder`'s: numbered by its key's hash, with neither its map nor a key of its own. */
+    private fun earlierNotice(reminder: Reminder) {
+        val earlier = NotificationCompat.Builder(context, REMINDERS_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(reminder.idea)
+            .setContentText(reminder.mapTitle)
+            .setWhen(moment.toEpochMilli())
+            .build()
+        notifications.notify("reminder", reminder.key.hashCode(), earlier)
+    }
+
+    @Test
+    fun `one Orbit 0_5_0 showed is made to say nothing of a map made private after its idea was done or given another date`() {
+        earlierNotice(flights)
+
+        // The map's reminders as read now have another date for the flights: the one read before still tells the notice.
+        notices.keepPrivate(setOf("trip"), listOf(flights.copy(due = "2026-11-20", private = true), flights.copy(private = true)))
+
+        val notice = shadowOf(notifications).allNotifications.single()
+        assertEquals("A reminder from a private map", notice.extras.getString(NotificationCompat.EXTRA_TITLE))
+        assertNull(notice.extras.getCharSequence(NotificationCompat.EXTRA_TEXT))
+    }
+
+    @Test
+    fun `one Orbit 0_5_0 showed that no reminder tells says nothing of any map once one is private, and one of a map that isn't private stays`() {
+        val markets = flights.copy(mapId = "lisbon", mapTitle = "Lisbon", idea = "Night markets")
+        earlierNotice(flights)
+        earlierNotice(markets)
+
+        notices.keepPrivate(setOf("other"), listOf(markets))
+
+        assertEquals("A reminder", shown("A reminder").extras.getString(NotificationCompat.EXTRA_TITLE))
+        assertNull(shown("A reminder").extras.getCharSequence(NotificationCompat.EXTRA_TEXT))
+        assertEquals("Lisbon", shown("Night markets").extras.getString(NotificationCompat.EXTRA_TEXT))
+    }
+
+    @Test
+    fun `a tap on an idea with an anchor carries it, to open that idea wherever it moved`() {
+        notices.post(flights.copy(anchor = "k3j2m1"), moment)
+        assertEquals("k3j2m1", shadowOf(shown().contentIntent).savedIntent.getStringExtra(EXTRA_IDEA_ANCHOR))
+    }
+
     @Test
     fun `two reminders whose keys share a hash each show, and each opens its own idea`() {
         // "Aa" and "BB" make one hash, and so do their reminders' keys.
@@ -217,7 +264,20 @@ class AndroidRemindersTest {
     @Test
     fun `without notifications allowed, nothing shows`() {
         shadowOf(context as Application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        notices.post(flights, moment)
+        assertFalse(notices.post(flights, moment))
+        assertEquals(0, shadowOf(notifications).allNotifications.size)
+        assertEquals(NotificationsState.Off, notificationsState(context))
+    }
+
+    @Test
+    fun `with Orbit's reminders turned off on their own, nothing shows, and they read as off`() {
+        // The phone's owner turned the Reminders channel off, Orbit's other notifications on.
+        notifications.createNotificationChannel(NotificationChannel(REMINDERS_CHANNEL, "Reminders", NotificationManager.IMPORTANCE_NONE))
+        assertTrue(NotificationManagerCompat.from(context).areNotificationsEnabled())
+
+        assertEquals(NotificationsState.RemindersOff, notificationsState(context))
+        assertFalse(notificationsAllowed(context))
+        assertFalse(notices.post(flights, moment))
         assertEquals(0, shadowOf(notifications).allNotifications.size)
     }
 

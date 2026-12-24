@@ -8,8 +8,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** A text to save, and the catch-up it was made before: one made before the map changed elsewhere isn't written. */
-internal class Save(val text: String, val generation: Int)
+/**
+ * A text to save, and the catch-up it was made before: one made before the
+ * map changed elsewhere isn't written. `number` counts the screen's saves.
+ */
+internal class Save(val text: String, val generation: Int, val number: Int = 0)
 
 /**
  * A map's saves, written one at a time, in turn. Two kinds wait: the

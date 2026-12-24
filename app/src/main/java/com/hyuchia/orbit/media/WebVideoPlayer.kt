@@ -21,6 +21,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -53,6 +54,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -98,6 +100,10 @@ fun WebVideoPlayer(source: VideoSource, title: String, onClosed: () -> Unit, onK
     var fullscreen by remember { mutableStateOf<Fullscreen?>(null) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     val closed by rememberUpdatedState(onClosed)
+    // Whether Tab went to one of the player's own buttons, Close or Watch on, which has the focus: opened from the
+    // keyboard, the player has the focus on Close, but Space plays and pauses until Tab goes there.
+    var tabbedToButton by remember { mutableStateOf(false) }
+    var buttonFocused by remember { mutableStateOf(false) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         webView?.let { view ->
@@ -130,7 +136,22 @@ fun WebVideoPlayer(source: VideoSource, title: String, onClosed: () -> Unit, onK
         CompositionLocalProvider(LocalContentColor provides Color.White) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 Column(Modifier.fillMaxSize()) {
-                    WebPlayerTopBar(title, source, onClose = window::close)
+                    WebPlayerTopBar(
+                        title,
+                        source,
+                        onClose = window::close,
+                        // One group, so the focus going from one button to the other never leaves it.
+                        modifier = Modifier
+                            .onFocusChanged {
+                                buttonFocused = it.hasFocus
+
+                                if (!it.hasFocus) {
+                                    tabbedToButton = false
+                                }
+                            }
+                            .focusGroup(),
+                    )
+
                     AndroidView(
                         factory = { viewContext ->
                             playerView(
@@ -173,7 +194,7 @@ fun WebVideoPlayer(source: VideoSource, title: String, onClosed: () -> Unit, onK
             fullscreen = null
         }
 
-        PlayerKeys(onKey) { command -> webView?.evaluateJavascript("window.orbitPlayer && window.orbitPlayer.$command", null) }
+        PlayerKeys(onKey, buttonTabbedTo = { tabbedToButton && buttonFocused }, onTab = { tabbedToButton = true }) { command -> webView?.evaluateJavascript("window.orbitPlayer && window.orbitPlayer.$command", null) }
     }
 }
 
@@ -182,12 +203,16 @@ fun WebVideoPlayer(source: VideoSource, title: String, onClosed: () -> Unit, onK
  * media key play and pause, the arrows go five seconds back and on, J and L
  * ten, and M turns the sound off and on, as on YouTube. They reach the
  * player through its page's `orbitPlayer`, with `run`, unless `first` takes them.
+ * Space presses one of the player's own buttons that Tab went to
+ * (`buttonTabbedTo`; `onTab` hears each Tab), as it does anywhere else.
  */
 @Composable
-private fun PlayerKeys(first: (KeyEvent) -> Boolean, run: (String) -> Unit) {
+private fun PlayerKeys(first: (KeyEvent) -> Boolean, buttonTabbedTo: () -> Boolean, onTab: () -> Unit, run: (String) -> Unit) {
     val view = LocalView.current
     val command by rememberUpdatedState(run)
     val before by rememberUpdatedState(first)
+    val onButton by rememberUpdatedState(buttonTabbedTo)
+    val tabbed by rememberUpdatedState(onTab)
 
     DisposableEffect(view) {
         val window = generateSequence(view.parent) { it.parent }.filterIsInstance<DialogWindowProvider>().firstOrNull()?.window
@@ -201,6 +226,14 @@ private fun PlayerKeys(first: (KeyEvent) -> Boolean, run: (String) -> Unit) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (before(event)) {
                     return true
+                }
+
+                if (event.keyCode == KeyEvent.KEYCODE_TAB && event.action == KeyEvent.ACTION_DOWN) {
+                    tabbed()
+                }
+
+                if (event.keyCode == KeyEvent.KEYCODE_SPACE && onButton()) {
+                    return original.dispatchKeyEvent(event)
                 }
 
                 val modified = event.isCtrlPressed || event.isAltPressed || event.isMetaPressed
@@ -233,7 +266,7 @@ private fun PlayerKeys(first: (KeyEvent) -> Boolean, run: (String) -> Unit) {
 
 /** Closing, the video's name, and watching it on its site or in its app. */
 @Composable
-private fun WebPlayerTopBar(title: String, source: VideoSource, onClose: () -> Unit) {
+private fun WebPlayerTopBar(title: String, source: VideoSource, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val site = if (source is VideoSource.Vimeo) "Vimeo" else "YouTube"
     val close = stringResource(R.string.common_close)
@@ -241,7 +274,7 @@ private fun WebPlayerTopBar(title: String, source: VideoSource, onClose: () -> U
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),

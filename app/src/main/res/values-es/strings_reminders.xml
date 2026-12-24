@@ -9,4 +9,6 @@
     <string name="settings_reminders_description">En este dispositivo, a la hora de la idea, o a las %1$s de su día. El recordatorio de un mapa privado solo dice que es de un mapa privado.</string>
     <string name="settings_reminders_notifications_off">Las notificaciones de Orbit están desactivadas</string>
     <string name="settings_reminders_notifications_off_description">Los recordatorios no pueden aparecer hasta que Orbit pueda mostrar notificaciones.</string>
+    <string name="settings_reminder_notifications_off">Las notificaciones de recordatorios de Orbit están desactivadas</string>
+    <string name="settings_reminder_notifications_off_description">Los recordatorios no pueden aparecer hasta que vuelvas a activar sus notificaciones en la configuración de Android.</string>
 </resources>

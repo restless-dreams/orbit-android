@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Compares the pages web/ has just built in a checkout (app/src/main/assets/map/, and the protocol's examples in
-# app/src/test/resources/page-protocol.json) with the ones its last commit has, as check-pages.sh and CI do once
-# they've built them:
+# Compares the pages web/ has just built in a checkout (app/src/main/assets/map/, Orbit's map tools in map-tools.json
+# there included, and the protocol's examples in app/src/test/resources/page-protocol.json) with the ones its last
+# commit has, as check-pages.sh and CI do once they've built them:
 #
-#   - every file has to be the same;
+#   - every file has to be the same, and one the commit doesn't have differs too;
 #   - and orbit.json too, all but the commit it names, whose short form can be longer in another clone: its Orbit
 #     version, and the newest map format that Orbit reads (format, which the app's folder records say the app
 #     reads), are what the Orbit at that commit builds.

@@ -1,5 +1,8 @@
 package com.hyuchia.orbit.present
 
+import com.hyuchia.orbit.map.MapUi
+import com.hyuchia.orbit.map.Presentation
+import com.hyuchia.orbit.map.PresentationControl
 import com.hyuchia.orbit.page.AppTheme
 import com.hyuchia.orbit.page.AudienceCommand
 import com.hyuchia.orbit.page.PageWords
@@ -8,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
@@ -40,17 +44,71 @@ class CastAudienceTest {
 
         override val name: String = "Living room TV"
 
+        /** Whether Cast says what didn't reach the TV only later, as it does once the message has had its time to go. */
+        @Volatile
+        var late = false
+
+        /** What Cast will say didn't reach the TV, when it's [late]. */
+        private val unheard = CopyOnWriteArrayList<() -> Unit>()
+
+        /** Whether the phone is connected to the TV: not while Cast has the session suspended, as on a Wi-Fi that drops for a moment. */
+        @Volatile
+        override var connected = true
+
+        /** Whether Cast has the session suspended, as on a Wi-Fi that drops for a moment, rather than ended. */
+        @Volatile
+        override var suspended = false
+
+        /** What runs as Cast resumes the session it suspended. */
+        val reconnected = CopyOnWriteArrayList<() -> Unit>()
+
+        override fun whenReconnected(action: () -> Unit) {
+            reconnected += action
+        }
+
+        /** Cast suspends the session, as on a Wi-Fi that drops for a moment. */
+        fun suspend() {
+            connected = false
+            suspended = true
+        }
+
+        /** Cast resumes the session it suspended. */
+        fun resume() {
+            connected = true
+            suspended = false
+            val waiting = reconnected.toList()
+            reconnected.clear()
+            waiting.forEach { it() }
+        }
+
+        /** How many times the phone stopped casting to the TV. */
+        @Volatile
+        var disconnected = 0
+
         override fun send(message: String, failed: (Int) -> Unit) {
             val status = failing
 
             if (status == null) {
                 sent += message
+            } else if (late) {
+                unheard += { failed(status) }
             } else {
                 failed(status)
             }
         }
 
         override fun listen(listener: ((String) -> Unit)?) = Unit
+
+        override fun disconnect() {
+            disconnected += 1
+        }
+
+        /** Cast says, now, what didn't reach the TV. */
+        fun sayUnheard() {
+            val said = unheard.toList()
+            unheard.clear()
+            said.forEach { it() }
+        }
 
         /** What the TV heard, by type, and a map's text where one came. */
         fun heard(): List<String> = sent.map { message ->
@@ -210,6 +268,123 @@ class CastAudienceTest {
         }
 
         assertNull(audience.trouble.value)
+    }
+
+    /** A private map presented on the TV, as `control` presents it, with the audience on it caught up. */
+    private suspend fun presenting(tv: Tv): Triple<PresentationControl, MutableStateFlow<MapUi>, CastAudience> {
+        val ui = MutableStateFlow(MapUi(presentation = Presentation(listOf("journal", "lisbon"), 0, startedAt = 0)))
+        val control = PresentationControl(scope, ui, clock = { 0 }, focus = {}, map = { presentation -> AudienceCommand.Show("# Journal\n- Lisbon", theme, focus = presentation.current) })
+        val audience = withContext(main) { CastAudience(tv, scope, words) { it } }
+
+        withContext(main) {
+            control.begin(0)
+            control.setScreen(audience)
+        }
+
+        assertTrue(eventually { tv.heard().size == 4 })
+        assertEquals(listOf("hello", "language", "show # Journal\n- Lisbon", "step"), tv.heard())
+        return Triple(control, ui, audience)
+    }
+
+    /** The private map locks, as the map's view model stops its presentation and the presentation's screen goes, closing its audience. */
+    private suspend fun lock(control: PresentationControl, ui: MutableStateFlow<MapUi>, audience: CastAudience) = withContext(main) {
+        control.stop()
+        ui.value = ui.value.copy(presentation = null)
+        audience.close()
+        control.setScreen(null)
+    }
+
+    @Test
+    fun `a private map that locks as neither of the presentation's ends reaches the TV stops the casting, so the TV can't go on showing it`() = runBlocking<Unit> {
+        val tv = Tv()
+        val (control, ui, audience) = presenting(tv)
+        // The Wi-Fi drops both ends, and Cast says so only after the presentation's screen has gone.
+        tv.failing = 7
+        tv.late = true
+        lock(control, ui, audience)
+        assertEquals(0, tv.disconnected)
+
+        withContext(main) { tv.sayUnheard() }
+        assertEquals(1, tv.disconnected)
+        assertEquals(listOf("hello", "language", "show # Journal\n- Lisbon", "step"), tv.heard())
+    }
+
+    @Test
+    fun `a TV that hears the presentation's end stays connected for the next one`() = runBlocking<Unit> {
+        val tv = Tv()
+        val (control, ui, audience) = presenting(tv)
+        lock(control, ui, audience)
+        assertTrue(eventually { tv.heard().size == 6 })
+        assertEquals(listOf("hello", "language", "show # Journal\n- Lisbon", "step", "end", "end"), tv.heard())
+        assertEquals(0, tv.disconnected)
+    }
+
+    @Test
+    fun `a private map that locks with the screen off stops the casting as its end doesn't reach the TV, before the phone is woken`() = runBlocking<Unit> {
+        val tv = Tv()
+        val (control, ui, _) = presenting(tv)
+        tv.failing = 7
+        tv.late = true
+
+        // The screen went off and the map locked: the presentation stops, but its screen, stopped, closes its audience only once the phone is woken.
+        withContext(main) {
+            control.stop()
+            ui.value = ui.value.copy(presentation = null)
+            tv.sayUnheard()
+        }
+
+        assertEquals(1, tv.disconnected)
+        assertEquals(listOf("hello", "language", "show # Journal\n- Lisbon", "step"), tv.heard())
+    }
+
+    @Test
+    fun `an end that doesn't reach a TV Cast has suspended keeps the casting, and goes again as the session resumes`() = runBlocking<Unit> {
+        val tv = Tv()
+        val (control, ui, audience) = presenting(tv)
+        // A private map locks with the screen off during a Wi-Fi that drops for a moment: Cast suspends the session, and both ends can't go.
+        tv.failing = 7
+        tv.late = true
+        tv.suspend()
+        lock(control, ui, audience)
+        withContext(main) { tv.sayUnheard() }
+        assertEquals(0, tv.disconnected)
+
+        // Back on the Wi-Fi, Cast resumes the session: the TV, which may still show the map, hears the end once, and the phone still casts to it.
+        tv.failing = null
+        withContext(main) { tv.resume() }
+        assertEquals(listOf("hello", "language", "show # Journal\n- Lisbon", "step", "end"), tv.heard())
+        assertEquals(0, tv.disconnected)
+    }
+
+    @Test
+    fun `an end that doesn't reach a TV whose session has ended owes it nothing`() = runBlocking<Unit> {
+        val tv = Tv()
+        val (control, ui, audience) = presenting(tv)
+        // The presenter stops casting, or the TV goes: Cast ends the session, and the presentation's ends fail with it.
+        tv.connected = false
+        tv.failing = 17
+        lock(control, ui, audience)
+        assertTrue(tv.reconnected.isEmpty())
+        assertEquals(0, tv.disconnected)
+    }
+
+    @Test
+    fun `an end owed to a TV Cast resumed that doesn't reach it either stops the casting`() = runBlocking<Unit> {
+        val tv = Tv()
+        val (control, ui, audience) = presenting(tv)
+        tv.failing = 7
+        tv.late = true
+        tv.suspend()
+        lock(control, ui, audience)
+        withContext(main) { tv.sayUnheard() }
+
+        withContext(main) {
+            tv.resume()
+            tv.sayUnheard()
+        }
+
+        assertEquals(1, tv.disconnected)
+        assertEquals(listOf("hello", "language", "show # Journal\n- Lisbon", "step"), tv.heard())
     }
 
     @Test

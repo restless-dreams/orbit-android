@@ -241,7 +241,7 @@ class IdeaFilesTest {
     fun aWebPageNeverCarriesAPictureHeldAsAFile() = runBlocking {
         val repository = repository()
         val id = mapWith(repository, "# Trip\n- Scan <!-- orbit files: [media/file-scan.png] -->\n- Poster ![](media/picture-1.png)\n", "file-scan.png" to ByteArray(8), "picture-1.png" to ByteArray(8))
-        assertEquals(setOf("picture-1.png"), picturesFitting(repository.read(id), repository.folder(id)))
+        assertEquals(setOf("picture-1.png"), picturesFitting(repository.read(id), repository.folder(id)) { it.length() }.keys)
         assertNull(MediaNames.references(withoutFiles(repository.read(id))).firstOrNull { it == "file-scan.png" })
     }
 

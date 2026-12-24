@@ -855,16 +855,22 @@ internal class PageMotion(val name: String, val outgoing: OutgoingFile)
 /**
  * The map's live photos' motions that go inside its web page, as they leave
  * the phone ([OutgoingMedia]): the motions the map points at, in its order,
- * while they fit in `limit`. One too big for what's left stays out, and a
+ * while they fit in `limit`, each by the size it goes at, of the pictures
+ * that go inside it too when `stills` names them (by name, without its
+ * extension): a motion whose picture stays out has nothing to move in, and
+ * takes none of the room. One too big for what's left stays out, and a
  * smaller one after it may still go; so does one Orbit can't read through,
  * unless it's one of `asTheyAre`, which the person sharing chose to share
- * as they are, as it was then ([AsTheyAreFiles]). The rest stay on this device, and their pictures show still.
+ * as they are, as it was then ([AsTheyAreFiles]). The rest stay on this
+ * device, and their pictures show still.
  */
-internal fun motionsFitting(markdown: String, mapFolder: File, limit: Long = PAGE_MOTIONS_LIMIT, asTheyAre: AsTheyAreFiles = AsTheyAreFiles.NONE): List<PageMotion> {
+internal fun motionsFitting(markdown: String, mapFolder: File, limit: Long = PAGE_MOTIONS_LIMIT, asTheyAre: AsTheyAreFiles = AsTheyAreFiles.NONE, stills: Set<String>? = null): List<PageMotion> {
     var room = limit
+    val motions = MediaNames.references(MediaNames.withoutCode(markdown)).filter(MediaNames::isMotion)
 
-    return MediaNames.references(MediaNames.withoutCode(markdown)).filter(MediaNames::isMotion).mapNotNull { name ->
-        val file = mapMediaFile(mapFolder, name)?.takeIf { it.length() <= room } ?: return@mapNotNull null
+    return motions.filter { stills == null || MediaNames.stillOf(it) in stills }.mapNotNull { name ->
+        // Counted as it goes, clean of what Orbit takes out of it: the map's own file may be bigger.
+        val file = mapMediaFile(mapFolder, name) ?: return@mapNotNull null
         val outgoing = OutgoingMedia.of(file, asTheyAre)?.takeIf { it.size <= room } ?: return@mapNotNull null
         room -= outgoing.size
         PageMotion(name, outgoing)

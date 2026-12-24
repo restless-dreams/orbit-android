@@ -2,9 +2,11 @@ package com.hyuchia.orbit.study
 
 import com.hyuchia.orbit.FileWords
 import com.hyuchia.orbit.data.MapRepository
+import com.hyuchia.orbit.data.MetadataFile
 import com.hyuchia.orbit.data.StarterMap
 import com.hyuchia.orbit.data.StarterMaps
 import com.hyuchia.orbit.map.MapUi
+import com.hyuchia.orbit.map.ReadOnly
 import com.hyuchia.orbit.page.MapNode
 import com.hyuchia.orbit.page.MapState
 import kotlinx.coroutines.CompletableDeferred
@@ -70,9 +72,9 @@ class StudyAnswersTest {
         ui = ui,
         send = {},
         progress = { maps.summary(id)?.metadata?.study.orEmpty() },
-        answers = StudyWriting(backgroundScope, { change ->
+        answers = StudyWriting(backgroundScope, { change, made ->
             holding?.await()
-            maps.changeStudy(id, change)
+            maps.changeStudy(id, change, made)
         }),
         today = { today },
         elsewhere = { maps.summary(id)?.metadata?.studyElsewhere.orEmpty() },
@@ -180,5 +182,53 @@ class StudyAnswersTest {
         control.undo()
         control.written()
         assertEquals(mapOf("ser" to tablet), maps.summary(id)?.metadata?.study)
+    }
+
+    @Test
+    fun `a map deleted while it's studied ends the session, and the answer on its way is kept in the trash, and back once it's restored`() = runTest {
+        maps.load()
+        val id = maps.add("# Spanish verbs\n\n## Ser\n\n- soy\n\n## Estar\n\n- estoy\n")
+
+        val writing = StudyWriting(backgroundScope, { change, made ->
+            holding?.await()
+            maps.changeStudy(id, change, made)
+        })
+
+        val control = StudyControl(
+            scope = backgroundScope,
+            ui = ui,
+            send = {},
+            progress = { maps.summary(id)?.metadata?.study.orEmpty() },
+            answers = writing,
+            today = { today },
+            now = { now },
+        )
+        control.start("verbs")
+        val answered = study.current!!
+
+        holding = CompletableDeferred()
+        control.reveal()
+        control.answer(knew = true)
+        runCurrent()
+
+        // Deleted from the list beside it while the answer is on its way: the page says the map is in the trash.
+        maps.delete(id)
+        ui.value = ui.value.copy(readOnly = ReadOnly.Deleted)
+        runCurrent()
+        assertNull(ui.value.study)
+
+        // No session begins on it there.
+        control.start("verbs")
+        assertNull(ui.value.study)
+
+        holding!!.complete(Unit)
+        control.written()
+        assertNull(writing.problem.value)
+        val trashed = maps.trash.value.single()
+        assertEquals(setOf(answered), MetadataFile.decode(File(trashed.folder, "meta.json").readText()).study?.keys)
+
+        // Restored, the map has the answer.
+        val restored = maps.restore(trashed)!!
+        assertEquals(setOf(answered), maps.summary(restored)?.metadata?.study?.keys)
     }
 }

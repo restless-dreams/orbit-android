@@ -19,7 +19,7 @@ const MARKDOWN = [
   '',
   '## Sintra',
   '',
-  'A day away.',
+  'A day away, by [train](https://example.com/train) or [car](https://example.com/car).',
   '',
 ].join('\n');
 
@@ -259,6 +259,80 @@ describe('a map shared as a web page', () => {
     await on('Sintra', '3 / 4');
     close.click();
     expect(presenting()).toBe(false);
+  });
+
+  test('brings its controls back with Tab on the first of them, and with Shift+Tab on the last', async () => {
+    press('p');
+    await on('Sintra', '3 / 4');
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.page__controls button'));
+    await eventually(() => document.querySelectorAll('.audience__note a[href]').length === 2);
+    const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('.audience__note a[href]'));
+
+    /** Where Tab from `from` (from the page itself when null) leaves the keyboard: the page's choice, or null when it leaves the key to the browser. */
+    const tabbed = (from: HTMLElement | null, shiftKey = false): Element | null => {
+      if (from) {
+        from.focus();
+      } else {
+        (document.activeElement as HTMLElement | null)?.blur();
+      }
+
+      return press('Tab', { shiftKey }).defaultPrevented ? document.activeElement : null;
+    };
+
+    // Stepped aside, with the keyboard on the idea shown, as presenting leaves it: nothing comes before it, so
+    // Shift+Tab brings the controls back on the last of them.
+    clock.advance(2_500);
+    expect(controlsShow()).toBe(false);
+    expect(document.activeElement).toBe(title);
+    expect(tabbed(title, true)).toBe(buttons.at(-1)!);
+    expect(controlsShow()).toBe(true);
+
+    // From the page itself, where the browser would leave the keyboard on nothing, Tab brings them on the first.
+    title.focus();
+    clock.advance(2_500);
+    expect(controlsShow()).toBe(false);
+    expect(tabbed(null)).toBe(buttons[0]);
+    expect(controlsShow()).toBe(true);
+    expect(tabbed(null, true)).toBe(buttons.at(-1)!);
+
+    // Tab goes from the idea shown to its note's links, then to the controls, and Shift+Tab back the same way: the
+    // browser's, in the page's order, but for the last step back.
+    const order = [title, ...links, buttons[0]];
+
+    for (let index = 0; index + 1 < order.length; index += 1) {
+      expect(order[index].compareDocumentPosition(order[index + 1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+
+    for (const from of [title, ...links, ...buttons]) {
+      expect(tabbed(from)).toBeNull();
+    }
+
+    for (const from of [links[1], ...buttons]) {
+      expect(tabbed(from, true)).toBeNull();
+    }
+
+    // Shift+Tab from the first link goes back to the idea shown, which the browser's Tab never stops on by itself.
+    expect(tabbed(links[0], true)).toBe(title);
+
+    expect(count()).toBe('3 / 4');
+    await stop();
+  });
+
+  test('steps once for a key held down', async () => {
+    press('p');
+    await on('Sintra', '3 / 4');
+    press('ArrowLeft');
+    await on('Alfama', '2 / 4');
+
+    // The key's repeats, as the browser sends them while it's held, step no further, and scroll nothing either.
+    for (const key of ['ArrowLeft', 'ArrowRight', ' ', 'PageDown', 'Enter']) {
+      expect(press(key, { repeat: true }).defaultPrevented).toBe(true);
+    }
+
+    expect(count()).toBe('2 / 4');
+    press('ArrowRight');
+    await on('Sintra', '3 / 4');
+    await stop();
   });
 
   test('stops when the browser leaves full screen by itself', async () => {

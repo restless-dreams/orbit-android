@@ -117,7 +117,10 @@ internal class TestFolder : SyncFolder {
         if (cutNextWrite) {
             cutNextWrite = false
             change(made, text.take(text.length / 2))
-            throw IOException("Cut short")
+            val cut = IOException("Cut short")
+
+            // As a folder's app that won't delete what it made says where it is.
+            throw if (create) MapWriteStopped(describeNow(made), cut) else cut
         }
 
         change(made, text)

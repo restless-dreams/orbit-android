@@ -2,7 +2,10 @@ package com.hyuchia.orbit.ui
 
 import com.hyuchia.orbit.privacy.PrivateCopies
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -13,6 +16,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -101,6 +105,71 @@ class SharingTest {
         assertFalse(private.exists())
         assertFalse(private.parentFile!!.exists())
         assertEquals("a clean video", public.readText())
+    }
+
+    @Test
+    fun `a private map's copy whose folder can't be marked is opened in no app, and nothing of it outlives Orbit stopping`() = runTest {
+        val exports = File(directory, "exports")
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val copies = PrivateCopies(backgroundScope, MutableSharedFlow(), exports, io = dispatcher)
+        val opened = mutableListOf<File>()
+
+        // Something already in the way of the mark beside the copy, as a storage that takes no new file would leave it.
+        val failed = runCatching {
+            openExport(exports, "clip.mp4", { output -> output.write("a clean video".toByteArray()) }, hides = { false }, isPrivate = { true }, keep = { file ->
+                File(file.parentFile, ".private").mkdir()
+                copies.keep(file)
+            }) { file ->
+                opened += file
+                true
+            }
+        }
+
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals(emptyList<File>(), opened)
+        assertEquals(emptyList<File>(), exports.walkTopDown().filter { it.isFile }.toList())
+
+        // Orbit started again before private maps locked: no copy of the private map's was left unmarked for it to miss.
+        PrivateCopies(backgroundScope, MutableSharedFlow(), exports, io = dispatcher)
+        advanceUntilIdle()
+        assertEquals(emptyList<File>(), exports.walkTopDown().filter { it.isFile }.toList())
+    }
+
+    @Test
+    fun `an export no app opens goes at once, a private map's too`() = runTest {
+        val exports = File(directory, "exports")
+        val kept = mutableListOf<File>()
+
+        for (private in listOf(false, true)) {
+            val opened = openExport(exports, "clip.mp4", { output -> output.write("a clean video".toByteArray()) }, hides = { false }, isPrivate = { private }, keep = { kept += it }) { false }
+            assertEquals(Opened.NoApp, opened)
+        }
+
+        assertEquals(emptyList<File>(), exports.walkTopDown().filter { it.isFile }.toList())
+        assertEquals(1, kept.size)
+
+        // One an app opens stays for it, as long as it may read it.
+        assertEquals(Opened.InApp, openExport(exports, "clip.mp4", { output -> output.write("a clean video".toByteArray()) }, hides = { false }, isPrivate = { false }, keep = {}) { true })
+        assertEquals(listOf("clip.mp4"), exports.walkTopDown().filter { it.isFile }.map { it.name }.toList())
+    }
+
+    @Test
+    fun `an export stopped once it's whole, before it's handed on, goes`() = runTest {
+        val exports = File(directory, "exports")
+
+        // Stopped as its last byte is written, when the export is whole, and as it starts.
+        val whole = launch {
+            makeExport(exports, "Map.md") { output ->
+                output.write("the whole map".toByteArray())
+                currentCoroutineContext().job.cancel()
+                true
+            }
+        }
+
+        whole.join()
+        assertTrue(whole.isCancelled)
+        assertEquals(emptyList<File>(), exports.walkTopDown().filter { it.isFile }.toList())
+        assertEquals(emptyList<String>(), exports.list().orEmpty().toList())
     }
 
     @Test

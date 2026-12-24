@@ -13,7 +13,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import java.time.Duration
+import java.util.Locale
 
 /**
  * How [Listening] goes through a speech service, with a stand-in one
@@ -123,5 +125,22 @@ class SpeechServiceTest {
 
         assertEquals(listOf<String?>(context.getString(R.string.voice_microphone_busy)), finished)
         assertTrue(recognizer.destroyed)
+    }
+
+    @Test
+    @Config(qualifiers = "en")
+    fun `what's heard is written with the capitals of the language it's heard in, not the phone's`() {
+        val phone = Locale.getDefault()
+        // A Turkish phone, with English for Orbit: its i takes a dot as a capital, English's doesn't.
+        Locale.setDefault(Locale.forLanguageTag("tr"))
+
+        try {
+            val english = Listening(context, onIdeas = { ideas += it }, onFinished = {}) { listener -> TestRecognizer(listener).also(recognizers::add) }
+            english.start()
+            recognizers.last().says("idea for the weekend")
+            assertEquals(listOf(listOf("Idea for the weekend")), ideas)
+        } finally {
+            Locale.setDefault(phone)
+        }
     }
 }

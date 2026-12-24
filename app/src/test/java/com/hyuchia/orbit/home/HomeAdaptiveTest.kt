@@ -77,7 +77,7 @@ class HomeAdaptiveTest {
             CompositionLocalProvider(LocalAppSettings provides AppSettings(dynamicColor = false), LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                 OrbitTheme(dark = false) {
                     Sized(window()) {
-                        HomeScreen(onOpen = {}, onPresent = {}, onStudy = {}, onNewMap = {}, onImported = {}, onSettings = {}, onTrash = {}, onSend = {})
+                        HomeScreen(onOpen = {}, onPresent = {}, onStudy = {}, onNewMap = {}, onImporting = {}, onSettings = {}, onTrash = {}, onSend = {})
                     }
                 }
             }

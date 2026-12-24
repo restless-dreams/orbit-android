@@ -45,6 +45,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -251,12 +255,16 @@ private fun YamlLine() {
     }
 }
 
-/** What Orbit noticed in the text: problems it worked around, each with its line. */
+/**
+ * What Orbit noticed in the text: problems it worked around, each with its line. The row that shows them and each of
+ * them are at least 48 dp tall, easy to tap, and screen readers hear whether they're shown, and can show or hide them.
+ */
 @Composable
-private fun Diagnostics(diagnostics: List<Diagnostic>, onLine: (Int) -> Unit) {
+internal fun Diagnostics(diagnostics: List<Diagnostic>, onLine: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val errors = diagnostics.count { it.isError }
     val colors = MaterialTheme.colorScheme
+    val shownState = stringResource(if (open) R.string.map_source_notes_open else R.string.map_source_notes_closed)
 
     Surface(color = colors.surfaceContainerHigh) {
         Column {
@@ -265,7 +273,19 @@ private fun Diagnostics(diagnostics: List<Diagnostic>, onLine: (Int) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clickable(enabled = diagnostics.isNotEmpty()) { open = !open }
+                    .semantics {
+                        if (diagnostics.isNotEmpty()) {
+                            stateDescription = shownState
+
+                            if (open) {
+                                collapse { open = false; true }
+                            } else {
+                                expand { open = true; true }
+                            }
+                        }
+                    }
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 val (icon, tint, text) = when {
@@ -285,20 +305,30 @@ private fun Diagnostics(diagnostics: List<Diagnostic>, onLine: (Int) -> Unit) {
             AnimatedVisibility(open && diagnostics.isNotEmpty()) {
                 Column(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
                     diagnostics.forEach { diagnostic ->
+                        // Its line and what Orbit says of it share their first baseline, and sit in the middle of the row.
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clickable(enabled = diagnostic.line != null) { diagnostic.line?.let(onLine) }
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                         ) {
-                            Text(
-                                diagnostic.line?.let { stringResource(R.string.map_line, it) } ?: "",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                            Text(diagnostic.message, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    diagnostic.line?.let { stringResource(R.string.map_line, it) } ?: "",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.alignByBaseline(),
+                                )
+                                Text(
+                                    diagnostic.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.alignByBaseline(),
+                                )
+                            }
                         }
                     }
                 }

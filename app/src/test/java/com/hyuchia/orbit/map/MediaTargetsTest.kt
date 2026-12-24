@@ -28,8 +28,13 @@ import com.hyuchia.orbit.page.Media
 import com.hyuchia.orbit.page.PageException
 import com.hyuchia.orbit.page.protocolJson
 import com.hyuchia.orbit.sketch.InkSample
+import com.hyuchia.orbit.sketch.Sketch
 import com.hyuchia.orbit.sketch.SketchSession
+import com.hyuchia.orbit.sketch.SketchStroke
+import com.hyuchia.orbit.sketch.SketchSvg
 import com.hyuchia.orbit.sketch.SketchTouch
+import com.hyuchia.orbit.sketch.StrokeOutline
+import com.hyuchia.orbit.sketch.StrokePoint
 import com.hyuchia.orbit.sketch.TouchTool
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -446,6 +451,87 @@ class MediaTargetsTest {
         assertEquals("A line", sketch.getValue("alt").jsonPrimitive.content)
         until { messages().contains(ShownText.Resource(R.string.sketch_replaced_the_picture)) }
         assertTrue(said.filterIsInstance<MapEvent.Snackbar>().single { it.message == ShownText.Resource(R.string.sketch_replaced_the_picture) }.undo)
+    }
+
+    @Test
+    fun `a picture that lands while a sketch is reopened and left as it was is asked about before the sketch takes its place`() = runBlocking {
+        val sketching = reopenedWhileAPictureLands()
+        sketching.done()
+        assertEquals(SketchPhase.Describing, ui.value.sketch?.phase)
+
+        // Done asks first: the new picture gets no description of the sketch's.
+        sketching.save("Old sketch")
+        until { ui.value.sketch?.confirming == true }
+        assertEquals(SketchPhase.Drawing, ui.value.sketch?.phase)
+        assertEquals(1, page.taken.size)
+
+        // Keep drawing: the picture stays, and the next Done asks again.
+        sketching.keepDrawing()
+        assertEquals(1, page.taken.size)
+        sketching.save("Old sketch")
+        until { ui.value.sketch?.confirming == true }
+        assertEquals(1, page.taken.size)
+
+        // Replace: the sketch, as it was, takes its place, described as it was, saying so, with Undo.
+        sketching.replaceLanded()
+        until { page.taken.size == 2 }
+        val sketch = page.taken.last().third!!.jsonObject
+        assertTrue(sketch.getValue("src").jsonPrimitive.content.startsWith("media/sketch-"))
+        assertEquals("Old sketch", sketch.getValue("alt").jsonPrimitive.content)
+        // With its own caption, not the landed picture's.
+        assertEquals("Drawn on the train", sketch.getValue("caption").jsonPrimitive.content)
+        until { messages().contains(ShownText.Resource(R.string.sketch_replaced_the_picture)) }
+        assertTrue(said.filterIsInstance<MapEvent.Snackbar>().single { it.message == ShownText.Resource(R.string.sketch_replaced_the_picture) }.undo)
+    }
+
+    @Test
+    fun `a picture that lands while a reopened sketch is cleared is asked about before it comes off`() = runBlocking {
+        val sketching = reopenedWhileAPictureLands()
+        sketching.session.value!!.clear()
+
+        // Done, with nothing on the paper, asks first, and the picture stays until the person says so.
+        sketching.done()
+        until { ui.value.sketch?.confirming == true }
+        assertEquals(SketchPhase.Drawing, ui.value.sketch?.phase)
+        assertEquals(1, page.taken.size)
+
+        sketching.keepDrawing()
+        sketching.done()
+        until { ui.value.sketch?.confirming == true }
+        assertEquals(1, page.taken.size)
+
+        // Remove: the picture comes off with the sketch, saying so, with Undo.
+        sketching.replaceLanded()
+        until { page.taken.size == 2 }
+        assertEquals(Triple("kyoto", "image", null), page.taken.last())
+        until { messages().contains(ShownText.Resource(R.string.sketch_taken_off)) }
+        assertTrue(said.filterIsInstance<MapEvent.Snackbar>().single { it.message == ShownText.Resource(R.string.sketch_taken_off) }.undo)
+    }
+
+    /**
+     * Reopens idea `kyoto`'s sketch, up close, while a picture chosen for it
+     * just before takes a while to copy in; then the picture lands, under the
+     * canvas.
+     */
+    private suspend fun reopenedWhileAPictureLands(): Sketching {
+        slow("lake", File("src/test/resources/animations/orbit.webp"))
+        val earlier = Sketch(0xFF3F51B5.toInt(), listOf(SketchStroke(0xFFFFFFFF.toInt(), StrokeOutline.pathData(listOf(StrokePoint(500f, 500f, 40f))))))
+        File(maps.folder(id), "media").mkdirs()
+        File(maps.folder(id), "media/sketch-earlier.svg").writeText(SketchSvg.write(earlier))
+        showMap(mapOf("kyoto" to Media("media/sketch-earlier.svg", alt = "Old sketch", caption = "Drawn on the train")))
+        val sketching = Sketching(scope, ui, maps, id, { page }, ::change, { said += it }, { src -> File(maps.folder(id), src) }, pictures)
+
+        adding.addPicture("kyoto", address("lake"), context.contentResolver)
+        reached("lake")
+        sketching.sketch("kyoto")
+        until { sketching.session.value != null }
+        sketching.spotlight(MapMessage.Spotlight("kyoto", "rest", 200f, 300f, 150f))
+        assertEquals(1, sketching.session.value!!.strokes.size)
+
+        released("lake")
+        val late = page.taken.single().third!!.jsonObject.getValue("src").jsonPrimitive.content
+        showMap(mapOf("kyoto" to Media(late, caption = "The lake")))
+        return sketching
     }
 
     private suspend fun until(done: () -> Boolean) {

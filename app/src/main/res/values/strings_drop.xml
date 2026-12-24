@@ -58,6 +58,8 @@
         <item quantity="other">Added %1$d of the %2$d to %3$s. %4$s</item>
     </plurals>
     <string name="drop_nothing_to_add">Orbit can’t add that to a map</string>
+    <!-- What was added, and then why something of it didn't come as it was: two sentences. %1$s is what was added, %2$s why. -->
+    <string name="drop_added_and_why">%1$s. %2$s</string>
     <!-- A text file let go on a map that's longer than a list of ideas would be: it adds nothing. -->
     <string name="drop_text_file_too_long">That file is too long to add as ideas. Drop it on your maps to make a map of it.</string>
     <string name="drop_not_into_itself">An idea can’t go inside itself</string>

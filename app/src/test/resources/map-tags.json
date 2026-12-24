@@ -1,0 +1,187 @@
+[
+  {
+    "why": "a list in markdown's frontmatter",
+    "text": "---\ntags: [work, japan trip]\n---\n\n# Trip\n",
+    "tags": [
+      "work",
+      "japan trip"
+    ]
+  },
+  {
+    "why": "a byte-order mark before the frontmatter, as Windows apps write one",
+    "text": "\ufeff---\ntags: [work]\n---\n\n# Trip\n",
+    "tags": [
+      "work"
+    ],
+    "added": "\ufeff---\ntags: [work, new]\n---\n\n# Trip\n"
+  },
+  {
+    "why": "blank lines before the frontmatter",
+    "text": "\n\n---\ntags: [work]\n---\n\n# Trip\n",
+    "tags": [
+      "work"
+    ],
+    "added": "\n\n---\ntags: [work, new]\n---\n\n# Trip\n"
+  },
+  {
+    "why": "a whole map indented alike, as one pasted from a quote",
+    "text": "  ---\n  tags: [work]\n  ---\n\n  # Trip\n",
+    "tags": [
+      "work"
+    ],
+    "added": "  ---\n  tags: [work, new]\n  ---\n\n  # Trip\n"
+  },
+  {
+    "why": "the frontmatter's opening line indented alone",
+    "text": "  ---\ntags: [work]\n---\n\n# Trip\n",
+    "tags": [
+      "work"
+    ]
+  },
+  {
+    "why": "an indented closing line is part of a value, so the frontmatter never closes and the map is markdown without one",
+    "text": "---\ntags: [work]\n  ---\n\n# Trip\n",
+    "tags": [],
+    "added": "---\ntags: [new]\n---\n\n---\ntags: [work]\n  ---\n\n# Trip\n"
+  },
+  {
+    "why": "markdown with a note that starts with \"nodes:\" and a line that starts with \"tags:\", and no frontmatter",
+    "text": "# Trip\n\n- Graphs\n\nnodes: the points of a graph\ntags: [not, these]\n",
+    "tags": [],
+    "added": "---\ntags: [new]\n---\n\n# Trip\n\n- Graphs\n\nnodes: the points of a graph\ntags: [not, these]\n"
+  },
+  {
+    "why": "markdown with a \"nodes:\" line under its frontmatter",
+    "text": "---\ntags: [work]\n---\n\n# Trip\n\nnodes:\n",
+    "tags": [
+      "work"
+    ],
+    "added": "---\ntags: [work, new]\n---\n\n# Trip\n\nnodes:\n"
+  },
+  {
+    "why": "a YAML map, its tags among its keys",
+    "text": "nodes:\n  - text: Trip\ntags: [work, trip]\n",
+    "tags": [
+      "work",
+      "trip"
+    ]
+  },
+  {
+    "why": "a YAML map with a byte-order mark",
+    "text": "\ufeffnodes:\n  - text: Trip\ntags: [work]\n",
+    "tags": [
+      "work"
+    ],
+    "added": "\ufeffnodes:\n  - text: Trip\ntags: [work, new]\n"
+  },
+  {
+    "why": "a YAML map after blank lines",
+    "text": "\n\nnodes:\n  - text: Trip\ntags:\n  - work\n",
+    "tags": [
+      "work"
+    ],
+    "added": "\n\nnodes:\n  - text: Trip\ntags: [work, new]\n"
+  },
+  {
+    "why": "a YAML map with its tags before its nodes",
+    "text": "title: Trip\ntags: [work]\nnodes:\n  - text: Tokyo\n",
+    "tags": [
+      "work"
+    ]
+  },
+  {
+    "why": "null is no tag",
+    "text": "---\ntags: null\n---\n\n# Trip\n",
+    "tags": []
+  },
+  {
+    "why": "~ is no tag",
+    "text": "---\ntags: ~\n---\n\n# Trip\n",
+    "tags": []
+  },
+  {
+    "why": "true is no tag",
+    "text": "---\ntags: true\n---\n\n# Trip\n",
+    "tags": []
+  },
+  {
+    "why": "false is no tag",
+    "text": "---\ntags: false\n---\n\n# Trip\n",
+    "tags": []
+  },
+  {
+    "why": "a number is no tag",
+    "text": "---\ntags: 42\n---\n\n# Trip\n",
+    "tags": [],
+    "added": "---\ntags: [new]\n---\n\n# Trip\n"
+  },
+  {
+    "why": "a negative number is no tag",
+    "text": "---\ntags: -3\n---\n\n# Trip\n",
+    "tags": []
+  },
+  {
+    "why": "a decimal is no tag",
+    "text": "---\ntags: 1.5\n---\n\n# Trip\n",
+    "tags": []
+  },
+  {
+    "why": "a number with an exponent is no tag",
+    "text": "---\ntags: 1e3\n---\n\n# Trip\n",
+    "tags": []
+  },
+  {
+    "why": "a number after a comment is still no tag",
+    "text": "---\ntags: 2027 # the year\n---\n\n# Trip\n",
+    "tags": []
+  },
+  {
+    "why": "a mapping is no tag",
+    "text": "---\ntags: {work: yes}\n---\n\n# Trip\n",
+    "tags": []
+  },
+  {
+    "why": "a number in quotes is text",
+    "text": "---\ntags: \"42\"\n---\n\n# Trip\n",
+    "tags": [
+      "42"
+    ]
+  },
+  {
+    "why": "words YAML 1.1 reads as booleans are text to Orbit",
+    "text": "---\ntags: yes\n---\n\n# Trip\n",
+    "tags": [
+      "yes"
+    ]
+  },
+  {
+    "why": "what looks like a number but isn't one is text",
+    "text": "---\ntags: .inf\n---\n\n# Trip\n",
+    "tags": [
+      ".inf"
+    ]
+  },
+  {
+    "why": "nothing, booleans and numbers in a list are written out, as JavaScript writes them",
+    "text": "---\ntags: [~, true, 42, 1.50, 007, -0, 1e3]\n---\n\n# Trip\n",
+    "tags": [
+      "null",
+      "true",
+      "42",
+      "1.5",
+      "7",
+      "0",
+      "1000"
+    ]
+  },
+  {
+    "why": "numbers and booleans in a list a line each",
+    "text": "---\ntags:\n  - 42\n  - false\n  - 0.10\n  - work\n---\n\n# Trip\n",
+    "tags": [
+      "42",
+      "false",
+      "0.1",
+      "work"
+    ]
+  }
+]

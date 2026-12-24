@@ -1,6 +1,7 @@
 package com.hyuchia.orbit.nearby
 
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
@@ -27,10 +28,11 @@ private const val ADDRESS_CHECK_MILLISECONDS = 1_000L
 /**
  * The address `read` gives for `key`, read again every second while it's on
  * screen: a phone that joins a Wi-Fi, or gets a new address on it, shows
- * the one that works now. `read` gives null while there's none.
+ * the one that works now. `read` gives null while there's none, or what
+ * else says where others reach this device.
  */
 @Composable
-fun rememberAddress(key: Any, read: () -> String?): String? {
+fun <T> rememberAddress(key: Any, read: () -> T): T {
     val current by rememberUpdatedState(read)
     var address by remember(key) { mutableStateOf(read()) }
 
@@ -42,6 +44,31 @@ fun rememberAddress(key: Any, read: () -> String?): String? {
     }
 
     return address
+}
+
+/**
+ * The address `read` gives for `key`, read again every second while it's on
+ * screen, for `content` to show. Without one, it says why: off every network
+ * a room shares, `offNetwork` says to join one; on a network that gives this
+ * device no address others can type (`onNetwork`), as a Wi-Fi with IPv6
+ * alone, `noAddress` says so, and what to do instead.
+ */
+@Composable
+fun ColumnScope.AddressOrWhyNot(
+    key: Any,
+    offNetwork: String,
+    noAddress: String,
+    onNetwork: () -> Boolean = ::onRoomNetwork,
+    read: () -> String?,
+    content: @Composable ColumnScope.(address: String) -> Unit,
+) {
+    val (address, networkWithoutOne) = rememberAddress(key) { read().let { it to (it == null && onNetwork()) } }
+
+    if (address == null) {
+        Text(if (networkWithoutOne) noAddress else offNetwork, style = MaterialTheme.typography.bodyLarge)
+    } else {
+        content(address)
+    }
 }
 
 /**

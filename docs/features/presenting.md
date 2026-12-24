@@ -20,7 +20,7 @@
   Presenting, the controls then show whether you're on pace, behind or ahead, and the presenter's view counts down each idea's rehearsed time.
   Rehearse a part on its own and only its times change.
   A map Orbit can't fully read keeps the times of the ideas it doesn't show, for when it's fixed or Orbit is updated.
-- **Like a clicker:** swipe across the screen, the caption too (a long one still scrolls up and down, and its links still go to their ideas), or use arrow keys, page keys, volume keys or a presentation clicker; a key held down steps once.
+- **Like a clicker:** swipe across the screen, the caption too (a long one still scrolls up and down, and its links still go to their ideas), or use the arrow keys (down and right on, up and left back), page keys, volume keys or a presentation clicker; a key held down steps once.
   It can also move on by itself, at the pace chosen in Settings, or eight seconds an idea when only a tap moves it on; paused and played again, it keeps that pace.
   The screen stays on.
 - **On a second screen:** a TV on HDMI or USB-C, or a wireless display, shows the audience the map and its captions.
@@ -37,7 +37,9 @@
 - **A map that changes while it's presented,** as a change from another device arrives, or an idea typed just as the presentation started is saved, reaches every audience as it is now, at the idea on screen.
   An idea renamed on this device, or the map renamed from Home, keeps its place in the presentation under its new name.
   One renamed on another device, which says nothing of the rename, is followed to the new idea at its place: the same parent, at the same position among its siblings.
-  When the idea on screen is gone, and no new idea took its place, the presentation goes on from the step that did.
+  When the idea on screen is gone, and no new idea took its place, the presentation goes on from the step that did, with its own time, and its own pace when it plays by itself.
+  Rehearsed times, and the pace against them, keep to their ideas as others come and go or are renamed, and a video put in the place of the one shown starts from its beginning.
+  A map drawn again meanwhile, as its page stops, goes on along the path as the presentation followed it.
 - **In any browser in the room:**
   "Show in a browser" serves the presentation from the phone over the local Wi-Fi, or its hotspot, with no server and no cost.
   A laptop on a projector, or the phones in the room, open a short address with a six-digit code, or scan its QR code, and follow every step; the presenter view counts who's watching.
@@ -61,13 +63,16 @@
   The receiver is Orbit's own, at orbit.hyuchia.com/cast (see [Casting to TVs](../../CONTRIBUTING.md#casting-to-tvs)).
   Google Cast starts only once you present, and from then until Orbit closes it looks for TVs while Orbit is on screen.
   After a presentation, the map's toolbar shows the TV it's still connected to, to stop casting.
+  When the presentation's end doesn't reach the TV, as when a private map locks on a Wi-Fi that drops it, Orbit stops casting to it, so the TV can't go on showing the map, even with the phone's screen off; a TV the phone loses for a moment keeps casting, and hears the end as the phone is back.
+  A map with pictures that can't go clean asks about them before the TV gets the map, even when the TV was connected before the presentation began; until the presenter answers, and when they dismiss the question, the presentation stays on the phone, and casting to the TV again asks again.
   When something the phone sends doesn't reach the TV, as on a Wi-Fi that drops it, the presenter's view says so under its bar, with Send it again, which shows the TV the presentation as it is now.
   Built without its ID, the presentation's cast button opens Android's own screen casting, which shows the phone's screen on the TV.
 - **Pictures and videos, big:** when the idea in focus has a picture or a video, the presenter's view offers "Show the picture" and "Play the video".
   The audience's screens show it over the map, with its title and caption, and the preview shows what they see.
-  - **A live photo** plays its motion once as the audience's screens show it, muted, as Orbit's viewer does, and the presenter's view has "Play the live photo again" for every screen while it shows.
+  - **A live photo** plays its motion once as the audience's screens show it, muted, as Orbit's viewer does, and the presenter's view has "Play the live photo again" for every screen while it shows, muted too.
   - **A video** plays with its sound on a second screen and a TV, and the phone has play and pause, "Start over" and its time ("0:42 / 3:10").
     Played at its end, or paused right there, it starts over on every screen.
+    A screen that refused to start it with its sound starts it muted, but never once the presenter has paused it, closed it or ended the presentation.
     A browser that won't play sound before it's touched shows "Tap for sound", which starts the sound where the others are, after the video was played again from its end too, and one that joins halfway starts where the others are.
     A video file kept on the phone can't reach a TV, which shows its poster with its title and caption instead, and the phone says so.
   - **Back to the map:** its button, a step or Esc, a step back at the first idea or on at the last included.

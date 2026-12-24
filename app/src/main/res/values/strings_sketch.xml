@@ -36,6 +36,9 @@
     <!-- Asked as Done is tapped, when a picture chosen before the sketch began finished copying in meanwhile: %1$s is the idea. -->
     <string name="sketch_replace_new_text">%1$s got a picture while you drew. The sketch takes its place, and Undo brings the picture back.</string>
     <string name="sketch_replace">Replace</string>
+    <!-- Asked the same way of a sketch cleared of every stroke, which would take the new picture off: %1$s is the idea. -->
+    <string name="sketch_remove_new_title">Remove the new picture too?</string>
+    <string name="sketch_remove_new_text">%1$s got a picture while you drew. The sketch is cleared, so the picture comes off with it, and Undo brings it back.</string>
 
     <!-- Asked before closing a canvas with strokes on it. -->
     <string name="sketch_discard_title">Discard the sketch?</string>

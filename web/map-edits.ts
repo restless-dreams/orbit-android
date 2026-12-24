@@ -6,10 +6,14 @@
 // it, or it can't read all of it) is never changed, and the app hears why.
 // A new name gives the center a new id, as typing one on the map does, and
 // the app hears that too, to keep what it keeps about the center by its id.
+// A link to the map, or to one of its ideas, gives it its link id and the
+// idea its anchor, merged into the idea's attributes (see map-links.ts).
 
 import { createMapTools, parseOrbit, serializeOrbitMarkdown } from '@restless-dreams/orbit';
 import type { OrbitDocument, OrbitNode } from '@restless-dreams/orbit';
 import { withTags } from './look';
+import { linkedDocument } from './map-links';
+import type { LinkEdit } from './map-links';
 import { readingOf } from './reading';
 import type { Reading } from './reading';
 import type { Renamed } from './renaming';
@@ -18,13 +22,21 @@ import type { Renamed } from './renaming';
 export interface MapEdit {
   title: string | null;
   tags: string[] | null;
+  link?: LinkEdit | null;
 }
 
-/** The map with the change made, or why it wasn't: Orbit can only show it. And the ideas the change gave new ids. */
+/**
+ * The map with the change made, or why it wasn't: Orbit can only show it, or
+ * (`idea`) the idea a link edit is for isn't where the app read it, or is
+ * named otherwise now. The ideas the change gave new ids, and the anchor the
+ * linked idea has.
+ */
 export interface EditedMap {
   markdown: string | null;
-  refused: Reading['lock'];
+  refused: Reading['lock'] | 'idea';
   renamed: Renamed[];
+  anchor?: string | null;
+  orbitId?: string | null;
 }
 
 /** Every node's id, the center first, each before the ones under it. */
@@ -96,7 +108,22 @@ export const editedMap = (text: string, edit: MapEdit, untitled: string): Edited
     document = withTags(document, edit.tags);
   }
 
+  let anchor: string | null = null;
+  let orbitId: string | null = null;
+
+  if (edit.link) {
+    const { document: linked, linked: result } = linkedDocument(document, edit.link);
+
+    if (result.refused !== null) {
+      return { markdown: null, refused: result.refused, renamed: [], anchor: null, orbitId: null };
+    }
+
+    document = linked;
+    anchor = result.anchor;
+    orbitId = result.orbitId;
+  }
+
   const markdown = serializeOrbitMarkdown(document);
   // The ids the map has as it's read again, as its screen will read it.
-  return { markdown, refused: null, renamed: renamedIds(ids, idsOf(parseOrbit(markdown, { untitled }).root)) };
+  return { markdown, refused: null, renamed: renamedIds(ids, idsOf(parseOrbit(markdown, { untitled }).root)), anchor, orbitId };
 };

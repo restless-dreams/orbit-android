@@ -2,17 +2,25 @@
 # Runs a minified release build the way a phone does, since R8 can break a library that works in debug builds
 # (AGENTS.md, "Test the release build"), and only a launched build shows it:
 #
+#   - first, without the device, no long string constant loaded in a way Android 15's runtime can lose
+#     (scripts/long-strings.py), as R8 once made of the markdown lexer's tables; CI runs that check once, beside the
+#     release builds, so here it runs on other machines only;
 #   - a fresh install;
 #   - a cold start to Home;
 #   - the welcome map opened, until its page has drawn its planets, and closed again with Back, Orbit still in front;
 #   - a second cold start;
 #   - with the journeys' APK, the journeys in journeys/: an idea added on a map, edited, found with its search and
-#     there again after a restart; a map closed and opened again at once; a panel open as the phone turns; the welcome
-#     map presented; Orbit in Spanish and Brazilian Portuguese; a file opened with Orbit and text and a file shared to
-#     it; another version of a map here, asked about again after Android stopped Orbit; an idea caught from Quick
-#     Settings; the map widget added from the launcher's list and from a map's menu; a map's launcher shortcut, renamed
-#     with the map on Home, opening it; and a map's screen, and a private map's, as Android brings them back after
-#     stopping Orbit's process, and an idea added right before;
+#     there again after a restart; a map closed and opened again at once; a panel open as the phone turns; an idea's
+#     note in its details; the welcome map presented; Orbit in Spanish and Brazilian Portuguese; a file opened with
+#     Orbit and text and a file shared to it; another version of a map here, asked about again after Android stopped
+#     Orbit; an idea caught from Quick Settings; the map widget added from the launcher's list and from a map's menu;
+#     a map's launcher shortcut, renamed with the map on Home, opening it; an AI's key typed in secure windows, never
+#     copied, and gone after Android stopped Orbit; all maps exported, whole, and caught partway as Android stops
+#     Orbit, which leaves no part of a zip; a map's screen, and a private map's with nothing of it shown until it's
+#     unlocked, as Android brings them back after stopping Orbit's process; a study session's answer kept as the
+#     session goes with it; and an idea, Edit as text, a study card, an Update and the tile's idea right before it
+#     stopped, each there once; but not the assistant's turn Android stops in the middle (AssistantProcessDeathJourney),
+#     whose AI the journeys serve on the device over plain HTTP, which only debug builds reach: device-tests.sh runs it;
 #   - the crash log, which has to stay empty, and no "Orbit isn't responding" (a run that fails, or sees any app stop
 #     responding, keeps the ANR traces and the crash log in anr/ of the output folder).
 #
@@ -21,7 +29,8 @@
 # welcome map's place, which it still opens and closes. The journeys need maps drawn, and are left out there.
 #
 # Under load, the emulator's own apps (its launcher, System UI) can stop responding as it starts: their dialog is
-# closed, and the log says which app it was.
+# closed, and the log says which app it was. One that stops responding while the journeys run is named beside the
+# journey that failed, if one does.
 #
 #   scripts/smoke-test.sh <apk> <folder for the screenshots and logs> [journeys apk]
 #
@@ -35,6 +44,13 @@ set -euo pipefail
 if [ $# -lt 2 ] || [ $# -gt 3 ]; then
     echo "Usage: $0 <apk> <output folder> [journeys apk]" >&2
     exit 2
+fi
+
+# A race no run on a device is sure to lose, so it's read from the code, before an emulator starts.
+if [ -z "${CI:-}" ] && [ -z "${SMOKE_CODE_CHECKED:-}" ]; then
+    echo "Long string constants"
+    python3 "$(dirname "$0")/long-strings.py" "$1" || exit 1
+    export SMOKE_CODE_CHECKED=1
 fi
 
 # An emulator of its own, which other emulators on the same machine never stand in for.
@@ -55,19 +71,20 @@ build_tools=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
 # The oldest Chromium Orbit's pages draw maps in (SystemWebView.MINIMUM_CHROMIUM).
 minimum_chromium=99
 
-# Keeps what Android knows about an app that stopped responding: its ANR records and, where the device lets shell read
-# them, the thread dumps in /data/anr, with the crash buffer. A run that passes after an ANR keeps them too, since an
-# ANR's stacks are gone once the device is.
+# Keeps what Android knows about an app that stopped responding: its ANR records, with every thread's stack as the
+# drop box keeps them (shell can't read /data/anr on most images), the thread dumps in /data/anr where it can, and the
+# crash buffer. A run that passes after an ANR keeps them too, since an ANR's stacks are gone once the device is.
 save_anr_traces() {
     mkdir -p "$out/anr"
-    "$adb" shell dumpsys activity anr > "$out/anr/dumpsys-anr.txt" 2> /dev/null || true
+    "$adb" shell dumpsys dropbox --print data_app_anr > "$out/anr/dropbox-anr.txt" 2> /dev/null || true
     "$adb" logcat -b crash -d > "$out/anr/crash.txt" 2> /dev/null || true
     "$adb" logcat -d | grep -B 2 -A 40 'ANR in ' > "$out/anr/logcat-anr.txt" 2> /dev/null || true
     local trace
     for trace in $("$adb" shell ls /data/anr 2> /dev/null | tr -d '\r'); do
         "$adb" shell cat "/data/anr/$trace" > "$out/anr/$trace" 2> /dev/null || true
     done
-    # An empty file says nothing: only what was found stays.
+    # An empty file says nothing, nor does the drop box's header with no ANR under it: only what was found stays.
+    grep -q '^Process: ' "$out/anr/dropbox-anr.txt" 2> /dev/null || rm -f "$out/anr/dropbox-anr.txt"
     find "$out/anr" -type f -empty -delete
     rmdir "$out/anr" 2> /dev/null || true
 }
@@ -237,8 +254,10 @@ in_front() {
 start() {
     local result
     result=$("$adb" shell am start -W -n "$package/.MainActivity" 2>&1 | tr -d '\r' || true)
-    echo "$result" | grep -E 'TotalTime|WaitTime' || true
-    echo "$result" | grep -q 'Status: ok' || fail "Orbit didn't start: $result"
+    grep -E 'TotalTime|WaitTime' <<< "$result" || true
+    # A here-string, not echo into grep -q: bash's echo writes line by line, and grep -q leaving at "Status: ok" makes
+    # the next line's write fail, which pipefail turns into a start that failed.
+    grep -q 'Status: ok' <<< "$result" || fail "Orbit didn't start: $result"
 }
 
 # Home is up once its search is; the welcome map's card is the first map a new install has. The emulator speaks
@@ -334,16 +353,25 @@ screen '^👋 Welcome to Orbit$' 30 text > /dev/null || fail "Home didn't list t
 "$adb" exec-out screencap -p > "$out/4-second-start.png"
 sleep 3
 
-# The journeys, in a process of their own (journeys/), each from a fresh install of this build.
+# The journeys, in a process of their own (journeys/), each from a fresh install of this build, but for the one whose AI
+# only a debug build can reach.
 if [ -n "$journeys" ] && [ -z "$old_webview" ]; then
     echo "The journeys"
     "$adb" uninstall "$package.journeys" > /dev/null 2>&1 || true
     "$adb" install -t "$journeys" > /dev/null || fail "the journeys didn't install"
     captures=/sdcard/Android/media/$package.journeys/failures
     "$adb" shell rm -rf "$captures"
-    "$adb" shell am instrument -w "$package.journeys/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$out/journeys.txt"
+    "$adb" shell am instrument -w -e notClass "$package.journeys.AssistantProcessDeathJourney" "$package.journeys/androidx.test.runner.AndroidJUnitRunner" |
+        tr -d '\r' | tee "$out/journeys.txt"
     if ! grep -q '^OK (' "$out/journeys.txt"; then
         "$adb" pull "$captures" "$out/journeys-failures" > /dev/null 2>&1 || true
+        # The emulator's own apps can hang under load: one that did while the journeys ran is said apart from the
+        # journey that failed, which may have waited behind it (the journeys close its dialog, and log it).
+        hung=$("$adb" logcat -d 2> /dev/null | tr -d '\r' | grep -oE 'ANR in [A-Za-z0-9_.:]+' | cut -d' ' -f3 | grep -v "^$package\(:\|$\)" | sort -u | tr '\n' ' ' || true)
+        if [ -n "$hung" ]; then
+            echo "While the journeys ran, other apps stopped responding: ${hung% }. Their traces are in $out/anr." >&2
+            fail "a journey failed, with ${hung% } not responding meanwhile: the screen and its layout as it failed are in $out/journeys-failures"
+        fi
         fail "a journey failed: the screen and its layout as it failed are in $out/journeys-failures"
     fi
     "$adb" uninstall "$package.journeys" > /dev/null 2>&1 || true

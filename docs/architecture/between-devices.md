@@ -17,17 +17,21 @@
   - An offer takes one answer (`NearbyHost.claim`):
     Open, Keep both, Decline or its time running out, whichever comes first, and a second tap does nothing (`Accepted.AnsweredAlready`).
     A map taken in is taken in on the host's scope, so a screen made again meanwhile never leaves it half answered.
+    Update passes `maps.receive` the hash of the map's text as the offer became a question (`Offer.base`), as a file's answer does: a map changed since isn't written over (`ChangedSinceAnsweredException`), and the offer waits again, about the text it has now (`Accepted.AskedAgain`), unless its time ran out meanwhile (`Offer.timeUp`), when it's declined.
     A map that arrived waits for its answer `ANSWER_LIFETIME_MILLISECONDS`, three minutes, as long as every release's sender waits for it, and is then declined; a sender waits as long as any release keeps a map waiting (`ANSWER_WAIT_MILLISECONDS`: Orbit 0.5.0 and earlier keep one ten minutes), so it hears the other device decline it then, and never says no answer came while the map can still be opened there.
     A Decline tapped on a map on its way as it arrives declines the offer it became, unless another answer came first (`decline(Incoming)`), so the sender never hears "declined" of a map that can still be opened.
   - A sender's waits are measured in time, however long each request in them takes (`SendTimes`, `waitForState`): the answer `ANSWER_WAIT_MILLISECONDS` from the map's arrival, the codes `CONFIRMING_LIFETIME_MILLISECONDS` from showing.
     Each ask of where an offer is has ten seconds in all, from connecting to the last of its answer, the key, the hello and the half of the code a minute each, and the word that the map won't come five seconds, as sending stops.
     A request out of time, or as sending is cancelled, closes its connection there and then (`request`, `closedOnCancel`), so a device that stops answering, or answers a byte at a time, holds up neither a wait nor the sheet closing.
+    The map itself takes as long as it takes; its answer has `SendTimes.delivered`, a minute from the map's last byte, each read waiting no longer than what's left (`readAnswer`), and past it the sender asks where the offer is: waiting or opened carries on as if the answer had come, anything else fails, and the offer is cancelled there.
   - Where an offer is (`GET /offer/<id>`: confirming, waiting, opened or declined) comes with the receiver's proof, an HMAC with a key of the offer's own (`stateProof`), so a sender whose codes matched believes "opened" or "declined" only from that device.
     The receiver says it proves its answers in the first eight bytes of its half of the check code (`provesStates`): the code both people compare covers them, so no one in between can take the mark off without the codes differing, as TLS 1.3 marks its server's random against downgrades.
     Orbit 0.3.0 and 0.4.0 send a half all random and no proof, and a sender takes their answers at their word, as before; they read past the proof.
     Answered offers are said for ten minutes, the newest 256 (`OfferStates`).
   - Version 2 is the one spoken.
     Orbit 0.2.0 and earlier (version 1) sent the map first: neither side offers to the other, and each says which device to update.
+- **Finding devices** (`nearby/NearbyDevices.kt`): network service discovery's services are resolved one at a time (`FoundDevices`), and only the resolution of the latest time a service was found counts while it's still there, so one lost meanwhile never comes back from a resolution under way.
+  The device's own advertisement (`NearbyHost.advertise`, through an `Advertiser`) is tried again after 5 seconds, 30 and 2 minutes when it fails, at once or later, and on each change after; a failure an earlier advertisement hears late leaves the one in its place alone, and `NearbyHost.findable` says when nearby devices can't find this one, for Settings.
 - **Versions between the parts that live apart.**
   Each pair says which version it speaks, and handles the other being older or newer:
 

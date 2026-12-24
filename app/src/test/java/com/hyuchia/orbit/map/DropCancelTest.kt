@@ -35,6 +35,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -95,7 +96,7 @@ class DropCancelTest {
             ui = MutableStateFlow(MapUi(ready = true, map = map)),
             locked = MutableStateFlow(false),
             page = { page },
-            change = { _, _, _ -> true },
+            change = { _, _, _ -> page.change() },
             tell = {},
         )
 
@@ -111,13 +112,29 @@ class DropCancelTest {
         root.deleteRecursively()
     }
 
-    /** A page that says the drop lands on "Target", and adds ideas once the test lets it ([adding]). */
+    /**
+     * A page that says the drop lands on "Target", and adds ideas, or files
+     * to its idea, once the test lets it ([adding]); with `holdingChanges`,
+     * an idea's change too.
+     */
     private class Page : MapPage {
         override var listener: ((MapMessage) -> Unit)? = null
         override var incognito = false
         val adding = CompletableDeferred<Unit>()
         val asked = CountDownLatch(1)
         val commands = mutableListOf<MapCommand>()
+
+        @Volatile var holdingChanges = false
+
+        /** An idea's change, taken at once, or once the test lets it while it's `holdingChanges`. */
+        suspend fun change(): Boolean {
+            if (holdingChanges) {
+                asked.countDown()
+                adding.await()
+            }
+
+            return true
+        }
 
         override fun send(command: MapCommand) {
             commands += command
@@ -133,6 +150,11 @@ class DropCancelTest {
                     asked.countDown()
                     adding.await()
                     protocolJson.encodeToJsonElement(PastedIdeas.serializer(), PastedIdeas(sent.nodes.size))
+                }
+                is MapCommand.AddFiles -> {
+                    asked.countDown()
+                    adding.await()
+                    JsonPrimitive(true)
                 }
                 else -> error("This page answers no ${sent::class.simpleName}")
             }
@@ -262,6 +284,37 @@ class DropCancelTest {
 
         // The page may yet add them, late: their files stay, and take none of the map's room as coming in.
         assertEquals(setOf(64_000L, 96_000L), copied().map { it.length() }.toSet())
+        assertEquals(0L, maps.mediaSize(id))
+    }
+
+    /** Lets go of `key` on the map, and cancels the drop as the page is asked to put it on its idea, which it hasn't answered. */
+    private fun cancelledAsItLands(key: String) = runBlocking {
+        val landing = async(Dispatchers.Default) { drops.land(clip(key), resolver, own = null, x = 10f, y = 20f) }
+
+        assertTrue("The page was never asked to take it", page.asked.await(10, TimeUnit.SECONDS))
+        drops.cancel()
+        withTimeout(10_000) { landing.await() }
+    }
+
+    @Test
+    fun `a sound cancelled while the page puts it on its idea leaves the map's room as it was, and its file for the page's late change`() {
+        Shared.files["one"] = Shared.Lent("One.mp3", "audio/mpeg", "ID3".toByteArray() + ByteArray(4_096))
+        page.holdingChanges = true
+
+        cancelledAsItLands("one")
+
+        assertEquals(listOf(4_099L), copied().map { it.length() })
+        assertEquals(0L, maps.mediaSize(id))
+    }
+
+    @Test
+    fun `files cancelled while the page adds them to their idea leave the map's room as it was, and their files for the page's late change`() {
+        Shared.files["one"] = Shared.Lent("One.pdf", "application/pdf", ByteArray(8_192))
+
+        cancelledAsItLands("one")
+
+        assertTrue(page.commands.any { it is MapCommand.AddFiles })
+        assertEquals(listOf(8_192L), copied().map { it.length() })
         assertEquals(0L, maps.mediaSize(id))
     }
 

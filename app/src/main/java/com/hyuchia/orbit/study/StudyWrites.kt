@@ -34,7 +34,10 @@ enum class AnswersUnsaved {
  */
 class StudyWrites(
     private val scope: CoroutineScope,
-    private val keep: suspend (id: String, change: StudyChange) -> Unit,
+
+    /** Writes map `id`'s `change`, which was `made` then, in milliseconds since 1970. */
+    private val keep: suspend (id: String, change: StudyChange, made: Long) -> Unit,
+
     private val retryAfter: Long = ANSWER_RETRY_MILLISECONDS,
     private val problem: (IOException) -> AnswersUnsaved = { AnswersUnsaved.Storage },
 ) {
@@ -42,13 +45,15 @@ class StudyWrites(
 
     /** Map `id`'s answers on their way to its details. */
     @Synchronized
-    fun of(id: String): StudyWriting = lines.getOrPut(id) { StudyWriting(scope, { change -> keep(id, change) }, retryAfter, problem) }
+    fun of(id: String): StudyWriting = lines.getOrPut(id) { StudyWriting(scope, { change, made -> keep(id, change, made) }, retryAfter, problem) }
 }
 
 /**
  * A map's answers on their way to its details: each change to them
  * ([StudyChange]) written one after another, in the order they were made,
- * on `scope`. A change counts as written only once `keep` wrote it. One the
+ * on `scope`, with the time it was made by `clock`, so it never lands in
+ * another map that had the same id once this one is gone for good. A
+ * change counts as written only once `keep` wrote it. One the
  * storage couldn't take, full or kept by a newer Orbit (an [IOException]),
  * stays first in line, and those after it wait behind it, so an answer taken
  * back is never written before the answer: it's tried again `retryAfter`
@@ -60,12 +65,16 @@ class StudyWrites(
  */
 class StudyWriting(
     scope: CoroutineScope,
-    private val keep: suspend (StudyChange) -> Unit,
+    private val keep: suspend (change: StudyChange, made: Long) -> Unit,
     private val retryAfter: Long = ANSWER_RETRY_MILLISECONDS,
     private val problemOf: (IOException) -> AnswersUnsaved = { AnswersUnsaved.Storage },
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     /** The changes made and not written yet, oldest first: a session counts them ([unwritten]). */
     private val waiting = ArrayDeque<StudyChange>()
+
+    /** When each of [waiting] was made, in the same order. */
+    private val times = ArrayDeque<Long>()
 
     /** How many changes were made, and how many of them are written. */
     private var made = 0L
@@ -88,6 +97,7 @@ class StudyWriting(
     fun add(change: StudyChange) {
         synchronized(waiting) {
             waiting.addLast(change)
+            times.addLast(clock())
             made += 1
         }
 
@@ -114,9 +124,9 @@ class StudyWriting(
 
     private suspend fun write() {
         while (true) {
-            val change = synchronized(waiting) { waiting.firstOrNull() }
+            val (change, made) = synchronized(waiting) { waiting.firstOrNull() to times.firstOrNull() }
 
-            if (change == null) {
+            if (change == null || made == null) {
                 wake.receive()
                 continue
             }
@@ -125,7 +135,7 @@ class StudyWriting(
             wake.tryReceive()
 
             try {
-                keep(change)
+                keep(change, made)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failed: IOException) {
@@ -144,6 +154,7 @@ class StudyWriting(
 
             val done = synchronized(waiting) {
                 waiting.removeFirst()
+                times.removeFirst()
                 waiting.isEmpty()
             }
 

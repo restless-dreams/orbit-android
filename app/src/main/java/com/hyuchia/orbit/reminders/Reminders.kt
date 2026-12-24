@@ -42,14 +42,23 @@ data class Reminder(
     /** The idea's date, as Orbit writes it. */
     val due: String,
 
-    /** Which of the map's ideas with this name and date it is, when there are several: 0 for the first. */
+    /**
+     * Which of the map's ideas with this name and date it is, when there are
+     * several: 0 for the first, counted among those without an anchor of
+     * their own, done ones too, so one done or opened again never moves
+     * another along.
+     */
     val occurrence: Int = 0,
+
+    /** The idea's anchor, when it has one: it tells the idea apart from others with its name and date, wherever it moves. */
+    val anchor: String? = null,
 ) {
     /**
      * What tells the reminder apart through the map's other changes: its map,
-     * date and idea. A new date, or a renamed idea, is a new reminder.
+     * date and idea, and its anchor, or else which of the ideas with its name
+     * and date it is. A new date, or a renamed idea, is a new reminder.
      */
-    val key: String get() = listOf(mapId, due, idea, "$occurrence").joinToString("\n")
+    val key: String get() = listOf(mapId, due, idea, anchor?.let { "#$it" } ?: "$occurrence").joinToString("\n")
 
     /** When it comes, in `zone`: its date's time, or 9:00 on its day. */
     fun at(zone: ZoneId): Instant? = IdeaDate.parse(due)?.remindAt(zone)
@@ -92,6 +101,14 @@ data class ReminderBook(
      * alone ([handledOf]).
      */
     val handled: Set<String>? = null,
+
+    /**
+     * The reminders that came while Android wouldn't show them, by key: they
+     * wait to show from a reading of the maps as they are once Orbit is back
+     * ([Reminders.follow]'s `showWaiting`), never from what was read days
+     * before, as an alarm rings, since their idea may be done or gone since.
+     */
+    val waiting: Set<String> = emptySet(),
 ) {
     /**
      * Which of `reminders` came, or never will, with dates in `zone`: as
@@ -120,14 +137,19 @@ interface ReminderAlarms {
 
 /** Where reminders show: Android's notifications, or a test's own. */
 interface ReminderNotices {
-    /** Shows `reminder`, which came at `at`. */
-    fun post(reminder: Reminder, at: Instant)
+    /**
+     * Shows `reminder`, which came at `at`: false when it can't show now, as
+     * Orbit's notifications, or its reminders' own, are off, and it's shown
+     * as they're on again.
+     */
+    fun post(reminder: Reminder, at: Instant): Boolean
 
     /**
      * The maps `private` are private: their reminders showing now that name
      * their idea and their map say only that they're from a private map, as
-     * one shown now would. `reminders` are those maps' reminders as they're
-     * read now.
+     * one shown now would. `reminders` are every map's reminders as they're
+     * read now and as they were read before, done ones and ones whose date
+     * changed since included, to tell Orbit 0.5.0's notices by.
      */
     fun keepPrivate(private: Set<String>, reminders: List<Reminder>)
 }
@@ -158,13 +180,18 @@ class Reminders(
 ) {
     private val mutex = Mutex()
 
+    /** What `file` couldn't take when it was last written, gone once it takes one: the reminders shown then stay shown. */
+    private var unsaved: ReminderBook? = null
+
     /**
      * The maps' reminders, read again where their text changed (`read` gives
      * a map's text by its id, null when it can't be read), then rung: the
      * ones whose moment came show, and the next alarm is set. `on` is the
      * setting. The private maps' reminders that show say nothing of them.
+     * With `showWaiting`, for maps as the folder they're kept in has them
+     * now, the reminders that waited for Android to show them show too.
      */
-    suspend fun follow(maps: List<MapSummary>, read: suspend (String) -> String?, on: Boolean): Unit = mutex.withLock {
+    suspend fun follow(maps: List<MapSummary>, read: suspend (String) -> String?, on: Boolean, showWaiting: Boolean = false): Unit = mutex.withLock {
         val book = load()
         val now = clock()
         val kept = book.reminders.groupBy { it.mapId }
@@ -192,14 +219,30 @@ class Reminders(
         // First seen after its moment (a date set in the past, a map arriving with past dates): it never comes.
         val late = reminders.filter { it.key !in book.seen && (it.at(zone)?.toEpochMilli() ?: Long.MAX_VALUE) <= now }.map { it.key }
         val handled = (book.handledOf(reminders, zone) + late).filterTo(HashSet()) { it in seen }
-        save(ring(book.copy(reminders = reminders, seen = seen, read = texts, handled = handled), now, on))
+        // A waiting one whose idea is done, gone or dated otherwise now is no reminder anymore: it never shows.
+        val waiting = book.waiting.filterTo(HashSet()) { it in seen }
+        save(ring(book.copy(reminders = reminders, seen = seen, read = texts, handled = handled, waiting = waiting), now, on, showWaiting))
 
         // A map made private since its reminder showed: what shows says nothing more of it either.
         val private = maps.filter { it.metadata.isPrivate }.mapTo(HashSet()) { it.id }
 
         if (private.isNotEmpty()) {
-            notices.keepPrivate(private, reminders.filter { it.mapId in private })
+            notices.keepPrivate(private, (reminders + book.reminders).distinctBy { it.key })
         }
+    }
+
+    /**
+     * Shows the reminders that waited for Android to show them, if any wait:
+     * once `fresh` has the maps as they are now (the sync with their folder),
+     * from the maps `maps` gives then. With none waiting, nothing else runs.
+     */
+    suspend fun showWaiting(fresh: suspend () -> Unit, maps: suspend () -> List<MapSummary>, read: suspend (String) -> String?, on: suspend () -> Boolean) {
+        if (mutex.withLock { load().waiting.isEmpty() }) {
+            return
+        }
+
+        fresh()
+        follow(maps(), read, on(), showWaiting = true)
     }
 
     /** An alarm went off, the phone started again or its clock changed: the reminders whose moment came show, and the next alarm is set. */
@@ -207,35 +250,53 @@ class Reminders(
         save(ring(load(), clock(), on))
     }
 
-    /** The reminders the map with this text makes, in the order it has them: none for done ideas. */
+    /**
+     * The reminders the map with this text makes, in the order it has them:
+     * none for done ideas, which still count among the ideas with their name
+     * and date, so one done, or opened again, never hands what came of its
+     * reminder to another.
+     */
     private fun remindersIn(mapId: String, text: String): List<Reminder> {
         val occurrences = mutableMapOf<Pair<String, String>, Int>()
+        val anchors = HashSet<String>()
 
-        return MapText.dates(text).filterNot { IdeaDate.isDone(it.status) }.map { idea ->
+        return MapText.dates(text).mapNotNull { idea ->
             val due = idea.date.text
-            val occurrence = occurrences.getOrDefault(due to idea.name, 0)
-            occurrences[due to idea.name] = occurrence + 1
-            Reminder(mapId, mapTitle = "", private = false, idea = idea.name, path = idea.path, due = due, occurrence = occurrence)
+            // An anchor names one idea: a second with it (copied by hand, say) is told apart as the ideas without one are.
+            val anchor = idea.anchor?.takeIf(anchors::add)
+            val occurrence = if (anchor == null) occurrences.getOrDefault(due to idea.name, 0) else 0
+
+            if (anchor == null) {
+                occurrences[due to idea.name] = occurrence + 1
+            }
+
+            Reminder(mapId, mapTitle = "", private = false, idea = idea.name, path = idea.path, due = due, occurrence = occurrence, anchor = anchor)
+                .takeUnless { IdeaDate.isDone(idea.status) }
         }
     }
 
-    private fun ring(book: ReminderBook, now: Long, on: Boolean): ReminderBook {
+    private fun ring(book: ReminderBook, now: Long, on: Boolean, showWaiting: Boolean = false): ReminderBook {
         val zone = zone()
         val handled = book.handledOf(book.reminders, zone).toMutableSet()
+        val waiting = book.waiting.toMutableSet()
 
         for (reminder in book.reminders) {
             val at = reminder.at(zone) ?: continue
 
-            if (reminder.key in handled || at.toEpochMilli() > now) {
+            // One that waited for Android shows only from the maps as they are now; reminders turned off let it go.
+            if (reminder.key in handled || at.toEpochMilli() > now || (reminder.key in waiting && !showWaiting && on && book.on)) {
                 continue
             }
 
             // Its moment came: it shows while reminders are on. Turned on again, those that came while they were off stay away.
-            if (on && book.on) {
-                notices.post(reminder, at)
+            // One Android won't show now, its notifications or Orbit's reminders' own turned off, waits until they're on.
+            if (on && book.on && !notices.post(reminder, at)) {
+                waiting += reminder.key
+                continue
             }
 
             handled += reminder.key
+            waiting -= reminder.key
         }
 
         val next = if (on) book.reminders.filter { it.key !in handled }.mapNotNull { it.at(zone)?.toEpochMilli() }.filter { it > now }.minOrNull() else null
@@ -246,10 +307,12 @@ class Reminders(
             alarms.set(next)
         }
 
-        return book.copy(handled = handled, handledUpTo = maxOf(book.handledUpTo, now), on = on)
+        return book.copy(handled = handled, handledUpTo = maxOf(book.handledUpTo, now), on = on, waiting = waiting)
     }
 
     private suspend fun load(): ReminderBook = withContext(Dispatchers.IO) {
+        unsaved?.let { return@withContext it }
+
         if (!file.isFile) {
             return@withContext ReminderBook()
         }
@@ -268,12 +331,15 @@ class Reminders(
         }
     }
 
-    // Kept even when the change that rang is overtaken by another: the reminders it showed are shown.
+    // Kept even when the change that rang is overtaken by another: the reminders it showed are shown. One the file
+    // can't take is kept here, so the next ring doesn't show them again, and written with the next one.
     private suspend fun save(book: ReminderBook) = withContext(NonCancellable + Dispatchers.IO) {
         try {
             writeAtomically(file, JSON.encodeToString(ReminderBook.serializer(), book))
+            unsaved = null
         } catch (failed: IOException) {
             Logs.warn("Reminders", "Couldn't keep the reminders", failed)
+            unsaved = book
         }
     }
 

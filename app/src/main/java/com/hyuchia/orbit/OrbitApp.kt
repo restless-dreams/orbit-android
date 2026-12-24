@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,9 +35,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -58,19 +59,26 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.scene.Scene
 import androidx.navigation3.ui.NavDisplay
 import androidx.window.core.layout.WindowSizeClass
+import com.hyuchia.orbit.assistant.AssistantOpening
+import com.hyuchia.orbit.assistant.goingOnIn
 import com.hyuchia.orbit.data.ImportResult
 import com.hyuchia.orbit.data.Importer
 import com.hyuchia.orbit.data.MapSummary
 import com.hyuchia.orbit.data.WaitingArrivals
+import com.hyuchia.orbit.home.HomeAssistantScreen
 import com.hyuchia.orbit.home.HomeScreen
 import com.hyuchia.orbit.home.MapPlaceholder
 import com.hyuchia.orbit.home.NewMapScreen
+import com.hyuchia.orbit.map.ConversationToShow
+import com.hyuchia.orbit.map.HistoryToShow
 import com.hyuchia.orbit.map.MapScreen
+import com.hyuchia.orbit.media.animationsOn
 import com.hyuchia.orbit.nearby.Accepted
 import com.hyuchia.orbit.nearby.Arrival
 import com.hyuchia.orbit.nearby.ArrivalDialog
 import com.hyuchia.orbit.nearby.IncomingDialog
 import com.hyuchia.orbit.nearby.SendSheet
+import com.hyuchia.orbit.page.IdeaPlace
 import com.hyuchia.orbit.privacy.PrivateOnScreen
 import com.hyuchia.orbit.privacy.WhenPrivateMapsLock
 import com.hyuchia.orbit.privacy.conceals
@@ -79,12 +87,14 @@ import com.hyuchia.orbit.privacy.mentionedFilledIn
 import com.hyuchia.orbit.reminders.IdeaToShow
 import com.hyuchia.orbit.reminders.KeepIdeaToShow
 import com.hyuchia.orbit.settings.AboutScreen
+import com.hyuchia.orbit.settings.AssistantScreen
 import com.hyuchia.orbit.settings.LicensesScreen
 import com.hyuchia.orbit.settings.PrivacyScreen
 import com.hyuchia.orbit.settings.SettingsScreen
 import com.hyuchia.orbit.settings.TrashScreen
 import com.hyuchia.orbit.theme.LocalAppSettings
 import com.hyuchia.orbit.ui.EscapeCloses
+import com.hyuchia.orbit.ui.KeptOriginalOffer
 import com.hyuchia.orbit.ui.MinimumMapWidth
 import com.hyuchia.orbit.ui.ShortScreen
 import com.hyuchia.orbit.ui.WideScreen
@@ -102,15 +112,61 @@ import kotlinx.serialization.Serializable
 @Serializable
 data object HomeKey : NavKey
 
-/** A map; `present` opens it straight into presenting, and `study` into studying it. */
+/**
+ * A map; `present` opens it straight into presenting, and `study` into
+ * studying it. A map reached by a link between maps opens at the idea its
+ * `idea` names (the link's `#fragment`: an anchor, or an idea's Orbit id),
+ * and `cameFrom` says where each link it was reached through was followed
+ * from, the last one last: Back goes there ([linkReturning]), and `back`
+ * says it was reached that way, at the idea that held the link. A map a link
+ * led to without an idea opens at its center ([opensAtCenter]). One reached
+ * from "Linked from", following a link of its own back, opens at its idea
+ * that holds the link, by its place and name (`at`).
+ */
 @Serializable
-data class MapKey(val id: String, val present: Boolean = false, val study: Boolean = false) : NavKey
+data class MapKey(
+    val id: String,
+    val present: Boolean = false,
+    val study: Boolean = false,
+    val idea: String? = null,
+    val cameFrom: List<CameFrom> = emptyList(),
+    val back: Boolean = false,
+    val at: IdeaPlace? = null,
+) : NavKey {
+    /** Whether a link to the whole map led here, or Back to a map from one without an idea: it opens at its center, not where it was left. */
+    val opensAtCenter: Boolean get() = idea == null && at == null && (cameFrom.isNotEmpty() || back)
+
+    /**
+     * The key without the way a link led here, which names its screen: the
+     * same map opened again as it shows, from its card or a reminder, keeps its
+     * screen as the way back goes ([mapOpening]).
+     */
+    val screen: MapKey get() = copy(idea = null, cameFrom = emptyList(), back = false, at = null)
+}
+
+/**
+ * A map a link was followed from, and the idea on it that held the link (its
+ * Orbit id), for Back to open it at; when a step of the assistant's led on,
+ * the conversation on show there, for Back to open its panel on again.
+ */
+@Serializable
+data class CameFrom(val map: String, val idea: String? = null, val conversation: String? = null)
+
+/** How many maps Back goes back through after links were followed from one map to the next: the oldest ones go past this. */
+internal const val LINKS_BACK = 8
 
 @Serializable
 data object NewMapKey : NavKey
 
 @Serializable
 data object SettingsKey : NavKey
+
+@Serializable
+data object AssistantKey : NavKey
+
+/** The assistant on Home, as a pane beside the list on a tablet: a phone has it as a sheet over the list instead. */
+@Serializable
+data object HomeAssistantKey : NavKey
 
 @Serializable
 data object AboutKey : NavKey
@@ -139,14 +195,58 @@ data class MapOpening(val backStack: List<NavKey>, val startsInPlace: Boolean)
  */
 fun mapOpening(backStack: List<NavKey>, id: String, present: Boolean, study: Boolean): MapOpening {
     val open = backStack.lastOrNull { it is MapKey } as MapKey?
-    val kept = backStack.filterNot { it is MapKey || it is NewMapKey || it is SettingsKey || it is AboutKey || it is TrashKey || it is PrivacyKey || it is LicensesKey }
+    val kept = besideTheList(backStack)
 
-    return if (open?.id == id && (present || study)) {
-        MapOpening(kept + open, startsInPlace = true)
-    } else {
-        MapOpening(kept + MapKey(id, present, study), startsInPlace = false)
+    return when {
+        open?.id == id && (present || study) -> MapOpening(kept + open, startsInPlace = true)
+        // Opened again as it shows, from its card, a reminder or a widget, a map a link led to keeps its screen, without the
+        // way back: its key changes, the screen it names doesn't (MapKey.screen).
+        open?.id == id && !open.present && !open.study -> MapOpening(kept + open.screen, startsInPlace = false)
+        else -> MapOpening(kept + MapKey(id, present, study), startsInPlace = false)
     }
 }
+
+/** `backStack` without what takes the place beside the list, or over it: a map, Home's assistant, New map, Settings and the screens from it. */
+private fun besideTheList(backStack: List<NavKey>): List<NavKey> = backStack.filterNot {
+    it is MapKey || it is HomeAssistantKey || it is NewMapKey || it is SettingsKey || it is AssistantKey || it is AboutKey || it is TrashKey || it is PrivacyKey || it is LicensesKey
+}
+
+/** How `backStack` shows Home's assistant beside the list, in the map's place: as it is, when it's there already. */
+fun homeAssistantOpening(backStack: List<NavKey>): List<NavKey> = if (backStack.lastOrNull() == HomeAssistantKey) backStack else besideTheList(backStack) + HomeAssistantKey
+
+/**
+ * The back stack once a link on map `from` is followed to map `to`, at the
+ * idea `fragment` names, or at its idea `at`, by its place and name, for a
+ * link of `to`'s followed back from "Linked from": `to` takes `from`'s place,
+ * as the app keeps one map open, and remembers it, with `idea`, the idea that
+ * held the link, or was in focus, for Back ([linkReturning]). Unchanged when
+ * `from` isn't open anymore.
+ */
+fun linkFollowing(backStack: List<NavKey>, from: MapKey, to: String, fragment: String?, idea: String?, at: IdeaPlace? = null, conversation: String? = null): List<NavKey> {
+    val cameFrom = (from.cameFrom + CameFrom(from.id, idea, conversation)).takeLast(LINKS_BACK)
+    return backStack.map { if (it == from) MapKey(to, idea = fragment, cameFrom = cameFrom, at = at.takeIf { fragment == null }) else it }
+}
+
+/**
+ * The back stack once Back leaves map `key`, reached by a link: the map the
+ * link was followed from takes its place, at the idea that held it, still
+ * remembering where it was reached from in turn. Maps `leftOut` says aren't
+ * there to go back to, as private maps hidden while locked, are passed by.
+ * Without one, the map closes.
+ */
+fun linkReturning(backStack: List<NavKey>, key: MapKey, leftOut: (map: String) -> Boolean = { false }): List<NavKey> {
+    val cameFrom = returnable(key, leftOut)
+    val back = cameFrom.lastOrNull() ?: return backStack - key
+    return backStack.map { if (it == key) MapKey(back.map, idea = back.idea, cameFrom = cameFrom.dropLast(1), back = true) else it }
+}
+
+/** Where Back from map `key`, reached by a link, goes: the map the last link was followed from, of those `leftOut` doesn't pass by; null when none is. */
+fun linkReturnedTo(key: MapKey, leftOut: (map: String) -> Boolean = { false }): CameFrom? = returnable(key, leftOut).lastOrNull()
+
+/** The maps `key` was reached from that Back can go to, the last one last. */
+private fun returnable(key: MapKey, leftOut: (map: String) -> Boolean): List<CameFrom> =
+    // Passing maps that aren't there can leave this very map last: Back from it doesn't come back to it.
+    key.cameFrom.filterNot { leftOut(it.map) }.dropLastWhile { it.map == key.id }
 
 /** Turns this back stack into `wanted`, its keys in `wanted`'s order: the keys both have stay as they are, and so do their screens. */
 fun MutableList<NavKey>.becomes(wanted: List<NavKey>) {
@@ -179,7 +279,24 @@ fun MutableList<NavKey>.becomes(wanted: List<NavKey>) {
  * why is said ([askAgain]), and every screen that starts asks it again.
  */
 class Arrivals(private val waiting: WaitingArrivals, private val intake: Intake, private val saved: SavedStateHandle, private val mapsRead: suspend () -> Unit) : ViewModel() {
-    var problem by mutableStateOf<String?>(null)
+    private var problemShown by mutableStateOf<String?>(null)
+    private var manyShown by mutableStateOf<ImportResult.ImportedMany?>(null)
+    private var notesShown by mutableStateOf<List<String>?>(null)
+
+    /** The import each message is about, which waits on disk until it's closed ([said]), so the screen Android brings back says it again. */
+    private var problemFrom: String? = null
+
+    private var manyFrom: String? = null
+    private var notesFrom: String? = null
+
+    /** Why something couldn't come in; set to null as it's closed, what it was about is said. */
+    var problem: String?
+        get() = problemShown
+        set(value) {
+            said(problemFrom)
+            problemFrom = null
+            problemShown = value
+        }
 
     private var notTakenInBecause by mutableStateOf<String?>(null)
 
@@ -200,8 +317,41 @@ class Arrivals(private val waiting: WaitingArrivals, private val intake: Intake,
             }
         }
 
-    var many by mutableStateOf<ImportResult.ImportedMany?>(null)
-    var notes by mutableStateOf<List<String>?>(null)
+    /** What a zip of maps or a workbook brought, as [problem] is. */
+    var many: ImportResult.ImportedMany?
+        get() = manyShown
+        set(value) {
+            said(manyFrom)
+            manyFrom = null
+            manyShown = value
+        }
+
+    /** What a map that came in had that Orbit keeps another way, or couldn't keep, as [problem] is. */
+    var notes: List<String>?
+        get() = notesShown
+        set(value) {
+            said(notesFrom)
+            notesFrom = null
+            notesShown = value
+        }
+
+    /** Says why import `request` couldn't come in, until it's closed. */
+    fun showProblem(reason: String, request: String?) {
+        problem = reason
+        problemFrom = request
+    }
+
+    /** Says what import `request` brought, until it's closed. */
+    fun showMany(result: ImportResult.ImportedMany, request: String?) {
+        many = result
+        manyFrom = request
+    }
+
+    /** Shows import `request`'s notes, until they're closed. */
+    fun showNotes(notes: List<String>, request: String?) {
+        this.notes = notes
+        notesFrom = request
+    }
 
     private var asking by mutableStateOf(OtherVersions())
 
@@ -303,11 +453,28 @@ class Arrivals(private val waiting: WaitingArrivals, private val intake: Intake,
         saved[REQUESTS_KEY] = ArrayList(saved.get<ArrayList<String>>(REQUESTS_KEY).orEmpty() + id)
     }
 
-    /** What import `id` brought is taken: no screen Android brings back asks for it again. */
-    fun took(id: String?) {
-        if (id != null) {
-            saved[REQUESTS_KEY] = ArrayList(saved.get<ArrayList<String>>(REQUESTS_KEY).orEmpty() - id)
+    /**
+     * What import `id` brought is taken: no screen Android brings back asks
+     * for it again, unless it `says` something that's on screen until it's
+     * closed ([said]), which the saved state lists it for meanwhile.
+     */
+    fun took(id: String?, says: Boolean) {
+        if (id == null) {
+            return
         }
+
+        val listed = saved.get<ArrayList<String>>(REQUESTS_KEY).orEmpty() - id
+        saved[REQUESTS_KEY] = ArrayList(if (says) listed + id else listed)
+    }
+
+    /** What import `id` came to was said, its message closed. */
+    private fun said(id: String?) {
+        if (id == null) {
+            return
+        }
+
+        saved[REQUESTS_KEY] = ArrayList(saved.get<ArrayList<String>>(REQUESTS_KEY).orEmpty() - id)
+        intake.said(id)
     }
 
     /** Questions about maps here already that `result` brought join those asked, but those asked already, as a file a screen that started meanwhile asks too. */
@@ -532,6 +699,52 @@ private fun forward(): ContentTransform =
 private fun backward(): ContentTransform =
     ContentTransform(fadeIn(tween(260, delayMillis = 60)), fadeOut(tween(160)) + scaleOut(tween(260), targetScale = 0.94f))
 
+/**
+ * A link between maps just taken to map `to`, for the screens' change:
+ * followed from the planet at `origin` (its place on the map's screen, as a
+ * fraction of it), or with `back`, Back from where it led, to that planet.
+ */
+internal data class LinkMotion(val to: MapKey, val origin: TransformOrigin, val back: Boolean = false)
+
+/** An entry's metadata naming the map it shows, so the change of screens a link makes knows it's the one. */
+private const val SHOWN_MAP = "com.hyuchia.orbit.map"
+
+/** The map the screen in front of `scene` shows, if it's a map. */
+private fun shownMap(scene: Scene<NavKey>): MapKey? = scene.entries.lastOrNull()?.metadata?.get(SHOWN_MAP) as? MapKey
+
+/** How small the map a link leads to starts, growing out of the planet that held the link, and how small it shrinks back into it. */
+private const val PLANET_SCALE = 0.18f
+
+/**
+ * Following a link between maps, Material's container transform: the map it
+ * was on grows toward the planet that held it as it fades, as if flying into
+ * it, and the map it leads to grows out of that planet. Back runs it the
+ * other way. With Android's animations off, the maps only fade.
+ */
+private fun throughPlanet(motion: LinkMotion, animations: Boolean): ContentTransform {
+    if (!animations) {
+        return ContentTransform(fadeIn(tween(150)), fadeOut(tween(150)))
+    }
+
+    val origin = motion.origin
+    val grow = tween<Float>(420, easing = EmphasizedEasing)
+
+    return if (motion.back) {
+        ContentTransform(
+            fadeIn(tween(240, delayMillis = 120)) + scaleIn(grow, initialScale = 1.12f, transformOrigin = origin),
+            fadeOut(tween(260, delayMillis = 80)) + scaleOut(grow, targetScale = PLANET_SCALE, transformOrigin = origin),
+        )
+    } else {
+        ContentTransform(
+            fadeIn(tween(240, delayMillis = 80)) + scaleIn(grow, initialScale = PLANET_SCALE, transformOrigin = origin),
+            fadeOut(tween(200)) + scaleOut(grow, targetScale = 1.12f, transformOrigin = origin),
+        )
+    }
+}
+
+/** Material's emphasized easing, for a change that's the point of what was tapped. */
+private val EmphasizedEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun OrbitApp(requests: Flow<AppRequest>) {
@@ -564,24 +777,117 @@ fun OrbitApp(requests: Flow<AppRequest>) {
     // tablet upright with a map open has it do.
     var sending by remember { mutableStateOf<MapSummary?>(null) }
 
+    // Whether Settings hides private maps while they're locked: they go from beside the list as they lock, and Back from a
+    // link passes them.
+    val hidingPrivateMaps = LocalAppSettings.current.hideLockedPrivateMaps
+
+    // A link between maps being taken, for the change of screens it makes (throughPlanet), or null for any other.
+    var linkMotion by remember { mutableStateOf<LinkMotion?>(null) }
+    val animations = animationsOn()
+
     /** Shows a map, presents it or studies it: on tablets it replaces the one beside the list, or starts there if it's the same map. */
     fun openMap(id: String, present: Boolean = false, study: Boolean = false) {
         // A map opening takes the screen from the list the sheet was sending from.
         sending = null
+        linkMotion = null
         val opening = mapOpening(backStack, id, present, study)
         backStack.becomes(opening.backStack)
         mapStart = if (opening.startsInPlace) MapStart(id, study) else null
     }
 
+    /**
+     * Opens map `id` from the assistant on Home, as its card opens it: at its
+     * idea `idea` (an Orbit id or anchor) when one is named, with conversation
+     * `conversation` going on in its panel, the sheet over the list closing.
+     */
+    fun openFromAssistant(id: String, idea: String?, at: IdeaPlace?, conversation: String?) {
+        container.homeAssistantOpen.value = false
+
+        conversation?.let {
+            // A turn still running goes on on that map, as one the assistant opened a map from does.
+            container.assistantSession.carry(it, id)
+            container.conversationToShow.value = ConversationToShow(id, it)
+        }
+
+        sending = null
+        linkMotion = null
+        val shown = mapOpening(backStack, id, present = false, study = false)
+        // At the idea a step names, or around the one its ideas are under now, by its place and name.
+        backStack.becomes(shown.backStack.map { key -> if (key is MapKey && key.id == id && (idea != null || at != null)) key.copy(idea = idea, at = at.takeIf { idea == null }) else key })
+        mapStart = null
+    }
+
+    /** Opens the assistant on Home: beside the list in the map's place where there's room for both, else as a sheet over the list. */
+    fun showHomeAssistant() {
+        if (listFits) {
+            sending = null
+            backStack.becomes(homeAssistantOpening(backStack))
+        } else {
+            container.homeAssistantOpen.value = true
+        }
+    }
+
+    /** Opens a map the assistant asked for, as its card opens it: at its idea at `opening`'s place, by its name, when it names one. */
+    fun openForAssistant(opening: AssistantOpening) {
+        sending = null
+        linkMotion = null
+        val at = opening.path?.let { path -> opening.name?.let { name -> IdeaPlace(path, name) } }
+        val shown = mapOpening(backStack, opening.mapId, present = false, study = false)
+        backStack.becomes(shown.backStack.map { key -> if (key is MapKey && key.id == opening.mapId && at != null) key.copy(at = at) else key })
+        mapStart = null
+    }
+
+    /**
+     * Follows a link on map `from`, held by its idea `idea`, to map `to`, at the idea `fragment` names: it takes the
+     * map's place, out of the planet at `origin`, on a phone and beside the list alike.
+     */
+    fun followLink(from: MapKey, to: String, fragment: String?, idea: String?, at: IdeaPlace?, origin: TransformOrigin, conversation: String?) {
+        val wanted = linkFollowing(backStack, from, to, fragment, idea, at, conversation)
+        val opened = wanted.lastOrNull { it is MapKey } as MapKey? ?: return
+        sending = null
+        mapStart = null
+        linkMotion = LinkMotion(opened, origin)
+        backStack.becomes(wanted)
+    }
+
+    /**
+     * Back from map `key`, reached by a link: the map it came from comes
+     * back, shrinking it into the planet at `origin` there, with the
+     * assistant's panel open on the conversation whose step led away.
+     */
+    fun returnFrom(key: MapKey, origin: TransformOrigin) {
+        // While private maps hide, Back passes the private ones a link was followed from: they're not there to go back to.
+        val concealing = container.privateMaps.view.value.conceals(hidingPrivateMaps)
+        val leftOut = { map: String -> concealing && container.maps.summary(map)?.metadata?.isPrivate == true }
+        val wanted = linkReturning(backStack, key, leftOut)
+
+        linkReturnedTo(key, leftOut)?.let { back ->
+            back.conversation?.let { container.conversationToShow.value = ConversationToShow(back.map, it) }
+        }
+
+        linkMotion = (wanted.lastOrNull { it is MapKey } as MapKey?)?.let { LinkMotion(it, origin, back = true) }
+        backStack.becomes(wanted)
+    }
+
     // Hidden while locked, as Settings can choose, a private map open beside the list goes with the others as they
     // lock: there, it's on Home. One open on a screen of its own stays under its lock, as it was.
-    val hidingPrivateMaps = LocalAppSettings.current.hideLockedPrivateMaps
 
     WhenPrivateMapsLock {
         sending = sending?.takeUnless { it.metadata.isPrivate }
 
         if (hidingPrivateMaps && listBesideMap(directive)) {
-            backStack.removeAll { key -> key is MapKey && container.maps.summary(key.id)?.metadata?.isPrivate == true }
+            fun private(id: String) = container.maps.summary(id)?.metadata?.isPrivate == true
+            backStack.removeAll { key -> key is MapKey && private(key.id) }
+
+            // The way back from the map beside the list passes them too: its screen stays (MapKey.screen).
+            // Passing them can leave the map itself last on its way back: that goes too, so Back closes it rather than doing nothing.
+            backStack.replaceAll { key ->
+                if (key is MapKey && key.cameFrom.any { private(it.map) }) {
+                    key.copy(cameFrom = key.cameFrom.filterNot { private(it.map) }.dropLastWhile { it.map == key.id })
+                } else {
+                    key
+                }
+            }
         }
     }
 
@@ -612,14 +918,19 @@ fun OrbitApp(requests: Flow<AppRequest>) {
     // Files of maps that are already here wait for an answer, one after another: update each, or keep both.
     var otherVersions by arrivals::otherVersions
 
-    fun imported(result: ImportResult) {
+    // What `result`, import `request`'s, brought: its map opens, and what it says stays until it's closed, even after
+    // Android stops Orbit. `shown`, when a screen took it before Android did: only what's left to say is said.
+    fun imported(result: ImportResult, request: String? = null, shown: Boolean = false) {
         when (result) {
             is ImportResult.Imported -> {
-                openMap(result.id)
-                importNotes = result.notes.ifEmpty { null }
+                if (!shown) {
+                    openMap(result.id)
+                }
+
+                result.notes.takeIf { it.isNotEmpty() }?.let { arrivals.showNotes(it, request) }
             }
             is ImportResult.ImportedMany -> {
-                importedMany = result
+                arrivals.showMany(result, request)
 
                 // The maps it brought are on Home: Start a map, which may have opened the file, steps aside for them.
                 if (result.added > 0) {
@@ -627,11 +938,11 @@ fun OrbitApp(requests: Flow<AppRequest>) {
                 }
             }
             is ImportResult.AlreadyHere -> arrivals.join(listOf(OtherVersion(result, opens = true)))
-            is ImportResult.Failed -> importProblem = result.reason
+            is ImportResult.Failed -> arrivals.showProblem(result.reason, request)
             is ImportResult.SeveralFiles -> {
                 // What the rest brought is said once these are answered (see below).
                 arrivals.join(result.otherVersions.map { OtherVersion(it, opens = false) })
-                result.summary?.let(::imported)
+                result.summary?.let { imported(it, request, shown) }
             }
         }
     }
@@ -642,6 +953,31 @@ fun OrbitApp(requests: Flow<AppRequest>) {
         val summary = container.maps.maps.filterNotNull().first().firstOrNull { it.id == id } ?: return false
         val hiding = container.settings.settings.first().hideLockedPrivateMaps
         return summary.metadata.isPrivate && container.privateMaps.view.value.conceals(hiding)
+    }
+
+    // Maps the assistant opens, as their cards open them, the conversation whose turn opened one going on in its panel; never in the
+    // middle of a presentation or a study session (AppTools.toOpen).
+    LaunchedEffect(Unit) {
+        container.appTools.toOpen.collect { opening ->
+            // A private map that locked while its opening waited, and hides while locked, isn't put up.
+            if (container.maps.exists(opening.mapId) && !hiddenPrivate(opening.mapId)) {
+                // The turn that asked for it goes on on the map it opened, while it runs: never another, as a newer one from where it
+                // was asked.
+                val conversation = container.assistantSession.state.value.goingOnIn(opening)
+
+                conversation?.let {
+                    container.assistantSession.carry(it, opening.mapId)
+                    container.conversationToShow.value = ConversationToShow(opening.mapId, it)
+                }
+
+                // From Home, the sheet over the list gives way to the map.
+                if (opening.from == null) {
+                    container.homeAssistantOpen.value = false
+                }
+
+                openForAssistant(opening)
+            }
+        }
     }
 
     LaunchedEffect(requests) {
@@ -662,7 +998,8 @@ fun OrbitApp(requests: Flow<AppRequest>) {
                     // The map that's open takes them, into its idea in focus, unless it's locked: a new map holds them then.
                     val open = (backStack.lastOrNull() as? MapKey)?.id?.takeIf { container.maps.exists(it) && !container.privateMaps.hidesNow(it) }
 
-                    // They wait for its map to be ready, however soon they came (MapViewModel.takeShares).
+                    // They wait for its map to be ready and unlocked, however soon they came, and for its next screen if it closes
+                    // first, kept on disk until the map holds them (PendingShares, MapViewModel.takeShares).
                     if (open != null) {
                         container.sharedFiles.offer(SharedFiles(open, request.uris))
                     } else {
@@ -694,18 +1031,13 @@ fun OrbitApp(requests: Flow<AppRequest>) {
 
             when (outcome) {
                 is IntakeOutcome.Imported -> {
-                    arrivals.took(outcome.request)
-                    imported(outcome.result)
+                    arrivals.took(outcome.request, says = outcome.result.saysMore)
+                    imported(outcome.result, outcome.request, outcome.shown)
                 }
                 is IntakeOutcome.Opened -> openMap(outcome.id)
                 is IntakeOutcome.AskAgain -> arrivals.askAgain(outcome.question, outcome.reason)
             }
         }
-    }
-
-    // What's shared to a map waits for it while it's open, and goes as it closes.
-    LaunchedEffect(backStack) {
-        snapshotFlow { backStack.filterIsInstance<MapKey>().map { it.id }.toSet() }.collect(container.sharedFiles::keepFor)
     }
 
     NavDisplay<NavKey>(
@@ -716,7 +1048,16 @@ fun OrbitApp(requests: Flow<AppRequest>) {
             rememberViewModelStoreNavEntryDecorator(),
         ),
         sceneStrategies = listOf(rememberListDetailScenes(homeOnTop = backStack.lastOrNull() == HomeKey, roomForTwo = roomForTwo, listFits = listFits, directive = directive)),
-        transitionSpec = { if (showsSameScreen(initialState, targetState)) inPlace() else forward() },
+        transitionSpec = {
+            // A link between maps goes through the planet that held it; anything else steps forward.
+            val link = linkMotion?.takeIf { it.to == shownMap(targetState) && shownMap(initialState) != null }
+
+            when {
+                showsSameScreen(initialState, targetState) -> inPlace()
+                link != null -> throughPlanet(link, animations)
+                else -> forward()
+            }
+        },
         popTransitionSpec = { if (showsSameScreen(initialState, targetState)) inPlace() else backward() },
         predictivePopTransitionSpec = { if (showsSameScreen(initialState, targetState)) inPlace() else backward() },
         entryProvider = entryProvider {
@@ -726,14 +1067,36 @@ fun OrbitApp(requests: Flow<AppRequest>) {
                     onPresent = { openMap(it, present = true) },
                     onStudy = { openMap(it, study = true) },
                     onNewMap = { backStack.add(NewMapKey) },
-                    onImported = ::imported,
+                    onImporting = arrivals::importing,
                     onSettings = { backStack.add(SettingsKey) },
                     onTrash = { backStack.add(TrashKey) },
                     onSend = { sending = it },
+                    onAssistant = ::showHomeAssistant,
+                    onAssistantOpen = ::openFromAssistant,
+                    onAssistantHistory = { id ->
+                        container.historyToShow.value = HistoryToShow(id)
+                        openFromAssistant(id, idea = null, at = null, conversation = null)
+                    },
+                    onAssistantSettings = { backStack.add(AssistantKey) },
                 )
             }
 
-            entry<MapKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
+            // Home's assistant beside the list, in the map's place.
+            entry<HomeAssistantKey>(metadata = ListDetailSceneStrategy.detailPane()) {
+                HomeAssistantScreen(
+                    sheet = false,
+                    onDismiss = { backStack.remove(HomeAssistantKey) },
+                    onOpen = ::openFromAssistant,
+                    onHistory = { id ->
+                        container.historyToShow.value = HistoryToShow(id)
+                        openFromAssistant(id, idea = null, at = null, conversation = null)
+                    },
+                    onSettings = { backStack.add(AssistantKey) },
+                )
+            }
+
+            // A map's screen is the same while only the way a link led to it changes (MapKey.screen).
+            entry<MapKey>(clazzContentKey = { key -> key.screen.toString() }, metadata = { key -> ListDetailSceneStrategy.detailPane() + (SHOWN_MAP to key) }) { key ->
                 MapScreen(
                     id = key.id,
                     onClose = { backStack.remove(key) },
@@ -744,19 +1107,36 @@ fun OrbitApp(requests: Flow<AppRequest>) {
                     start = mapStart?.takeIf { it.id == key.id },
                     onStarted = { mapStart = null },
                     onImported = ::imported,
+                    fragment = key.idea,
+                    place = key.at,
+                    atCenter = key.opensAtCenter,
+                    // Back to the idea that held the link opens quietly at the center when it's gone: it's not the link's idea.
+                    saysIdeaGone = !key.back,
+                    onFollow = { to, fragment, idea, at, origin, conversation -> followLink(key, to, fragment, idea, at, origin, conversation) },
+                    onReturn = if (key.cameFrom.isEmpty()) null else ({ origin -> returnFrom(key, origin) }),
+                    onAssistantSettings = { backStack.add(AssistantKey) },
                 )
             }
 
             entry<NewMapKey> {
                 NewMapScreen(
                     onCreated = ::openMap,
-                    onImported = ::imported,
+                    onImporting = arrivals::importing,
                     onBack = { backStack.remove(NewMapKey) },
                 )
             }
 
             entry<SettingsKey> {
-                SettingsScreen(onAbout = { backStack.add(AboutKey) }, onTrash = { backStack.add(TrashKey) }, onBack = { backStack.remove(SettingsKey) })
+                SettingsScreen(
+                    onAssistant = { backStack.add(AssistantKey) },
+                    onAbout = { backStack.add(AboutKey) },
+                    onTrash = { backStack.add(TrashKey) },
+                    onBack = { backStack.remove(SettingsKey) },
+                )
+            }
+
+            entry<AssistantKey> {
+                AssistantScreen(onBack = { backStack.remove(AssistantKey) })
             }
 
             entry<TrashKey> {
@@ -824,7 +1204,22 @@ fun OrbitApp(requests: Flow<AppRequest>) {
     // Unlocked, a dialog about another version of a private map names it: Recents gets no picture of Orbit then, as of the map.
     fun namesPrivate(id: String?): Boolean = arrivalNamesPrivate(id, container.maps::summary) && !hides(id)
 
-    offers.firstOrNull()?.let { offer ->
+    // An Update that found the map changed since it was asked about says so, and then the question comes back.
+    var askedAgain by rememberSaveable { mutableStateOf(false) }
+
+    if (askedAgain) {
+        AlertDialog(
+            onDismissRequest = { askedAgain = false },
+            title = {
+                EscapeCloses { askedAgain = false }
+                Text(stringResource(R.string.main_could_not_take_map_in))
+            },
+            text = { Text(stringResource(R.string.data_map_changed_since_answered)) },
+            confirmButton = { TextButton(onClick = { askedAgain = false }, modifier = Modifier.focusRequester(rememberDefaultButton())) { Text(stringResource(R.string.main_ok)) } },
+        )
+    }
+
+    offers.firstOrNull()?.takeUnless { askedAgain }?.let { offer ->
         PrivateOnScreen(namesPrivate(offer.existing))
 
         ArrivalDialog(
@@ -845,6 +1240,7 @@ fun OrbitApp(requests: Flow<AppRequest>) {
                     when (val accepted = container.nearby.accept(offer, keepBoth = answer == Arrival.KeepBoth)) {
                         is Accepted.Opened -> openMap(accepted.id)
                         Accepted.NotKept -> importProblem = resources.getString(R.string.main_could_not_keep_sent_map, offer.from)
+                        Accepted.AskedAgain -> askedAgain = true
                         Accepted.AnsweredAlready -> Unit
                     }
                 }
@@ -972,6 +1368,9 @@ fun OrbitApp(requests: Flow<AppRequest>) {
             confirmButton = { TextButton(onClick = { importProblem = null }, modifier = Modifier.focusRequester(rememberDefaultButton())) { Text(stringResource(R.string.main_ok)) } },
         )
     }
+
+    // What a file held before a save over it failed and couldn't put it back: to save somewhere, or let go.
+    KeptOriginalOffer()
 }
 
 /** What maps from another app had that Orbit keeps another way, or couldn't keep: a line each. */

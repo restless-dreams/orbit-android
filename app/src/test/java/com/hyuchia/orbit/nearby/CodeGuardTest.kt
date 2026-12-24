@@ -4,6 +4,7 @@ import com.hyuchia.orbit.FileWords
 import com.hyuchia.orbit.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Locale
@@ -98,6 +99,55 @@ class CodeGuardTest {
         assertEquals(0L, guard.waitFor("10.0.3.3"))
         assertEquals(0L, guard.waitFor("10.0.0.1"))
         assertEquals(0L, guard.lockedOut.value)
+    }
+
+    @Test
+    fun `codes checked all at once get no more tries than codes checked one after another`() {
+        val pins = CodeGuard(clock = { now }, together = 20)
+
+        // Twenty devices' codes are being checked at once: everyone's free tries are all being used.
+        val checking = (1..20).map { device -> pins.attempt("10.0.0.$device")!! }
+        assertNull(pins.attempt("10.0.0.100"))
+
+        // They were all wrong: everyone new waits, as when they came one after another.
+        checking.forEach { it.wrong() }
+        assertEquals(30 * second, pins.waitFor("10.0.0.100"))
+        assertNull(pins.attempt("10.0.0.100"))
+    }
+
+    @Test
+    fun `one device's codes checked at once take its free tries, and past them one is checked at a time`() {
+        val checking = (1..5).map { guard.attempt("192.168.1.20")!! }
+        assertNull(guard.attempt("192.168.1.20"))
+        // Turned away with nothing to wait out, it's told to try again, not to wait a minute.
+        assertEquals("Many tries are being checked right now. Try again.", guard.waitingMessage("192.168.1.20", english))
+        // Another device isn't kept waiting by them.
+        guard.attempt("192.168.1.21")!!.drop()
+
+        checking.forEach { it.wrong() }
+        assertEquals(30 * second, guard.waitFor("192.168.1.20"))
+
+        // Its wait over, it tries one code at a time: a wrong one makes it wait twice as long.
+        now += 30 * second
+        val next = guard.attempt("192.168.1.20")!!
+        assertNull(guard.attempt("192.168.1.20"))
+        assertEquals(60 * second, next.wrong())
+    }
+
+    @Test
+    fun `a code checked once counts once, and one that wasn't a guess counts for nothing`() {
+        val attempt = guard.attempt("192.168.1.20")!!
+        attempt.drop()
+        attempt.wrong()
+        repeat(4) { assertEquals(0L, guard.attempt("192.168.1.20")!!.wrong()) }
+        assertEquals(30 * second, guard.attempt("192.168.1.20")!!.wrong())
+
+        // The right code, while another of the device's is being checked, starts it over, and the other still counts once.
+        now += 60 * 60 * second
+        val other = guard.attempt("192.168.1.30")!!
+        guard.attempt("192.168.1.30")!!.right()
+        assertEquals(0L, other.wrong())
+        assertEquals(0L, guard.waitFor("192.168.1.30"))
     }
 
     @Test

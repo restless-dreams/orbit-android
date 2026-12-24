@@ -23,8 +23,23 @@ private const val STOP_WAIT_MILLISECONDS = 3_000L
 /** How long to wait before asking a busy speech service again. */
 private const val BUSY_WAIT_MILLISECONDS = 300L
 
-/** Where one sentence ends and the next begins, in what was said: a space after its mark, or none after a full-width one. */
-private val SentenceEnd = Regex("(?<=[.!?])\\s+|(?<=[。！？])\\s*|\\n+")
+/** Where one sentence may end and the next begin, in what was said: a space after its mark, or none after a full-width one. */
+private val SENTENCE_END = Regex("(?<=[.!?])\\s+|(?<=[。！？])\\s*|\\n+")
+
+/** The word just before a full stop, as a speech service writes it: what's after the last space. */
+private val WORD_BEFORE_STOP = Regex("(\\S+)\\.$")
+
+/**
+ * The abbreviations a full stop ends without ending the sentence, in
+ * lowercase, by language: titles before a name, and the like, as speech
+ * services write them. Words written with full stops inside them (U.S.,
+ * e.g., a.m.) are abbreviations in any language.
+ */
+private val ABBREVIATIONS = mapOf(
+    "en" to setOf("mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "ft", "vs", "approx", "dept"),
+    "es" to setOf("sr", "sra", "srta", "dr", "dra", "prof", "profa", "lic", "ing", "arq", "av", "avda", "núm", "pág", "ud", "uds", "dña", "gral"),
+    "pt" to setOf("sr", "sra", "srta", "dr", "dra", "prof", "profa", "eng", "av", "nº", "pág", "exa", "exmo", "exma", "gal"),
+)
 
 /** How this phone can turn speech into ideas. */
 enum class Hearing {
@@ -58,18 +73,49 @@ fun listeningScreen(context: Context): Intent = Intent(RecognizerIntent.ACTION_R
  * who chose Spanish for Orbit on an English phone says their ideas in
  * Spanish, as Orbit asks for them.
  */
-internal fun listeningLanguage(context: Context): String = context.resources.configuration.locales[0].toLanguageTag()
+internal fun listeningLanguage(context: Context): String = listeningLocale(context).toLanguageTag()
+
+/** The language ideas are heard in ([listeningLanguage]), whose capitals and abbreviations what's heard is written with. */
+fun listeningLocale(context: Context): Locale = context.resources.configuration.locales[0]
 
 /**
- * The ideas in what was said: one for each sentence, starting with a
- * capital and without a closing full stop. A speech service that doesn't
- * punctuate gives one idea for each pause.
+ * The ideas in what was said in `locale`, the language it was heard in: one
+ * for each sentence, starting with a capital as that language writes it, and
+ * without a closing full stop. A full stop after an abbreviation (Dr., Sra.,
+ * U.S.) ends no sentence, and stays. A speech service that doesn't punctuate
+ * gives one idea for each pause.
  */
-fun ideasFrom(text: String, locale: Locale = Locale.getDefault()): List<String> =
-    text.split(SentenceEnd)
-        .map { it.trim().trimEnd('.', '。').trim() }
+fun ideasFrom(text: String, locale: Locale): List<String> {
+    val abbreviations = ABBREVIATIONS[locale.language].orEmpty()
+    val sentences = mutableListOf<String>()
+    var start = 0
+
+    for (end in SENTENCE_END.findAll(text)) {
+        // A new line always ends one; a full stop, unless it ends an abbreviation.
+        if ('\n' in end.value || !abbreviated(text.substring(start, end.range.first), abbreviations, locale)) {
+            sentences += text.substring(start, end.range.first)
+            start = end.range.last + 1
+        }
+    }
+
+    sentences += text.substring(start)
+
+    return sentences
+        .map { sentence -> sentence.trim().let { if (abbreviated(it, abbreviations, locale)) it else it.trimEnd('.', '。').trim() } }
         .filter { it.isNotEmpty() }
         .map { sentence -> sentence.replaceFirstChar { it.titlecase(locale) } }
+}
+
+/**
+ * Whether `text` ends with an abbreviation and its full stop: one of
+ * `abbreviations`, or a word of short runs of letters with full stops
+ * between them (U.S., e.g., a.m.).
+ */
+private fun abbreviated(text: String, abbreviations: Set<String>, locale: Locale): Boolean {
+    val word = WORD_BEFORE_STOP.find(text.trimEnd())?.groupValues?.get(1)?.trimStart('(', '"', '“', '¿', '¡') ?: return false
+    val dotted = word.contains('.') && word.split('.').all { part -> part.length in 1..3 && part.all(Char::isLetter) }
+    return dotted || word.lowercase(locale) in abbreviations
+}
 
 /** What's heard: whether it's listening, the words of the idea being said, and how loud they are. */
 data class Heard(
@@ -280,7 +326,7 @@ class Listening internal constructor(
 
             hearing = false
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-            val ideas = ideasFrom(text)
+            val ideas = ideasFrom(text, listeningLocale(context))
             state.update { it.copy(words = "", level = 0f) }
 
             if (ideas.isNotEmpty()) {

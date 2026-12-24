@@ -263,19 +263,19 @@ private fun CaptureSheet(maps: List<MapSummary>, initialMapId: String?, initialT
     // A draft for a private map stays as private maps lock, but under a lock of its own in the sheet, worked out as it's
     // drawn: never shown, nor added anywhere, until they're unlocked, and never thrown away. What's typed for one while
     // it's locked shows as it's typed, and as the phone turns (`shownLocked`), but not once the sheet comes back after
-    // being away; once covered, it stays covered for its map (`coveredFor`), whatever map is chosen then. Typed for a
-    // private map, the sheet is kept out of Recents and screenshots, as the map is.
+    // being away. The draft keeps which private map it's for (`draftFor`, see [privateDraftFor]), whatever map is chosen
+    // while they're locked, and even once that map is gone: the lock is worked out from it alone. Typed for a private
+    // map, the sheet is kept out of Recents and screenshots, as the map is.
     var shownLocked by rememberSaveable { mutableStateOf(initialText.isNotBlank()) }
-    var coveredFor by rememberSaveable { mutableStateOf<String?>(null) }
+    var draftFor by rememberSaveable { mutableStateOf<String?>(null) }
     fun hidesNow(id: String?): Boolean = id != null && lockedPrivate(id)
     val target = waitingFor ?: mapId
-    val coveredNow = text.text.isNotBlank() && !shownLocked && hidesNow(target)
-    val covered = target?.takeIf { coveredNow } ?: coveredFor?.takeIf(::hidesNow)
+    val targetIsPrivate = target != null && (target == waitingFor || maps.any { it.id == target && it.metadata.isPrivate })
+    val privateFor = privateDraftFor(draftFor, text.text, target, targetIsPrivate, privacy)
+    val covered = privateFor?.takeIf { !shownLocked && privacy.hides(it) }
 
     SideEffect {
-        if (coveredNow) {
-            coveredFor = target
-        }
+        draftFor = privateFor
     }
 
     // Away, but to be made again as the phone turns: what was typed while it was locked shows no more once it's back.
@@ -287,23 +287,54 @@ private fun CaptureSheet(maps: List<MapSummary>, initialMapId: String?, initialT
         }
     }
 
+    // What went wrong adding names its map: it shows only while that map may be named, and goes as it locks. One that's
+    // gone counts as private while they're locked, as nothing says it wasn't.
+    fun namesHidden(id: String): Boolean = maps.firstOrNull { it.id == id }?.let(privacy::hides) ?: privacy.locked
+    val problem = model.problem?.takeIf { model.problemFor?.let(::namesHidden) != true }
+
+    // Unlocked, a private map's draft is aimed at its own map again, or at none once that's gone: never at one chosen over
+    // it while it was locked, perhaps by someone else, where a tap would add it. Only as they unlock (`lockedBefore`
+    // outlasts the phone turning): made again while they're unlocked, the sheet keeps the map chosen, perhaps by a
+    // widget's +, over the draft's own.
+    var lockedBefore by rememberSaveable { mutableStateOf(privacy.locked) }
+
     LaunchedEffect(privacy.locked) {
+        val unlocked = lockedBefore && !privacy.locked
+        lockedBefore = privacy.locked
+
         if (!privacy.locked) {
             shownLocked = false
-            coveredFor = null
+
+            if (unlocked) {
+                privateFor?.let { own ->
+                    mapId = own.takeIf { id -> maps.any { it.id == id } }
+                    waitingFor = null
+                }
+            }
+        } else if (model.problemFor?.let(::namesHidden) == true) {
+            model.forgetProblem()
         }
     }
 
-    PrivateOnScreen(choices.namesPrivateMaps || maps.any { it.id == mapId && it.metadata.isPrivate } || waitingFor != null || covered != null)
+    // Another map chosen, by the person or a widget's +: what went wrong adding to the one before goes.
+    fun choose(id: String?) {
+        if (id != model.problemFor) {
+            model.forgetProblem()
+        }
+    }
+
+    PrivateOnScreen(choices.namesPrivateMaps || maps.any { it.id == mapId && it.metadata.isPrivate } || waitingFor != null || privateFor != null)
 
     // Unlocked, private maps come in: the one ideas went to last, or were going to, when it's one of them.
     LaunchedEffect(ordered) {
         val chosen = mapId
+        // The private map the draft is for went: no other map is chosen in its place, so it never quietly goes to one.
+        val draftsMapGone = privateFor != null && maps.none { it.id == privateFor }
 
         when {
             // A private map chosen that locks goes, and so does what went wrong adding to it, which names it.
             chosen != null && ordered.none { it.id == chosen } && lockedPrivate(chosen) -> {
-                model.problem = null
+                model.forgetProblem()
                 waitingFor = chosen
                 mapId = null
             }
@@ -311,6 +342,7 @@ private fun CaptureSheet(maps: List<MapSummary>, initialMapId: String?, initialT
                 mapId = waitingFor
                 waitingFor = null
             }
+            draftsMapGone && (chosen == null || chosen == privateFor) -> mapId = null
             waitingFor == null && (chosen == null || ordered.none { it.id == chosen }) -> {
                 mapId = initialMapId?.takeIf { id -> ordered.any { it.id == id } } ?: ordered.firstOrNull()?.id
             }
@@ -324,10 +356,12 @@ private fun CaptureSheet(maps: List<MapSummary>, initialMapId: String?, initialT
 
         when {
             lockedPrivate(requested) -> {
+                choose(requested)
                 waitingFor = requested
                 mapId = null
             }
             ordered.any { it.id == requested } -> {
+                choose(requested)
                 mapId = requested
                 waitingFor = null
             }
@@ -393,8 +427,14 @@ private fun CaptureSheet(maps: List<MapSummary>, initialMapId: String?, initialT
                 ordered,
                 map,
                 onChoose = {
+                    choose(it.id)
                     mapId = it.id
                     waitingFor = null
+
+                    // Chosen by the owner, with private maps unlocked: the draft is that map's now.
+                    if (!privacy.locked && !it.metadata.isPrivate) {
+                        draftFor = null
+                    }
                 },
                 onUnlock = if (choices.unlockInList) ({ unlocking.ask() }) else null,
             )
@@ -404,7 +444,7 @@ private fun CaptureSheet(maps: List<MapSummary>, initialMapId: String?, initialT
             } else {
                 // Ideas for a private map, chosen or waited for while it's locked, ask keyboards not to learn from them, as
                 // what's typed into the map does.
-                KeyboardsDontLearn(enabled = map?.metadata?.isPrivate == true || waitingFor != null) {
+                KeyboardsDontLearn(enabled = map?.metadata?.isPrivate == true || waitingFor != null || privateFor != null) {
                     OutlinedTextField(
                         value = text,
                         onValueChange = {
@@ -459,7 +499,7 @@ private fun CaptureSheet(maps: List<MapSummary>, initialMapId: String?, initialT
             }
 
             // Screen readers hear what went wrong as it shows: the ideas are still here.
-            model.problem?.let { reason ->
+            problem?.let { reason ->
                 Text(
                     reason,
                     style = MaterialTheme.typography.bodyMedium,
@@ -491,6 +531,20 @@ private fun CaptureSheet(maps: List<MapSummary>, initialMapId: String?, initialT
             }
         }
     }
+}
+
+/**
+ * The private map a quick capture `draft` is for, kept by the sheet as `recorded`, as it's drawn for `target`: while
+ * that map is locked, it stays the one, whatever map is chosen then, and even once it's gone, so nothing of the draft
+ * shows until they're unlocked. Otherwise it's the target, when that's a private map, and none once the draft is
+ * emptied; it's as it was while the target isn't private. Only the owner, with private maps unlocked, makes the draft
+ * a map's that isn't private, by choosing it (see `CaptureSheet`).
+ */
+internal fun privateDraftFor(recorded: String?, draft: String, target: String?, targetIsPrivate: Boolean, privacy: PrivateView): String? = when {
+    draft.isBlank() -> null
+    recorded != null && privacy.hides(recorded) -> recorded
+    targetIsPrivate -> target
+    else -> recorded
 }
 
 /** How adding ideas to a map went, in the words quick capture says it with. */

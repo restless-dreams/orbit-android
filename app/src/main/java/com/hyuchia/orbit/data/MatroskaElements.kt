@@ -8,7 +8,8 @@ import java.util.zip.CRC32
  * says beyond what it shows and plays becomes a Void element of the same
  * size with nothing in it, so every frame stays where it is: its tags,
  * chapters and attachments (a cover among them), its title, when it was
- * made, the names its files had, its tracks' names, and its index's entries
+ * made, the names its files had, its tracks' names and what they say of
+ * their codec, its name, settings and addresses, and its index's entries
  * for what went. The apps that made and wrote it, which a file must name,
  * are named with nothing. A Void element among the segment's parts, its
  * details and tracks is emptied, and a part with a checksum gets its
@@ -338,7 +339,7 @@ internal object MatroskaElements {
         }
     }
 
-    /** The tracks, without their names, each one's codec setup going as its codec's header would. */
+    /** The tracks, without their names or what they say of their codec, each one's codec setup going as its codec's header would. */
     private fun tracks(bytes: Bytes, tracks: Element): List<Patch> = withParts(bytes, tracks) { entry ->
         when (entry.id) {
             TRACK_ENTRY -> {
@@ -347,7 +348,7 @@ internal object MatroskaElements {
 
                 withParts(bytes, entry) { part ->
                     when (part.id) {
-                        NAME -> voided(part)
+                        in TRACK_SAID -> voided(part)
                         VOID -> emptied(part)
                         CODEC_PRIVATE -> codecSetup(bytes, codec, part)
                         else -> emptyList()
@@ -607,6 +608,13 @@ internal object MatroskaElements {
 
     /** The segment's details that say what can't be told from it: its title, when it was made, and its files' names, and the files before and after it. */
     private val INFO_SAID = setOf(0x7BA9L, 0x4461L, 0x7384L, 0x3C83ABL, 0x3E83BBL)
+
+    /**
+     * What a track says that no player needs: its name, and its codec's
+     * name, settings and addresses, which the encoder or camera may make
+     * anything.
+     */
+    private val TRACK_SAID = setOf(NAME, 0x258688L, 0x3A9697L, 0x3B4040L, 0x26B240L)
 
     /** The apps that made it and wrote it, which a file has to name. */
     private val INFO_NAMED = setOf(0x4D80L, 0x5741L)

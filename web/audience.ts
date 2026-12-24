@@ -80,6 +80,8 @@ let reckoned = { at: 0, since: 0 };
 let lastState: OrbitMediaState | null = null;
 let lastReport: { report: MediaReport; at: number } | null = null;
 const reporters: Array<(report: MediaReport) => void> = [];
+/** The videos in Orbit's viewer that play to the presenter's word on this screen (see `holdPlayback`). */
+const held = new WeakSet<HTMLVideoElement>();
 const watchers: Array<(shown: Shown | null, state: OrbitMediaState | null) => void> = [];
 
 const page = document.body;
@@ -92,6 +94,10 @@ const still = document.querySelector<HTMLElement>('.audience__still')!;
 const stillPicture = document.querySelector<HTMLImageElement>('.audience__still-picture')!;
 const stillTitle = document.querySelector<HTMLElement>('.audience__still-title')!;
 const stillText = document.querySelector<HTMLElement>('.audience__still-text')!;
+
+// The waiting screen, which a shared web page has none of. It only fades out under a map, so it's taken out of what
+// screen readers find too.
+const idle = document.querySelector<HTMLElement>('.audience__idle');
 
 /**
  * Follows a command from the presenter. One that can't be followed (malformed, say, or from a newer app) is
@@ -229,6 +235,7 @@ const show = (command: Extract<AudienceCommand, { type: 'show' }>): void => {
     onMediaState: mediaState,
   });
   page.classList.add('audience--showing');
+  idle?.setAttribute('aria-hidden', 'true');
   destination = focus ?? null;
 
   if (focus) {
@@ -278,6 +285,7 @@ const end = (): void => {
   destination = null;
   mapElement.replaceChildren();
   page.classList.remove('audience--showing');
+  idle?.removeAttribute('aria-hidden');
   progress.style.transform = 'scaleX(0)';
   caption.classList.add('audience__caption--empty');
 };
@@ -305,7 +313,9 @@ const showMedia = (command: Extract<AudienceCommand, { type: 'media' }>): void =
     const autoplay = command.playing || command.kind === 'image';
     const opened = map.openMedia(command.id, { kind: command.kind, autoplay, startAt: command.at > 0 ? command.at : undefined });
 
-    if (!opened) {
+    if (opened) {
+      holdPlayback();
+    } else {
       shown = null;
     }
   }
@@ -321,7 +331,11 @@ const playback = (playing: boolean): void => {
   if (shown.kind === 'image') {
     // A live photo's motion, through once from its start, or back to its picture: a plain picture has none to play.
     if (playing) {
+      holdPlayback();
       map.playMedia();
+      // A motion made only now, as one that didn't play as its picture showed (with reduced motion) is, plays muted too,
+      // where a screen would play it with its sound as where it wouldn't.
+      holdPlayback();
     } else {
       map.pauseMedia();
     }
@@ -359,10 +373,52 @@ const seek = (at: number): void => {
   // from here instead.
   if (lastState?.duration == null) {
     map.openMedia(shown.id, { kind: 'video', autoplay: shown.playing, startAt: at > 0 ? at : undefined });
+    holdPlayback();
     return;
   }
 
   map.seekMedia(at);
+};
+
+/**
+ * Holds the videos Orbit's viewer shows on this screen to the presenter's
+ * word, which the viewer doesn't know: a live photo's motion plays muted,
+ * every time, as it does when its picture shows, and a video plays only
+ * while the presenter's does. Orbit's viewer plays a motion again with its
+ * sound, as for the person holding the phone, and starts a video muted
+ * when a screen refused to start it with its sound, even once the
+ * presenter has paused it, closed it or ended the presentation since.
+ */
+const holdPlayback = (): void => {
+  for (const video of mapElement.querySelectorAll<HTMLVideoElement>('video.orbit-viewer__motion, video.orbit-viewer__video')) {
+    if (held.has(video)) {
+      continue;
+    }
+
+    held.add(video);
+    const play = video.play.bind(video);
+    const motion = video.classList.contains('orbit-viewer__motion');
+
+    // A motion made only now, by a replay, already plays with its sound, where a screen lets it: it goes muted now. One
+    // a screen refused its sound is still paused: Orbit plays it again muted, as here, and its refusal would put back
+    // the picture over one this page played.
+    if (motion && !video.paused) {
+      video.muted = true;
+    }
+
+    video.play = (): Promise<void> => {
+      if (motion) {
+        video.muted = true;
+        return play();
+      }
+
+      if (shown?.kind !== 'video' || !shown.playing) {
+        return Promise.resolve();
+      }
+
+      return play();
+    };
+  }
 };
 
 const closeMedia = (): void => {

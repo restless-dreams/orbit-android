@@ -51,6 +51,16 @@ class WidgetJourneys {
         start()
         Orbit.home()
 
+        // On a screen with room for a map beside the list, a fresh Orbit opens its pinned map there, which Back would
+        // close before the search below: it's closed first, with its own Back, as people put a map away. The list's
+        // search field spans the list, so it ends before the middle of the screen when the list has a map beside it.
+        val search = shows(By.clazz("android.widget.EditText").hasChild(By.desc("Search your maps")).pkg(ORBIT), "Home's search field")
+
+        if (search.visibleBounds.right < device.displayWidth / 2) {
+            described("Back to your maps").click()
+            label("Pick a map to fly through it here")
+        }
+
         // Two more maps, which a new widget shows only when it's given one: the welcome map is pinned, and a widget
         // without a map shows the pinned one.
         described("More options for $WELCOME_CARD").click()

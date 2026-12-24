@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +70,7 @@ import com.hyuchia.orbit.voice.Hearing
 import com.hyuchia.orbit.voice.Listening
 import com.hyuchia.orbit.voice.hearing
 import com.hyuchia.orbit.voice.ideasFrom
+import com.hyuchia.orbit.voice.listeningLocale
 import com.hyuchia.orbit.voice.listeningScreen
 import kotlinx.coroutines.flow.Flow
 
@@ -192,11 +194,8 @@ fun rememberTalk(model: MapViewModel, onMessage: (String, String?, (() -> Unit)?
         lateinit var created: Talk
         val listening = Listening(
             context.applicationContext,
-            onIdeas = { ideas ->
-                if (model.addSpoken(ideas)) {
-                    created.count += ideas.size
-                }
-            },
+            // The talk counts the ideas that joined the map, once their change is made.
+            onIdeas = { ideas -> model.addSpoken(ideas) { joined -> created.count += joined } },
             onFinished = { problem -> created.finished(problem) },
         )
         Talk(listening).also { created = it }
@@ -233,15 +232,14 @@ fun rememberTalk(model: MapViewModel, onMessage: (String, String?, (() -> Unit)?
         }
     }
 
+    // The orbit the listening screen's ideas join: the one in focus as it opened, kept should Android make Orbit again
+    // while the screen is up, when what it heard comes back to a new view model (see MapViewModel.heardOnScreen).
+    var screenInto by rememberSaveable { mutableStateOf<String?>(null) }
+
     val screen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val said = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        val ideas = said?.let { ideasFrom(it) }.orEmpty()
-
-        if (ideas.isNotEmpty()) {
-            model.addSpoken(ideas)
-        }
-
-        model.stopTalking()
+        model.heardOnScreen(said?.let { ideasFrom(it, listeningLocale(context)) }.orEmpty(), screenInto)
+        screenInto = null
     }
 
     talk.begin = {
@@ -256,6 +254,7 @@ fun rememberTalk(model: MapViewModel, onMessage: (String, String?, (() -> Unit)?
             }
             Hearing.Screen -> {
                 if (model.startTalking()) {
+                    screenInto = model.talkingInto()
                     screen.launch(listeningScreen(context))
                 }
 

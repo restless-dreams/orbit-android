@@ -7,11 +7,16 @@ A map holds someone's thinking, so Orbit never loses one, or any part of one:
 - **The last edit stays as a map closes.**
   Leaving a map, with Back or its arrow, a tablet's close or another map opened beside the list, keeps what was being typed on it, in its fields and in Edit as text, YAML included, and a save still being written lands before the last one, so the last idea or word typed is the map's, even with an earlier version, one a newer Orbit made, on show.
   Opened again at once, before that's written, the map shows it as soon as it is, and the next edit lands on it.
+  Load again, after the map's page stopped, draws the map with its last edits, even one still being written.
   The version kept before it says why, as any save's would: the visit's first edit, a big change, the text edited by hand.
 - **Nothing empties a map by mistake.**
   Text with no ideas in it, markdown or YAML (a YAML map whose nodes are all empty, say), never replaces a map that has some, and a save made before the map changed elsewhere (another device, the folder, ideas caught on the go) never writes over that change, even one the map's page made just before the change reached it (each save says which text it was made on), nor one waiting behind a slow write, in whatever order they come: it goes into the history instead, as the map closes too, and Undo brings it back, or, for that last one, a message with the way to the history.
   A map that changes elsewhere as it opens is drawn as that change left it.
   An idea being typed on the map as a change from elsewhere arrives, a new one or one renamed, goes on being typed into the change when the change leaves it where it was; when the change moves it or takes it away, or is a version a newer Orbit made or one Orbit can't read all of, what was typed goes into the map's history, with a message, never lost as its field closes.
+  Orbit only says a save is in the history once the history has it: when the storage that keeps it is full or gone, the save stays on the map's screen, which says it isn't saved yet, and is tried again until the history takes it, as the map closes too.
+  The note says when only such an earlier version waits, the map itself saved, and when a newer Orbit keeps the storage rather than it being full; deleting the map takes what waits into the history it takes to the trash.
+  Once the storage is Orbit's own again, an open map can be edited again at once, and what waited is saved; a map closed meanwhile keeps trying its last edit for a while, as with a full storage.
+  The map on screen as a version is restored goes into the history the same way, and waits on the screen until the history takes it.
   Undo or Redo pressed as an idea is typed keeps the typing first, as a change of its own: Undo takes it back, and Redo brings it again.
 - **Maps Orbit can't fully read are only shown.**
   When Orbit can't read part of a map's text, or a newer version of Orbit made it, the map opens read-only with a note saying why, and its file stays exactly as it is until the text is fixed or Orbit is updated.
@@ -20,10 +25,12 @@ A map holds someone's thinking, so Orbit never loses one, or any part of one:
 - **Versions at the right moments:** as each visit to a map begins, every ten minutes of editing, and before big changes: an idea removed with the ones under it, a version brought back, the text edited by hand, a version from elsewhere arriving.
   A newest version that can't be read doesn't stop the next one from being kept.
   A file that comes in as a new map (an import, a share, a new file in the folder) is kept as it came, for good, before Orbit ever writes it, OPML and FreeMind files included; an XMind workbook, a zip that can hold several maps, isn't.
+  Which a file is goes by what it holds, not its name: an OPML outline named `.xmind` is kept as it came, and a workbook named `.opml` isn't.
+  An outline is no bigger than a map's text may be (8 MB), whatever its name says, so none comes in that a zip of every map couldn't bring back.
   A newer version of a map that arrives later (from the folder, another device or a file) becomes the map, with the map as it was kept in its history first, and both are thinned out as they age, like any version.
 - **A trash:** deleted maps wait 30 days in Settings, Trash, history and all, to be restored or deleted for good (the buttons beside each map where the window has room for them in the font's size, else under it, Restore on a line of its own where both don't fit), a map whose file Orbit can't read among them, listed by its name on the phone.
   A map deleted while it's open becomes read-only, with a way to restore it.
-  What was being typed on it as it went is in its history, which comes back with it, and a message says so.
+  What was being typed on it as it went, on the map or in Edit as text, markdown or YAML still converting, is in its history, which comes back with it, and a message says so.
   A clock that's wrong never takes one early: a map goes for good only once it's been seen past its 30 days at two launches a day apart, and never while the clock disagrees with the network's time; one deleted with the clock ahead, or behind Orbit's install, gets its 30 days again from when that's seen.
   One the folder sent there waits for its note to be read, and so does one whose details can't be read, which may say so.
   Deleting for good, one map or the whole trash, says a map went only once it has, its details and history included: one whose files don't all delete, on storage that fails, stays in the trash, its text the last to go, private if it was, and the trash says it couldn't delete it.
@@ -56,10 +63,14 @@ A map holds someone's thinking, so Orbit never loses one, or any part of one:
   A setting a newer version chose stays as it was while an older one changes others, a value it can't read reading as the default; and a backup comes back onto any version, an older one too.
 - **Every map in one zip:**
   Export all maps writes every map, private ones too, with its details, pictures, videos, sounds, files and versions, or no zip at all.
+  While a private map is locked as the file comes back from the save screen, or while private maps hide, it asks for the screen lock first, even when Android stopped Orbit while the file was chosen; cancelled, nothing is written, and the empty file the save screen made goes.
+  Choosing the folder maps are kept in asks the same way, once the folder is chosen, and again when they lock while it asks about the folder's files.
   It looks first that every map's files can be read, before the file chosen for the zip is opened, so a backup it would write over is left as it was when one can't, and it says which map (a private one by its cover, and none while private maps hide).
   Each map goes as it was at one moment, its files opened as its text is read, so one deleted, edited or with versions thinned out while the zip is written goes whole, as it was; in a map with more than 256 files, one of the rest that's gone by its turn stops it, rather than be left out.
-  Whatever stops it once it's writing, what it had written goes, or is left empty where the app that keeps it won't delete it, and what's there never reads as a whole zip.
-  A file chosen to write over that can't be opened is left as it was too.
+  The file chosen ends holding exactly the new zip, or exactly what it held before: an earlier backup it writes over is copied aside first, and whatever stops the zip once it's writing puts it back.
+  A new file that stops partway goes, the next time Orbit starts when Orbit itself stopped, or is left empty where the app that keeps it won't delete it, and so does an earlier backup that can't be put back, which it says: what's there never reads as a whole zip.
+  That earlier backup is kept on the phone, as it is when Orbit stops partway through the zip, and offered to save somewhere or let go; when there are private maps, in the trash too, only while they're unlocked, as it may hold them.
+  A file chosen to write over that can't be opened is left as it was too, and so is one there's no room on the phone to copy aside, which it says.
   Import maps leaves a map that's here already as it is, filling in what it's missing: the one with its identity, or, for one given an identity apart, as two phones' welcome maps are, one with the same text; never one that's another of the zip's maps, or that came in from it.
   A private map's files and versions never go into a map that isn't private: into the one with its identity, open here, only the files its text points at come, which it shows anyway, and its versions stay in the zip, as Import maps says.
   What Export all and Import maps say counts private maps as they are when Settings says it, which can be well after it began: once they've locked and hide, neither counts them among the maps exported, here already, or that files came into.
@@ -81,6 +92,8 @@ A map holds someone's thinking, so Orbit never loses one, or any part of one:
   A map already there takes the pictures, videos, sounds and versions it's missing from the zip, as after a cloud backup that left them out, and keeps the ones it has; why each version was kept comes as the zip says it, what a newer version wrote of it too.
   Details a version couldn't read, kept aside beside a map's, go out and come back with it, and so do a zip's own that this version can't read.
   Either shows on its row while it runs, goes on if Settings closes, and says how it went when it's done, or when Settings opens again; a backup that couldn't be written whole is taken away rather than kept half-done.
+  How it went is said until it has had its time on screen, or is put away: closing Settings or leaving Orbit as it comes says it again once Settings is back.
+  A problem is kept until it's said, even when Android stops Orbit first: Settings says it after the next start, in words that name no private map; that one went well is said only while Orbit keeps running.
   Uninstalling offers to keep the maps.
 
 ## What's next

@@ -330,7 +330,7 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
     fun restore(item: TrashedMap): Deferred<Boolean> = viewModelScope.async { maps.restore(item) != null }
 
     fun sort(order: SortOrder) {
-        viewModelScope.launch { container.settings.update { it.copy(sortOrder = order) } }
+        container.settings.choose { it.copy(sortOrder = order) }
     }
 }
 
@@ -427,8 +427,13 @@ internal fun homeState(
     )
 }
 
-/** Maps with every word in their title, text or tags; title matches first. */
+/**
+ * Maps with every word in their title, text or tags; those with every word in their title first, then the others,
+ * each in the order they're shown: a map found by its tags alone is no title match, though no line of it shows.
+ */
 private fun search(maps: List<MapSummary>, words: List<String>): List<SearchHit> {
+    val inTitles = mutableSetOf<String>()
+
     val hits = maps.mapNotNull { map ->
         val title = foldCase(map.title)
         val text = foldCase(map.searchText)
@@ -440,6 +445,7 @@ private fun search(maps: List<MapSummary>, words: List<String>): List<SearchHit>
         }
 
         val snippet = if (inTitle) {
+            inTitles += map.id
             null
         } else {
             map.searchText.lineSequence().firstOrNull { line -> words.any { it in foldCase(line) } }
@@ -448,5 +454,5 @@ private fun search(maps: List<MapSummary>, words: List<String>): List<SearchHit>
         SearchHit(map, snippet)
     }
 
-    return hits.sortedByDescending { it.snippet == null }
+    return hits.sortedByDescending { it.map.id in inTitles }
 }

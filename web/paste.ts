@@ -41,7 +41,6 @@ const CHECKBOX = /^\[[ xX/]\]\s+/;
 /** An address on its own, one markdown can make a link of: no spaces, parentheses, quotes or brackets. */
 const ADDRESS = /^https?:\/\/[^\s()<>"'\\[\]]+$/i;
 
-const HEADING = /^#{1,6}\s/;
 const TAB_WIDTH = 4;
 
 /** A line under a heading's text that makes it one (a setext heading), as Orbit reads it: `===` for a top heading, `---` for one under it. */
@@ -131,7 +130,7 @@ const isDocument = (lines: string[]): boolean => {
   }
 
   const first = lines[start];
-  return first === '---' || HEADING.test(first) || (underlinedAt(lines, start) && moreMarkdown(lines, start + 2));
+  return first === '---' || HASH_HEADING.test(first) || (underlinedAt(lines, start) && moreMarkdown(lines, start + 2));
 };
 
 /**

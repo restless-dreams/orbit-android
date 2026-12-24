@@ -4,9 +4,13 @@ import android.content.res.Resources
 import android.os.SystemClock
 import androidx.annotation.PluralsRes
 import androidx.annotation.StringRes
+import com.hyuchia.orbit.data.MapLink
 import com.hyuchia.orbit.data.MapVersion
 import com.hyuchia.orbit.media.GalleryItem
 import com.hyuchia.orbit.page.Diagnostic
+import com.hyuchia.orbit.page.FoundFragment
+import com.hyuchia.orbit.page.FoundIdea
+import com.hyuchia.orbit.page.IdeaPlace
 import com.hyuchia.orbit.page.MapNode
 import com.hyuchia.orbit.page.MapState
 import com.hyuchia.orbit.page.ViewMode
@@ -32,6 +36,12 @@ sealed interface Panel {
     data object Style : Panel
     data object Export : Panel
     data object History : Panel
+
+    /**
+     * The assistant, on this map: `subject`, the idea "Ask the assistant"
+     * opened it about, which its field shows as the conversation's subject.
+     */
+    data class Assistant(val subject: String? = null) : Panel
 }
 
 /**
@@ -100,6 +110,9 @@ data class Presentation(
     val current: String get() = order[index]
     val next: String? get() = order.getOrNull(index + 1)
 
+    /** The step on screen for good: its idea, and which visit to it this is, as the path's other steps come and go. */
+    val visit: StepVisit get() = StepVisit(current, (0 until index).count { order[it] == current })
+
     /** Seconds spent on the idea on screen, at `now` ([SystemClock.elapsedRealtime]). */
     fun onStep(now: Long): Int = ((now - stepStartedAt) / 1_000).toInt()
 
@@ -120,6 +133,32 @@ data class Presentation(
         val plannedNow = plannedBefore + minOf(onStep(now), planned[index] ?: 0)
         return ((now - startedAt) / 1_000).toInt() - plannedNow
     }
+}
+
+/** A step of a presentation's path for good: its idea, and which of the path's visits to it it is, 0 for the first. */
+data class StepVisit(val idea: String, val visit: Int)
+
+/** Each step of the path `order` as a [StepVisit], in its order. */
+internal fun visits(order: List<String>): List<StepVisit> {
+    val counted = HashMap<String, Int>()
+
+    return order.map { idea ->
+        val visit = counted.getOrDefault(idea, 0)
+        counted[idea] = visit + 1
+        StepVisit(idea, visit)
+    }
+}
+
+/**
+ * Where the step at `index` of the path `before` is on the path `after`:
+ * the same visit to the same idea, else, that one gone, the first of the
+ * steps after it that's still there, else the last step.
+ */
+internal fun followedStep(index: Int, before: List<String>, after: List<String>): Int {
+    val now = visits(after)
+    val then = visits(before)
+
+    return (index.coerceAtLeast(0) until then.size).firstNotNullOfOrNull { step -> now.indexOf(then[step]).takeIf { it >= 0 } } ?: after.lastIndex.coerceAtLeast(0)
 }
 
 /**
@@ -166,9 +205,13 @@ data class Rehearsal(val steps: List<Step>) {
         (if (readWhole) earlier.filterKeys { it in ideas } else earlier) + seconds
 
     companion object {
-        /** The rehearsal of the path `order`, from the milliseconds spent on its steps, by place; steps it never came to are left out. */
-        fun of(order: List<String>, milliseconds: Map<Int, Long>): Rehearsal =
-            Rehearsal(order.indices.filter { it in milliseconds }.map { place -> Step(order[place], ((milliseconds.getValue(place) + 500) / 1_000).toInt()) })
+        /**
+         * The rehearsal of the path `order`, from the milliseconds spent on its
+         * steps, by idea and visit; steps it never came to, and ideas the path
+         * has no more, are left out.
+         */
+        fun of(order: List<String>, milliseconds: Map<StepVisit, Long>): Rehearsal =
+            Rehearsal(visits(order).filter { it in milliseconds }.map { step -> Step(step.idea, ((milliseconds.getValue(step) + 500) / 1_000).toInt()) })
     }
 }
 
@@ -286,8 +329,19 @@ data class MapUi(
     /** Why the map can only be looked at, when it can't be changed. */
     val readOnly: ReadOnly? = null,
 
+    /**
+     * Whether an earlier version can be made the map again: not over a map a
+     * newer Orbit made, which may hold what this version doesn't know, nor
+     * while a newer Orbit keeps the storage, which hides whether it made the
+     * map too. One Orbit can't read all of can be, which is how it gets fixed.
+     */
+    val restoresVersions: Boolean = true,
+
     /** The map's latest changes couldn't be written (the device's storage is full, say): they're kept here, and saved once they can be. */
     val unsaved: Boolean = false,
+
+    /** What's [unsaved] is only texts set aside, made before the map changed elsewhere, that its history couldn't take: the map's newest text is written. */
+    val unsavedAsides: Boolean = false,
 
     /** Answers given in study mode couldn't be written, and why: they're kept while Orbit runs, and tried again until they are. */
     val answersUnsaved: AnswersUnsaved? = null,
@@ -327,6 +381,15 @@ data class MapUi(
 
     /** Sketching on an idea's planet, from asking until the map is back as it was (sketch/). */
     val sketch: SketchUi? = null,
+
+    /** The idea a link's fragment named as the map opened, as the page found it (none: the map has no idea the link names). */
+    val fragment: FoundFragment? = null,
+
+    /** The idea the map opened at by its place, as the page found it there by its name (none: it isn't there any more). */
+    val placed: FoundIdea? = null,
+
+    /** Whether "Linked from" is open: the ideas on other maps that link here. */
+    val linkedFrom: Boolean = false,
 ) {
     /** Whether a picture or video is full screen on this phone. */
     val fullScreen: Boolean get() = viewing != null || playing != null
@@ -348,6 +411,21 @@ data class MapUi(
      */
     val takesEdits: Boolean get() = !pathMaking && presentation == null && study == null && readOnly == null && !showingVersion && sketch == null
 
+    /**
+     * Why the assistant's changes are kept from the map now, in words for the
+     * AI, beyond what the page knows itself (a map that can only be looked
+     * at, an earlier version on show, a map presented): null when nothing
+     * here keeps them out.
+     */
+    val keptFromChanges: String? get() = when {
+        pathMaking -> "the person is choosing the ideas to present it by"
+        presentation != null -> "the person is presenting it"
+        study != null -> "the person is studying it"
+        sketch != null -> "the person is sketching on one of its ideas"
+        source != null -> "the person is editing its text by hand"
+        else -> null
+    }
+
     /** Whether a planet is up close to sketch on, the map's own bars and buttons stepping aside for the sketch's. */
     val sketching: Boolean get() = sketch != null && sketch.phase != SketchPhase.Reading && sketch.phase != SketchPhase.Asking
 
@@ -364,6 +442,9 @@ data class MapUi(
 
     /** Whether any idea has a sound. */
     val hasSounds: Boolean by lazy { map?.nodes?.any { it.audio != null } == true }
+
+    /** Whether any idea links to another map. */
+    val hasMapLinks: Boolean by lazy { map?.nodes?.any { MapLink.isMapLink(it.link) } == true }
 
     val path: List<MapNode> by lazy { map?.path?.mapNotNull { nodes[it] }.orEmpty() }
     val sun: MapNode? get() = path.lastOrNull()
@@ -424,14 +505,38 @@ sealed interface MapEvent {
     /** A goal just got where it was going. */
     data object GoalReached : MapEvent
 
-    /** A message; with `undo`, it offers to undo the last change, or to run `onUndo` instead when there is one. */
-    data class Snackbar(val message: ShownText, val undo: Boolean = false, val onUndo: (() -> Unit)? = null) : MapEvent
+    /**
+     * A message; with `undo`, it offers to undo the last change, or to run
+     * `onUndo` instead when there is one. A `private` one names a private
+     * map, unlocked: Recents gets no picture of it, and it goes as they lock.
+     */
+    data class Snackbar(
+        val message: ShownText,
+        val undo: Boolean = false,
+        val onUndo: (() -> Unit)? = null,
+        val private: Boolean = false,
+
+        /** Another action, before Undo: Open, for a map just made. */
+        val other: ShownText? = null,
+
+        val onOther: (() -> Unit)? = null,
+    ) : MapEvent
 
     /** An edit went into the history rather than over a change from elsewhere: said, with the way to the history. */
     data object KeptInHistory : MapEvent
 
     data class Open(val url: String) : MapEvent
     data object Deleted : MapEvent
+
+    /**
+     * A link between maps followed from idea `idea`: map `map` opens in this
+     * one's place, at the idea `fragment` names; or, for a link from it to this
+     * one followed back, at its idea by its place and name (`at`).
+     */
+    data class Follow(val map: String, val fragment: String?, val idea: String?, val at: IdeaPlace? = null) : MapEvent
+
+    /** A message with something to do about it, such as Restore for a map a link goes to in the trash; `private` as a [Snackbar]'s. */
+    data class Offer(val message: ShownText, val action: ShownText, val private: Boolean = false, val onAction: () -> Unit) : MapEvent
 
     /** The presentation stopped as private maps locked, and they're unlocked now: presenting again is offered. */
     data object PresentAgain : MapEvent

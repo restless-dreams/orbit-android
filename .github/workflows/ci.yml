@@ -49,7 +49,8 @@ jobs:
   release:
     # Both minified release builds, with Google Play's bundle: R8 errors and release-only lint errors fail here.
     # A job of its own, beside app's checks: in one Gradle run with them, its Kotlin compiler ran out of memory.
-    # Without the upload key, the builds are left unsigned. The smoke job runs both, and the oldest job the libre one.
+    # Without the upload key, the builds are left unsigned. The smoke job runs both, and the tablet and oldest jobs the
+    # libre one.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -64,6 +65,9 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew assembleLibreRelease assemblePlayRelease bundlePlayRelease
+      # Their code, for long string constants Android 15's runtime can lose (scripts/long-strings.py), once, before any
+      # emulator starts: a race no run on a device is sure to lose.
+      - run: python3 scripts/long-strings.py app/build/outputs/apk/*/release/*.apk
       - uses: actions/upload-artifact@v4
         with:
           name: libre-release
@@ -86,11 +90,12 @@ jobs:
     # The minified builds, run as a phone runs them (scripts/smoke-test.sh), on one emulator with Google Play services:
     # each installed, started cold, the welcome map opened until its page draws, started cold again, and the journeys
     # (journeys/): an idea added, edited, found and there after a restart, a panel open as the phone turns, files and
-    # text from another app, Quick Settings, and a map's and a private map's screens brought back after Android stopped
-    # Orbit. R8 can break a library at run time while every other check passes (AGENTS.md, "Test the release build"),
-    # and the play build starts Google Cast where Play services are. Then the device tests on the debug build
-    # (scripts/device-tests.sh): a map on the device's own WebView, edited and saved, a page that doesn't load, a page
-    # whose process dies, a job that never ends, and process death. Nothing in the crash log, each time.
+    # text from another app, Quick Settings, a map's and a private map's screens brought back after Android stopped
+    # Orbit, and a study session's answer kept as the session went with Orbit's process. R8 can break a library at run
+    # time while every other check passes (AGENTS.md, "Test the release build"), and the play build starts Google Cast
+    # where Play services are. Then the device tests on the debug build (scripts/device-tests.sh): a map on the device's
+    # own WebView, edited and saved, a page that doesn't load, a page whose process dies, a job that never ends, a map
+    # studied, the assistant against a fake AI, and process death. Nothing in the crash log, each time.
     needs: [app, release]
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -141,14 +146,89 @@ jobs:
           name: smoke
           path: smoke
 
+  harness:
+    # Whether a pull request changes what the tablet job checks the harness of: the device tests, the journeys, the
+    # scripts that run them, or this workflow.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.paths.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: paths
+        run: |
+          if git diff --name-only "origin/$GITHUB_BASE_REF...HEAD" |
+              grep -qE '^(app/src/androidTest/|journeys/|scripts/(smoke-test|device-tests|with-emulator)\.sh$|\.github/workflows/ci\.yml$)'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  tablet:
+    # A tablet (Pixel Tablet's screen, Android 15 with Google Play services), as the smoke job runs a phone: the minified
+    # libre build's smoke test and the journeys, then the device tests on the debug build. Panels open beside the map
+    # there, the list of maps stays beside the open one, and the map's pane animates in a lookahead pass a phone never
+    # has (AGENTS.md, "Phones and tablets, both ways up"). On main, after every merge; a pull request runs it only when
+    # it changes what it checks the harness of (the harness job says).
+    needs: [app, release, harness]
+    if: ${{ !cancelled() && needs.app.result == 'success' && needs.release.result == 'success' && (github.event_name == 'push' || needs.harness.outputs.changed == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: libre-release
+          path: release/libre
+      - uses: actions/download-artifact@v4
+        with:
+          name: device-tests
+          path: device-tests
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          {
+            echo "LIBRE=$(ls release/libre/*.apk)"
+            echo "DEBUG=$(find device-tests -name app-libre-debug.apk)"
+            echo "TESTS=$(find device-tests -name app-libre-debug-androidTest.apk)"
+            echo "JOURNEYS=$(find device-tests -name journeys-debug.apk)"
+          } >> "$GITHUB_ENV"
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_tablet
+          disable-animations: true
+          script: |
+            scripts/smoke-test.sh "$LIBRE" tablet/libre "$JOURNEYS"
+            scripts/device-tests.sh "$DEBUG" "$TESTS" "$JOURNEYS" tablet/device
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tablet
+          path: tablet
+
   oldest:
     # Android 10 (API 29), the oldest Orbit supports, with the minified libre build: first with the WebView its image
     # came with, Chromium 74, too old to draw maps, where Orbit has to say so instead; then with Chromium 101, the
     # closest above Orbit's minimum (99) that Android's open-source project shipped for it, installed as an update of the
-    # device's own (scripts/aosp-webview.sh): the smoke test and the journeys.
+    # device's own (scripts/aosp-webview.sh): the smoke test and the journeys, then the device tests on the debug build,
+    # with the same WebView. Chromium 99 itself never shipped for Android 10 in a form an emulator can install. The map's
+    # search test is left out there: on Android 10 the keyboard doesn't come up as the search's sheet opens, as that test
+    # waits for.
     needs: [app, release]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -179,6 +259,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           {
             echo "LIBRE=$(ls release/libre/*.apk)"
+            echo "DEBUG=$(find device-tests -name app-libre-debug.apk)"
+            echo "TESTS=$(find device-tests -name app-libre-debug-androidTest.apk)"
             echo "JOURNEYS=$(find device-tests -name journeys-debug.apk)"
           } >> "$GITHUB_ENV"
       - uses: reactivecircus/android-emulator-runner@v2
@@ -191,6 +273,7 @@ jobs:
           script: |
             scripts/smoke-test.sh "$LIBRE" oldest/stock-webview
             SMOKE_WEBVIEW=.aosp-webview/webview.apk scripts/smoke-test.sh "$LIBRE" oldest/chromium-101 "$JOURNEYS"
+            DEVICE_TESTS_LEAVE_OUT=com.hyuchia.orbit.map.MapSearchTest scripts/device-tests.sh "$DEBUG" "$TESTS" "$JOURNEYS" oldest/device
       - uses: actions/upload-artifact@v4
         if: always()
         with:

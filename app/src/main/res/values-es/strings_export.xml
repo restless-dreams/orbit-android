@@ -52,6 +52,17 @@
     <string name="export_could_not_make">Orbit no pudo crear este archivo. Vuelve a intentarlo en un momento.</string>
     <string name="export_no_room">Orbit no pudo crear este archivo. ¿Está lleno el almacenamiento de este dispositivo?</string>
     <string name="export_could_not_save">Orbit no pudo guardar este archivo ahí. Prueba en otro lugar.</string>
+    <string name="export_could_not_keep">Orbit no pudo guardar una copia del archivo que ya está ahí mientras lo reemplaza, así que lo dejó como estaba. Guárdalo como un archivo nuevo o libera espacio en este dispositivo.</string>
+    <string name="export_could_not_put_back">Orbit no pudo guardar este archivo ahí ni restaurar el archivo que iba a reemplazar. Orbit guardó ese archivo en este dispositivo para que lo guardes en otro lugar.</string>
+    <string name="export_could_not_put_back_or_keep">Orbit no pudo guardar este archivo ahí ni restaurar el archivo que iba a reemplazar. Prueba en otro lugar.</string>
+    <string name="export_locked_before_saving">Los mapas privados se bloquearon antes de guardar este archivo, así que Orbit no lo guardó. Desbloquéalos y vuelve a guardarlo.</string>
+    <string name="export_saved">Orbit guardó el archivo.</string>
+    <string name="export_kept_title">Orbit conservó un archivo que no pudo restaurar</string>
+    <string name="export_kept_text">No se pudo guardar sobre “%1$s” y Orbit no pudo restaurar lo que tenía antes, así que lo conservó en este dispositivo. Guárdalo en algún lugar o descártalo.</string>
+    <string name="export_kept_text_unnamed">No se pudo guardar sobre un archivo y Orbit no pudo restaurar lo que tenía antes, así que lo conservó en este dispositivo. Guárdalo en algún lugar o descártalo.</string>
+    <string name="export_kept_save">Guardarlo</string>
+    <string name="export_kept_let_go">Descartarlo</string>
+    <string name="export_kept_file_name">Archivo de Orbit</string>
     <string name="export_too_much_to_copy">Esto es demasiado para copiarlo de una vez. Compártelo o guárdalo.</string>
     <string name="export_newer_map_not_written">Una versión más reciente de Orbit hizo este mapa, así que esta no puede escribirlo así. Actualiza Orbit o expórtalo como markdown.</string>
     <string name="export_unreadable_map_not_written">Orbit no pudo leer todo este mapa, así que no puede escribirlo así. Corrige el texto o expórtalo como markdown.</string>

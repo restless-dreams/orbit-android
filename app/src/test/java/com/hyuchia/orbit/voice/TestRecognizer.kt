@@ -38,6 +38,11 @@ internal class TestRecognizer(private val listener: RecognitionListener) : Recog
         listener.onResults(Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(words)) })
     }
 
+    /** It's hearing `words`, still being said, as a speech service tells them before the pause that ends them. */
+    fun hears(words: String) {
+        listener.onPartialResults(Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(words)) })
+    }
+
     /** It heard nothing, or gave up, as `error` says. */
     fun fails(error: Int) {
         listener.onError(error)

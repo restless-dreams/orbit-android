@@ -7,8 +7,11 @@ import android.content.Context
 import android.content.Intent
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
+import com.hyuchia.orbit.Logs
+import com.hyuchia.orbit.OrbitApplication
 import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.MapSummary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** The map a widget put on the home screen from a map's menu shows. */
@@ -54,12 +57,57 @@ class WidgetPinnedReceiver : BroadcastReceiver() {
 
         context.container.applicationScope.launch {
             try {
-                val glanceId = GlanceAppWidgetManager(context).getGlanceIdBy(appWidgetId)
-                updateAppWidgetState(context, glanceId) { it[WidgetMapKey] = mapId }
-                MapWidget().update(context, glanceId)
+                showOnWidget(context, appWidgetId, mapId)
             } finally {
                 pending.finish()
             }
         }
     }
+}
+
+/** What giving a widget its map came to ([giveWidgetItsMap]). */
+internal enum class WidgetGiven {
+    /** It shows the map. */
+    Shown,
+
+    /** It keeps the map, but couldn't be drawn with it yet: it's drawn again, as the widgets are after a drawing that failed. */
+    Kept,
+
+    /** It couldn't keep the map, as when the device's storage is full: it shows what it did, never a private map it wasn't given. */
+    NotKept,
+}
+
+/**
+ * Gives a widget its map with `keep`, then draws it with `draw`: as its
+ * settings do once a map is chosen, and as one put on the home screen from
+ * a map's menu is told. A step that fails is logged, never thrown, as the
+ * widgets' other drawings are ([updateMapWidgets]): it's what this says.
+ */
+internal suspend fun giveWidgetItsMap(keep: suspend () -> Unit, draw: suspend () -> Unit): WidgetGiven {
+    try {
+        keep()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failed: Exception) {
+        Logs.warn("Widgets", "Couldn't keep the map a widget shows", failed)
+        return WidgetGiven.NotKept
+    }
+
+    return if (updateMapWidgets(draw)) WidgetGiven.Shown else WidgetGiven.Kept
+}
+
+/** Gives the widget `appWidgetId` map `mapId` to show ([giveWidgetItsMap]); one that couldn't be drawn with it is drawn again until it is. */
+internal suspend fun showOnWidget(context: Context, appWidgetId: Int, mapId: String): WidgetGiven {
+    val widgets = GlanceAppWidgetManager(context)
+
+    val given = giveWidgetItsMap(
+        keep = { updateAppWidgetState(context, widgets.getGlanceIdBy(appWidgetId)) { it[WidgetMapKey] = mapId } },
+        draw = { MapWidget().update(context, widgets.getGlanceIdBy(appWidgetId)) },
+    )
+
+    if (given == WidgetGiven.Kept) {
+        (context.applicationContext as OrbitApplication).redrawWidgets()
+    }
+
+    return given
 }

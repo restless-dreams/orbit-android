@@ -24,6 +24,7 @@ import com.hyuchia.orbit.data.AppSettings
 import com.hyuchia.orbit.data.importable
 import com.hyuchia.orbit.page.MapPrinter
 import com.hyuchia.orbit.privacy.keepPrivateMapsOutOfRecents
+import com.hyuchia.orbit.reminders.EXTRA_IDEA_ANCHOR
 import com.hyuchia.orbit.reminders.EXTRA_IDEA_DUE
 import com.hyuchia.orbit.reminders.EXTRA_IDEA_NAME
 import com.hyuchia.orbit.reminders.EXTRA_IDEA_OCCURRENCE
@@ -67,7 +68,9 @@ class MainActivity : ComponentActivity() {
         splash.setKeepOnScreenCondition { app.maps.maps.value == null || settings.value == null }
         lifecycleScope.launch { app.maps.load() }
 
-        if (savedInstanceState == null) {
+        // Made again with the intent it started with, as from Recents after Android stopped Orbit, it handled that one
+        // then; one it hasn't is handled now, once.
+        if (DeliveredIntents.isNew(intent, savedInstanceState)) {
             handle(intent)
         }
 
@@ -159,6 +162,11 @@ class MainActivity : ComponentActivity() {
         data += shortcuts.forSystem()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        DeliveredIntents.handled(intent, outState)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)
@@ -220,7 +228,7 @@ private fun requestOf(context: Context, intent: Intent?): AppRequest? = when (in
         // A reminder's idea, which only Orbit's own intents carry.
         val idea = intent.getStringExtra(EXTRA_IDEA_DUE)?.takeIf { ownMark }?.let { due ->
             val path = intent.getIntArrayExtra(EXTRA_IDEA_PATH)?.toList().orEmpty()
-            IdeaToShow(id, intent.getStringExtra(EXTRA_IDEA_NAME).orEmpty(), due, path, occurrence = intent.getIntExtra(EXTRA_IDEA_OCCURRENCE, 0))
+            IdeaToShow(id, intent.getStringExtra(EXTRA_IDEA_NAME).orEmpty(), due, path, occurrence = intent.getIntExtra(EXTRA_IDEA_OCCURRENCE, 0), anchor = intent.getStringExtra(EXTRA_IDEA_ANCHOR))
         }
 
         AppRequest.OpenMap(id, ownMark, idea)

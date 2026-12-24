@@ -163,6 +163,17 @@ class OpenInAnotherAppTest {
     }
 
     @Test
+    fun `a video no app on the phone opens says so, and its copy goes, clean or as it is`() {
+        val (id, video) = mapWith("video-7.mp4", located)
+        // No app takes a video: Android says so as Orbit asks it to open one.
+        shadowOf(activity.application).checkActivities(true)
+
+        assertEquals(Shared.NoApp, runBlocking { openVideoInAnotherApp(activity, id, video) })
+        assertEquals(Shared.NoApp, runBlocking { openVideoAsItIs(activity, id, video, FileStamp.of(video.canonicalFile)!!) })
+        assertEquals(emptyList<File>(), exports())
+    }
+
+    @Test
     fun `a copy there's no room for isn't begun`() {
         val (id, _) = mapWith("video-4.mp4", located)
         var written = false

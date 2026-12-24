@@ -20,4 +20,6 @@
     <string name="widget_show_map">Show %1$s</string>
     <!-- In the widget's list of maps, under widget_no_maps, when there are none yet. -->
     <string name="widget_open_orbit">Open Orbit</string>
+    <!-- Said over the widget's list of maps when the one chosen couldn't be kept for the widget. -->
+    <string name="widget_map_not_kept">Orbit couldn\'t save which map this widget shows. Is this device\'s storage full?</string>
 </resources>

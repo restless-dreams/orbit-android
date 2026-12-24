@@ -125,12 +125,32 @@ internal object SoundTags {
     /**
      * How long the Lyrics3 tag at `at` is, read from its start: as far as
      * the `LYRICSEND` or `LYRICS200` that ends it, at most as long as one
-     * can be. Null when none does before the file ends.
+     * can be. Null when none does before the file ends. It's read a piece
+     * at a time, each twice the one before, so a short tag is read only a
+     * little past its end, however much follows it: thousands of tags in a
+     * row are read about once, not each to the end of the file.
      */
     private fun lyricsLength(bytes: Bytes, at: Long): Long? {
-        val tag = String(bytes.read(at, minOf(bytes.size - at, LYRICS_LONGEST.toLong()).toInt()), Charsets.ISO_8859_1)
-        val end = listOf(tag.indexOf("LYRICSEND"), tag.indexOf("LYRICS200")).filter { it >= 0 }.minOrNull() ?: return null
-        return end + LYRICS_END.toLong()
+        val reach = minOf(bytes.size - at, LYRICS_LONGEST.toLong())
+        var read = 0L
+        var piece = LYRICS_PIECE
+
+        while (read < reach) {
+            // From just before where the last piece ended, so an end it cut in two is read whole in this one.
+            val from = maxOf(0L, read - (LYRICS_END - 1))
+            val until = minOf(reach, read + piece)
+            val text = String(bytes.read(at + from, (until - from).toInt()), Charsets.ISO_8859_1)
+            val end = listOf(text.indexOf("LYRICSEND"), text.indexOf("LYRICS200")).filter { it >= 0 }.minOrNull()
+
+            if (end != null) {
+                return from + end + LYRICS_END
+            }
+
+            read = until
+            piece = minOf(piece * 2, LYRICS_PIECE_MOST)
+        }
+
+        return null
     }
 
     /** Where the zeros from `at` stop, at `end` at the latest: zeros say nothing. */
@@ -196,16 +216,29 @@ internal object SoundTags {
         return start
     }
 
-    /** The first Lyrics3's start, which gives no size: its `LYRICSBEGIN`, at most its 5100 bytes of lyrics before its end. */
+    /**
+     * The first Lyrics3's start, which gives no size: its last `LYRICSBEGIN`,
+     * at most its 5100 bytes of lyrics before its end. It's looked for in
+     * what comes before its end a piece at a time, each twice the one
+     * before, so tags in a row are each read about once.
+     */
     private fun oldLyricsStart(bytes: Bytes, end: Long): Long {
         val reach = minOf(end, OLD_LYRICS_LONGEST.toLong())
-        val begin = String(bytes.read(end - reach, reach.toInt()), Charsets.ISO_8859_1).lastIndexOf("LYRICSBEGIN")
+        var back = minOf(reach, LYRICS_PIECE)
 
-        if (begin < 0) {
-            throw IOException("A Lyrics3 tag that isn't whole")
+        while (true) {
+            val begin = String(bytes.read(end - back, back.toInt()), Charsets.ISO_8859_1).lastIndexOf("LYRICSBEGIN")
+
+            if (begin >= 0) {
+                return end - back + begin
+            }
+
+            if (back == reach) {
+                throw IOException("A Lyrics3 tag that isn't whole")
+            }
+
+            back = minOf(reach, back * 2)
         }
-
-        return end - reach + begin
     }
 
     /** An ID3v2 tag's start from its footer, which says its size as its header does. */
@@ -250,6 +283,11 @@ internal object SoundTags {
 
     /** Lyrics3's second version at its longest: as much as its six digits can say, then them and `LYRICS200`. */
     private const val LYRICS_LONGEST = 999_999 + 6 + 9
+
+    /** How much of what may be a Lyrics3 tag is read first, and the most read at once after. */
+    private const val LYRICS_PIECE = 256L
+
+    private const val LYRICS_PIECE_MOST = 64L * 1024
 
     /** How the tags after a sound start, as far as they say what they are there. */
     private val SIGNATURES = listOf("ID3", "APETAGEX", LYRICS_BEGIN, "TAG")

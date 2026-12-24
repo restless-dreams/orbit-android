@@ -562,7 +562,7 @@ data class AskedVideo(val stamp: FileStamp, val changed: Boolean = false)
  * can't clean waits for the person to say whether it goes as it is
  * (`asking`), as it was then: one that changed before it went is asked
  * about again, as it is now. One no copy could be made of says so
- * (`failed`).
+ * (`failed`), and so does one no app on the phone opens (`noApp`).
  */
 @Stable
 class OpeningElsewhere internal constructor(
@@ -580,6 +580,9 @@ class OpeningElsewhere internal constructor(
         private set
 
     var failed by mutableStateOf(false)
+        private set
+
+    var noApp by mutableStateOf(false)
         private set
 
     fun start() {
@@ -603,6 +606,7 @@ class OpeningElsewhere internal constructor(
         when (val opened = open()) {
             is Shared.NotClean -> asking = AskedVideo(opened.stamp, changed)
             Shared.Failed, Shared.Changed -> failed = true
+            Shared.NoApp -> noApp = true
             Shared.Clean -> Unit
         }
     }
@@ -628,6 +632,7 @@ class OpeningElsewhere internal constructor(
                             }
                         }
                         Shared.Failed -> failed = true
+                        Shared.NoApp -> noApp = true
                         Shared.Clean, is Shared.NotClean -> Unit
                     }
                 } finally {
@@ -639,6 +644,7 @@ class OpeningElsewhere internal constructor(
 
     fun dismissFailure() {
         failed = false
+        noApp = false
     }
 }
 
@@ -657,7 +663,7 @@ fun rememberOpeningElsewhere(mapId: String, file: File): OpeningElsewhere {
  * Asks whether a video Orbit couldn't clean opens in another app as it is,
  * with where and when it was recorded and on what, as sharing one asks: a
  * risk the person takes knowingly, never one Orbit takes for them. And says
- * so when no copy of it could be made.
+ * so when no copy of it could be made, or no app opens it.
  */
 @Composable
 private fun OpeningElsewhereDialogs(opening: OpeningElsewhere) {
@@ -683,12 +689,12 @@ private fun OpeningElsewhereDialogs(opening: OpeningElsewhere) {
         )
     }
 
-    if (opening.failed) {
+    if (opening.failed || opening.noApp) {
         AlertDialog(
             onDismissRequest = opening::dismissFailure,
             text = {
                 EscapeCloses(opening::dismissFailure)
-                Text(stringResource(R.string.media_open_video_failed))
+                Text(stringResource(if (opening.noApp) R.string.media_open_video_no_app else R.string.media_open_video_failed))
             },
             confirmButton = { TextButton(onClick = opening::dismissFailure) { Text(stringResource(R.string.common_close)) } },
         )

@@ -70,3 +70,11 @@ data class MediaSummary(
 }
 
 private enum class MediaKindOfFile { Picture, Video, Audio }
+
+/**
+ * What of a map's files that go stays out of a web page of it, past its
+ * room ([com.hyuchia.orbit.page.PagePlan]): how many `pictures`, counted as
+ * [MediaSummary] counts them, and how many live photos' `motions` while
+ * their pictures go inside. Export says these stay on this device.
+ */
+data class OutOfPage(val pictures: Int = 0, val motions: Int = 0)

@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
@@ -72,6 +73,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -86,6 +88,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -99,10 +102,13 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.graphics.shapes.Morph
 import androidx.lifecycle.Lifecycle
@@ -111,6 +117,7 @@ import com.hyuchia.orbit.R
 import com.hyuchia.orbit.data.MEDIA_FILE_LIMIT
 import com.hyuchia.orbit.data.mediaRoom
 import com.hyuchia.orbit.data.readableSize
+import com.hyuchia.orbit.media.RECORDINGS_DIRECTORY
 import com.hyuchia.orbit.media.RecorderPhase
 import com.hyuchia.orbit.media.SoundPlayButton
 import com.hyuchia.orbit.media.VoiceRecorder
@@ -119,6 +126,7 @@ import com.hyuchia.orbit.media.rememberVoiceRecorder
 import com.hyuchia.orbit.media.soundTime
 import com.hyuchia.orbit.page.MapNode
 import com.hyuchia.orbit.privacy.CountsOverTheMap
+import com.hyuchia.orbit.privacy.LocalMapLocked
 import com.hyuchia.orbit.privacy.privateSheetProperties
 import com.hyuchia.orbit.rememberWords
 import com.hyuchia.orbit.theme.LocalAppSettings
@@ -132,9 +140,25 @@ import java.io.File
 private val BarWidth = 3.dp
 private val BarGap = 2.5.dp
 
-/** A screen this short has the recorder's waveform beside its buttons, which take this much of its width. */
+/** A screen this short has the recorder's waveform beside its buttons, which take this much of its width, the waveform keeping at least the rest. */
 private val ShortRecorder = 520.dp
 private val ShortRecorderControls = 360.dp
+private val ShortRecorderGap = 24.dp
+private val ShortRecorderStage = 160.dp
+
+/** The record button and the buttons beside it, and the room between them: as they are, and the least they shrink to in a narrow window. */
+private val RecordButtonSize = 96.dp
+private val SmallestRecordButton = 56.dp
+private val SideButtonSize = 56.dp
+private val SmallestSideButton = 48.dp
+private val SideButtonGap = 32.dp
+private val SmallestSideButtonGap = 8.dp
+
+/** The least room the recorder's buttons take. */
+internal val SmallestRecordingControls = SmallestSideButton * 2 + SmallestSideButtonGap * 2 + SmallestRecordButton
+
+/** The smallest the take's time shrinks to, to fit on one line. */
+private val SmallestClock = 20.sp
 
 /** The take's buttons, half a phone's width each, keep less room around their words than Material's: "Grabar de nuevo" fits beside its icon. */
 private val TakeButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -163,7 +187,7 @@ fun RecorderSheet(model: MapViewModel, node: MapNode, onDismiss: () -> Unit) {
     val used = produceState<Long?>(null) { value = model.mediaSize() }
     val room = used.value?.let(::mediaRoom)
     val mapFull = room != null && room < SMALLEST_MEMO
-    val recorder = rememberVoiceRecorder(File(context.cacheDir, "recordings"), { used.value?.let(::mediaRoom) ?: 0L }, scope)
+    val recorder = rememberVoiceRecorder(File(context.cacheDir, RECORDINGS_DIRECTORY), { used.value?.let(::mediaRoom) ?: 0L }, scope)
     val words = rememberWords()
     val take = remember { TakePlayer(context.applicationContext, scope) }
     var asking by rememberSaveable { mutableStateOf(false) }
@@ -198,8 +222,7 @@ fun RecorderSheet(model: MapViewModel, node: MapNode, onDismiss: () -> Unit) {
     // The recorder lets the microphone go with the screen (rememberVoiceRecorder), and the take's player its sound.
     DisposableEffect(take) { onDispose { take.release() } }
 
-    // Leaving Orbit pauses the take: the microphone isn't kept in the background.
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+    PausesAway(recorder.phase) {
         recorder.pause()
         take.pause()
     }
@@ -218,33 +241,12 @@ fun RecorderSheet(model: MapViewModel, node: MapNode, onDismiss: () -> Unit) {
         }
     }
 
-    fun start() {
-        problem = null
-
-        if (recorder.record()) {
-            feel()
-        }
-    }
-
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            refused = false
-            start()
-        } else {
-            refused = true
-        }
-    }
-
-    fun record() {
-        when {
-            recorder.phase == RecorderPhase.Recording -> {
-                recorder.pause()
-                feel()
-            }
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> start()
-            else -> permission.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
+    val record = rememberRecordPress(
+        recorder = recorder,
+        onStarting = { problem = null },
+        onPressed = ::feel,
+        onRefused = { refused = it },
+    )
 
     ModalBottomSheet(
         properties = privateSheetProperties(),
@@ -346,7 +348,7 @@ fun RecorderSheet(model: MapViewModel, node: MapNode, onDismiss: () -> Unit) {
                             RecordingControls(
                                 recorder = recorder,
                                 enabled = hasMicrophone && room != null && (!mapFull || holdsTake),
-                                onRecord = ::record,
+                                onRecord = record,
                                 onDiscard = { asking = true },
                                 onFinish = {
                                     recorder.finish()
@@ -357,15 +359,21 @@ fun RecorderSheet(model: MapViewModel, node: MapNode, onDismiss: () -> Unit) {
                     }
                 }
 
-                if (short) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                        stage(Modifier.weight(1f))
-                        controls(Modifier.width(ShortRecorderControls))
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val controlsWidth = shortControlsWidth(maxWidth)
+
+                    if (short && controlsWidth != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ShortRecorderGap)) {
+                            stage(Modifier.weight(1f))
+                            controls(Modifier.width(controlsWidth))
+                        }
+                    } else {
+                        Column {
+                            stage(Modifier.fillMaxWidth())
+                            Spacer(Modifier.height(24.dp))
+                            controls(Modifier.fillMaxWidth())
+                        }
                     }
-                } else {
-                    stage(Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(24.dp))
-                    controls(Modifier.fillMaxWidth())
                 }
 
                 RecorderProblem(
@@ -395,6 +403,70 @@ fun RecorderSheet(model: MapViewModel, node: MapNode, onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * Pauses the take, with `pause`, as Orbit is left, and while a private
+ * map's lock covers it, the recorder's `phase` saying whether it records:
+ * the microphone isn't kept in the background, nor under the lock's cover,
+ * however the take started. It goes on only once it's tapped again.
+ */
+@Composable
+internal fun PausesAway(phase: RecorderPhase, pause: () -> Unit) {
+    val covered = LocalMapLocked.current
+    val pauseNow by rememberUpdatedState(pause)
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        pauseNow()
+    }
+
+    // As the cover comes, and should a take start under it.
+    LaunchedEffect(covered, phase == RecorderPhase.Recording) {
+        if (covered) {
+            pauseNow()
+        }
+    }
+}
+
+/**
+ * What the record button does: pauses a take being recorded, or starts
+ * one, or goes on with it, asking for the microphone first. `onStarting`
+ * as it starts, `onPressed` once it records or pauses, and `onRefused`
+ * with whether the microphone was refused. Under a private map's lock
+ * nothing starts, as when the microphone is allowed once the lock came
+ * over the sheet, with the screen turned off and on meanwhile.
+ */
+@Composable
+internal fun rememberRecordPress(recorder: VoiceRecorder, onStarting: () -> Unit, onPressed: () -> Unit, onRefused: (Boolean) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val covered by rememberUpdatedState(LocalMapLocked.current)
+
+    fun start() {
+        onStarting()
+
+        if (!covered && recorder.record()) {
+            onPressed()
+        }
+    }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        onRefused(!granted)
+
+        if (granted) {
+            start()
+        }
+    }
+
+    return {
+        when {
+            recorder.phase == RecorderPhase.Recording -> {
+                recorder.pause()
+                onPressed()
+            }
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> start()
+            else -> permission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+}
+
 /** Whether to let the take go, as the sheet closes before it's saved. */
 @Composable
 internal fun DiscardTakeDialog(onDiscard: () -> Unit, onKeep: () -> Unit) {
@@ -413,7 +485,7 @@ internal fun DiscardTakeDialog(onDiscard: () -> Unit, onKeep: () -> Unit) {
 
 /** The take's time, big, and what the recorder is doing, for everyone and for TalkBack. */
 @Composable
-private fun RecorderClock(recorder: VoiceRecorder, take: TakePlayer, short: Boolean) {
+internal fun RecorderClock(recorder: VoiceRecorder, take: TakePlayer, short: Boolean) {
     val phase = recorder.phase
     val style = if (short) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayMedium
     val listening = phase == RecorderPhase.Done && take.loaded
@@ -424,7 +496,7 @@ private fun RecorderClock(recorder: VoiceRecorder, take: TakePlayer, short: Bool
         buildAnnotatedString {
             append(soundTime(take.position))
 
-            withStyle(SpanStyle(color = length, fontSize = style.fontSize * 0.5f)) {
+            withStyle(SpanStyle(color = length, fontSize = 0.5.em)) {
                 append(" / ${soundTime(take.duration)}")
             }
         }
@@ -434,10 +506,13 @@ private fun RecorderClock(recorder: VoiceRecorder, take: TakePlayer, short: Bool
 
     val spoken = if (listening) stringResource(R.string.audio_time_of, soundTime(take.position), soundTime(take.duration)) else time.text
 
+    // On one line: in a narrow window, with large text, it shrinks to fit.
     Text(
         time,
         style = style.copy(fontFeatureSettings = "tnum"),
         textAlign = TextAlign.Center,
+        maxLines = 1,
+        autoSize = TextAutoSize.StepBased(minFontSize = SmallestClock, maxFontSize = style.fontSize),
         modifier = Modifier.semantics { contentDescription = spoken },
     )
 
@@ -453,7 +528,7 @@ private fun RecorderClock(recorder: VoiceRecorder, take: TakePlayer, short: Bool
             RecordingDot(on = phase == RecorderPhase.Recording)
         }
 
-        Text(status, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(status, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }
 
@@ -481,31 +556,54 @@ private fun RecordingDot(on: Boolean) {
     )
 }
 
-/** Throw it away, the big button that records and pauses, and finish. */
+/**
+ * How wide the buttons are beside the waveform on a short screen whose
+ * recorder has `width`: as wide as they like, the waveform keeping some
+ * room beside them; null when there isn't room for both, which then go one
+ * under the other.
+ */
+internal fun shortControlsWidth(width: Dp): Dp? {
+    val left = width - ShortRecorderGap - ShortRecorderStage
+
+    return if (left < SmallestRecordingControls) null else minOf(left, ShortRecorderControls)
+}
+
+/**
+ * Throw it away, the big button that records and pauses, and finish. In a
+ * narrow window they close up, then shrink, the big button first, never
+ * below a touch's 48 dp beside it.
+ */
 @Composable
-private fun RecordingControls(recorder: VoiceRecorder, enabled: Boolean, onRecord: () -> Unit, onDiscard: () -> Unit, onFinish: () -> Unit) {
+internal fun RecordingControls(recorder: VoiceRecorder, enabled: Boolean, onRecord: () -> Unit, onDiscard: () -> Unit, onFinish: () -> Unit) {
     val holds = recorder.phase != RecorderPhase.Ready
 
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-        val discard = stringResource(R.string.audio_discard)
-        val finish = stringResource(R.string.audio_finish_recording)
+    BoxWithConstraints(contentAlignment = Alignment.Center) {
+        val side = if (maxWidth >= SideButtonSize * 2 + SmallestSideButtonGap * 2 + SmallestRecordButton) SideButtonSize else SmallestSideButton
+        val gap = ((maxWidth - side * 2 - RecordButtonSize) / 2).coerceIn(SmallestSideButtonGap, SideButtonGap)
+        val record = (maxWidth - side * 2 - gap * 2).coerceIn(SmallestRecordButton, RecordButtonSize)
 
-        Hint(discard) {
-            OutlinedIconButton(onClick = onDiscard, enabled = holds, modifier = Modifier.size(56.dp)) {
-                Icon(Icons.Outlined.Delete, contentDescription = discard)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+            val discard = stringResource(R.string.audio_discard)
+            val finish = stringResource(R.string.audio_finish_recording)
+
+            Hint(discard) {
+                OutlinedIconButton(onClick = onDiscard, enabled = holds, modifier = Modifier.size(side)) {
+                    Icon(Icons.Outlined.Delete, contentDescription = discard)
+                }
             }
-        }
 
-        RecordButton(
-            phase = recorder.phase,
-            level = recorder.levels.lastOrNull() ?: 0f,
-            enabled = enabled,
-            onClick = onRecord,
-        )
+            RecordButton(
+                phase = recorder.phase,
+                level = recorder.levels.lastOrNull() ?: 0f,
+                enabled = enabled,
+                onClick = onRecord,
+                size = record,
+            )
 
-        Hint(finish) {
-            FilledTonalIconButton(onClick = onFinish, enabled = holds, modifier = Modifier.size(56.dp)) {
-                Icon(Icons.Rounded.Check, contentDescription = finish)
+            Hint(finish) {
+                FilledTonalIconButton(onClick = onFinish, enabled = holds, modifier = Modifier.size(side)) {
+                    Icon(Icons.Rounded.Check, contentDescription = finish)
+                }
             }
         }
     }
@@ -591,19 +689,19 @@ private class MorphShape(private val morph: Morph, private val progress: () -> F
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun TakeControls(take: TakePlayer, ready: Boolean, saving: Boolean, onAgain: () -> Unit, onSave: () -> Unit) {
+internal fun TakeControls(take: TakePlayer, ready: Boolean, saving: Boolean, onAgain: () -> Unit, onSave: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
         SoundPlayButton(playing = take.playing, waiting = false, onClick = take::toggle, size = 88.dp, enabled = take.loaded)
         Spacer(Modifier.height(20.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            FilledTonalButton(onClick = onAgain, enabled = !saving, contentPadding = TakeButtonPadding, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) {
+        SideBySideOrStacked(gap = 12.dp) {
+            FilledTonalButton(onClick = onAgain, enabled = !saving, contentPadding = TakeButtonPadding, modifier = Modifier.heightIn(min = 52.dp)) {
                 Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.audio_record_again), textAlign = TextAlign.Center)
             }
 
-            Button(onClick = onSave, enabled = ready && !saving, contentPadding = TakeButtonPadding, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) {
+            Button(onClick = onSave, enabled = ready && !saving, contentPadding = TakeButtonPadding, modifier = Modifier.heightIn(min = 52.dp)) {
                 if (saving) {
                     val label = stringResource(R.string.audio_saving)
                     LoadingIndicator(Modifier.size(24.dp).semantics { contentDescription = label }, color = MaterialTheme.colorScheme.onPrimary)
@@ -611,6 +709,40 @@ private fun TakeControls(take: TakePlayer, ready: Boolean, saving: Boolean, onAg
                     Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.audio_save), textAlign = TextAlign.Center)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Buttons side by side, sharing the width, the same height; or, when the
+ * words of any don't fit in its share, as in a narrow window, in another
+ * language or with a large font, one under the other, each the whole width.
+ */
+@Composable
+private fun SideBySideOrStacked(gap: Dp, content: @Composable () -> Unit) {
+    Layout(content) { buttons, constraints ->
+        val space = gap.roundToPx()
+        val width = constraints.maxWidth
+        val share = (width - space * (buttons.size - 1)) / buttons.size.coerceAtLeast(1)
+
+        if (buttons.all { it.maxIntrinsicWidth(Constraints.Infinity) <= share }) {
+            val height = buttons.maxOf { it.minIntrinsicHeight(share) }
+            val placed = buttons.map { it.measure(Constraints.fixed(share, height)) }
+
+            layout(width, height) {
+                placed.forEachIndexed { index, button -> button.placeRelative(index * (share + space), 0) }
+            }
+        } else {
+            val placed = buttons.map { it.measure(Constraints(minWidth = width, maxWidth = width)) }
+
+            layout(width, placed.sumOf { it.height } + space * (placed.size - 1)) {
+                var y = 0
+
+                for (button in placed) {
+                    button.placeRelative(0, y)
+                    y += button.height + space
                 }
             }
         }
@@ -635,10 +767,14 @@ private fun RecorderProblem(message: String?, action: String?, onAction: () -> U
             .semantics { liveRegion = LiveRegionMode.Polite },
     ) {
         Icon(Icons.Outlined.MicOff, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
 
-        if (action != null) {
-            TextButton(onClick = onAction) { Text(action) }
+        // The way to fix it under what's wrong, at its end, as a banner's: whole in a narrow window, with large text.
+        Column(Modifier.weight(1f)) {
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+
+            if (action != null) {
+                TextButton(onClick = onAction, modifier = Modifier.align(Alignment.End)) { Text(action) }
+            }
         }
     }
 }

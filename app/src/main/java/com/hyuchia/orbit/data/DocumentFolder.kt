@@ -29,8 +29,16 @@ class DocumentFolder(
     private val tree: Uri,
     private val words: Words,
 
-    /** How many bytes the storage a document is on has free, or 0 when it can't say ([roomOf]); a test says its own. */
-    private val room: (Uri) -> Long = { uri -> roomOf(resolver, uri) },
+    /**
+     * Whether the folder's documents are files on this device, as the
+     * device's own storage and its SD cards are: each one's [stamp] is then
+     * cheap to take. A cloud drive's app may download a document to open
+     * it, so its are never taken. A test says its own.
+     */
+    private val onThisDevice: Boolean = tree.authority == DEVICE_STORAGE,
+
+    /** How many bytes the storage a document is on has free, 0 when it's full, or null when it can't say ([roomOf]); a test says its own. */
+    private val room: (Uri) -> Long? = { uri -> roomOf(resolver, uri) },
 ) : SyncFolder {
     private val root = DocumentsContract.getTreeDocumentId(tree)
     private val documents = mutableMapOf<String, String>()
@@ -96,6 +104,29 @@ class DocumentFolder(
 
     override fun describe(name: String): FolderFile? = documents[name]?.let { describe(document(it)) }?.file
 
+    /**
+     * Where the folder is on this device, the file's [FileStamp] as its
+     * app opens it, as a token: it changes with every write to the file,
+     * even one that leaves its size and time as they were, and with a file
+     * put in its place. Null for a folder elsewhere, or when it can't be
+     * told.
+     */
+    override fun stamp(name: String): String? {
+        if (!onThisDevice) {
+            return null
+        }
+
+        val uri = documents[name]?.let(::document) ?: return null
+
+        return try {
+            resolver.openFileDescriptor(uri, "r")?.use { FileStamp.ofOpen(it.fileDescriptor, name)?.token }
+        } catch (refused: SecurityException) {
+            throw refused
+        } catch (unknown: Exception) {
+            null
+        }
+    }
+
     override fun write(name: String, text: String, create: Boolean): FolderFile {
         val uri = if (create) {
             DocumentsContract.createDocument(resolver, document(root), MARKDOWN_TYPE, name) ?: throw IOException("Couldn't make $name")
@@ -104,8 +135,25 @@ class DocumentFolder(
         }
 
         // A file made for this write that didn't take it goes, rather than stay empty for a sync to take as a new map.
-        removedOnFailure(uri, made = create) {
-            writeBytes(uri, text.toByteArray())
+        try {
+            removedOnFailure(uri, made = create) {
+                writeBytes(uri, text.toByteArray())
+            }
+        } catch (refused: SecurityException) {
+            throw refused
+        } catch (failure: Exception) {
+            if (!create) {
+                throw failure
+            }
+
+            // One its app wouldn't delete is still there, under the name it gave it, which may not be `name`: that's said.
+            val left = try {
+                describe(uri)
+            } catch (unknown: Exception) {
+                throw failure
+            }
+
+            throw MapWriteStopped(left?.file, failure)
         }
 
         val written = describe(uri) ?: throw FileNotFoundException(name)
@@ -147,6 +195,13 @@ class DocumentFolder(
             document(existing.id)
         } else {
             val folder = media ?: makeMediaFolder()
+
+            // Another's `media/`, made since this one was listed, may hold a file by that name already: never put beside it under
+            // that name, nor written over, it's for the next sync to compare.
+            if (mediaDocuments()[name] != null) {
+                throw IOException("$name arrived in the folder meanwhile")
+            }
+
             DocumentsContract.createDocument(resolver, document(folder), storedType(name), name) ?: throw IOException("Couldn't make $name")
         }
 
@@ -154,10 +209,12 @@ class DocumentFolder(
         val written = try {
             removedOnFailure(uri, made = existing == null) {
                 // Where the folder is on this device, one isn't started without room for it, past the one it takes the place of,
-                // and some to spare: written over, the one there is left as it was.
+                // and some to spare: written over, the one there is left as it was. Storage with no room at all has none for it;
+                // only storage that can't say (a cloud's) is written to all the same, and says so as it's written.
                 val adding = from.length() - (existing?.file?.size ?: 0).coerceAtLeast(0)
+                val free = room(uri)
 
-                if (room(uri).let { it > 0 && it < adding + ROOM_LEFT_FREE }) {
+                if (free != null && free < adding + ROOM_LEFT_FREE) {
                     throw NoRoomForMedia(name)
                 }
 
@@ -283,17 +340,37 @@ class DocumentFolder(
     /** `.orbit/devices/`, if the folder has it. */
     private fun devicesFolder(): String? = orbit?.let { folder -> children(folder).firstOrNull { it.directory && it.name == DEVICES_DIRECTORY }?.id }
 
-    /** A folder named `name` in `parent`, made unless it's there. */
+    /**
+     * The folder named `name` in `parent`, made unless it's there. Another
+     * app or device may make one by that name in the very moment this one
+     * does, as two devices' first pictures do with `media/`: the folder's
+     * app then names this one otherwise (`media (1)`), and the one named
+     * `name` is the folder everyone's files go in, as their texts point at
+     * it. This one goes, while it's empty, and nothing is put in it.
+     */
     private fun makeFolder(parent: String, name: String): String {
         children(parent).firstOrNull { it.directory && it.name == name }?.let { return it.id }
         val made = DocumentsContract.createDocument(resolver, document(parent), Document.MIME_TYPE_DIR, name) ?: throw IOException("Couldn't make $name")
-        return DocumentsContract.getDocumentId(made)
+        val id = DocumentsContract.getDocumentId(made)
+
+        if (describe(made)?.name == name) {
+            return id
+        }
+
+        // With none by that name, as when its app names every folder its own way, this one is the folder.
+        val named = children(parent).firstOrNull { it.directory && it.name == name && it.id != id }?.id ?: return id
+
+        if (children(id).isEmpty()) {
+            runCatching { DocumentsContract.deleteDocument(resolver, made) }
+        }
+
+        return named
     }
 
-    private fun makeMediaFolder(): String {
-        val made = DocumentsContract.createDocument(resolver, document(root), Document.MIME_TYPE_DIR, MEDIA_DIRECTORY)
-            ?: throw IOException("Couldn't make the folder for pictures and videos")
-        return DocumentsContract.getDocumentId(made).also { media = it }
+    /** The folder's `media/`, made, or another's made since it was listed: with what that one holds, listed afresh when it's next asked for. */
+    private fun makeMediaFolder(): String = makeFolder(root, MEDIA_DIRECTORY).also {
+        media = it
+        mediaDocuments = null
     }
 
     private fun mediaDocuments(): MutableMap<String, Child> =
@@ -424,6 +501,9 @@ private const val ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_
 
 private const val MARKDOWN_TYPE = "text/markdown"
 
+/** The app that holds the device's own storage and its SD cards: its documents are files on this device. */
+private const val DEVICE_STORAGE = "com.android.externalstorage.documents"
+
 private const val RECORD_TYPE = "application/json"
 
 private const val LOADING_TRIES = 5
@@ -439,17 +519,18 @@ private val COLUMNS = arrayOf(
 
 /**
  * How many bytes the storage a document is on has free, when it's a file
- * on this device, as one a folder on the phone's storage is; 0 when it
- * can't say, as for a cloud's document, which says so as it's written.
+ * on this device, as one a folder on the phone's storage is: 0 when it's
+ * full. Null when it can't say, as for a cloud's document, which says so as
+ * it's written, or storage that tells nothing of its size.
  */
-private fun roomOf(resolver: ContentResolver, uri: Uri): Long = try {
+private fun roomOf(resolver: ContentResolver, uri: Uri): Long? = try {
     resolver.openFileDescriptor(uri, "r")?.use { document ->
         if (OsConstants.S_ISREG(Os.fstat(document.fileDescriptor).st_mode)) {
-            Os.fstatvfs(document.fileDescriptor).let { it.f_bavail * it.f_frsize }
+            Os.fstatvfs(document.fileDescriptor).takeIf { it.f_blocks > 0 }?.let { it.f_bavail * it.f_frsize }
         } else {
-            0L
+            null
         }
-    } ?: 0L
+    }
 } catch (unknown: Exception) {
-    0L
+    null
 }

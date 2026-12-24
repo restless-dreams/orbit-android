@@ -84,4 +84,5 @@
     <string name="ui_color_darker">Mais escura</string>
     <string name="ui_color_hex_code">Código hexadecimal</string>
     <string name="ui_color_hex_code_help">6 dígitos, de 0 a 9 e de A até F</string>
+    <string name="ui_picture">Imagem</string>
 </resources>

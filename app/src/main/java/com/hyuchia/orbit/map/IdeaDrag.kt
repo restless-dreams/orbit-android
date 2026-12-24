@@ -27,6 +27,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.withTranslation
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.page.MapNode
+import java.security.MessageDigest
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -114,23 +115,48 @@ suspend fun PointerInputScope.liftThenDrag(onLift: (Boolean) -> Unit, onLetGo: (
  */
 fun startIdeaDrag(view: View, mapId: String, nodes: List<MapNode>, id: String, untitled: String, color: Int): Boolean {
     val node = nodes.firstOrNull { it.id == id } ?: return false
-    val label = node.label(untitled)
-
-    // Android hands a drag's local state only to the window it started in, and the outline's sheet is a window of its own:
-    // the idea's map and id go with its text too, for the map to tell its own idea back. The description says only that it's one.
-    val description = ClipDescription(label, arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN)).apply {
-        extras = PersistableBundle().apply { putBoolean(EXTRA_ORBIT_IDEA, true) }
-    }
-
-    val ownIdea = Intent().putExtra(EXTRA_MAP, mapId).putExtra(EXTRA_IDEA, id).putExtra(EXTRA_MARK, dragMark)
-    val clip = ClipData(description, ClipData.Item(ideaOutline(nodes, id), ownIdea, null))
-    val shadow = IdeaShadow(view.context, label, color, ideasUnder(nodes, id))
+    val clip = ideaDragClip(mapId, nodes, id, node.label(untitled))
+    val shadow = IdeaShadow(view.context, node.label(untitled), color, ideasUnder(nodes, id))
 
     return view.startDragAndDrop(clip, shadow, OutgoingIdea(mapId, id), View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_OPAQUE)
 }
 
-/** Whether a drag's description says it's an idea dragged out of Orbit. */
-fun isOrbitIdea(description: ClipDescription?): Boolean = description?.extras?.getBoolean(EXTRA_ORBIT_IDEA) == true
+/** What dragging idea `id` of map `mapId`, called `label`, out holds: its outline as text, and its map and id ([outgoingIdea]). */
+internal fun ideaDragClip(mapId: String, nodes: List<MapNode>, id: String, label: String): ClipData {
+    // Android hands a drag's local state only to the window it started in, and the outline's sheet is a window of its own:
+    // the idea's map and id go with its text too, for the map to tell its own idea back once it's let go. While it's
+    // dragged, the map sees only the description, which says it's one, and which of this run's maps it's from, in a
+    // form only this run can tell ([isIdeaOf]): other apps see the drag's description, but learn no map from it.
+    val description = ClipDescription(label, arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN)).apply {
+        extras = PersistableBundle().apply {
+            putBoolean(EXTRA_ORBIT_IDEA, true)
+            putString(EXTRA_FROM_MAP, fromMap(mapId))
+        }
+    }
+
+    val ownIdea = Intent().putExtra(EXTRA_MAP, mapId).putExtra(EXTRA_IDEA, id).putExtra(EXTRA_MARK, dragMark)
+    return ClipData(description, ClipData.Item(ideaOutline(nodes, id), ownIdea, null))
+}
+
+/**
+ * Whether a drag's description says it's an idea this run of Orbit dragged out of map `mapId`: only such a drag moves an
+ * idea there once it's let go, as [outgoingIdea] tells. One from another map, or another app's that says it's one of
+ * Orbit's ideas, is text, as it lands.
+ */
+fun isIdeaOf(description: ClipDescription?, mapId: String): Boolean {
+    val extras = description?.extras ?: return false
+
+    return try {
+        extras.getBoolean(EXTRA_ORBIT_IDEA) && extras.getString(EXTRA_FROM_MAP) == fromMap(mapId)
+    } catch (unreadable: RuntimeException) {
+        // Another app's drag can carry anything in its description: what Orbit can't read there, it leaves.
+        false
+    }
+}
+
+/** Map `mapId` as a drag's description says it, in a form only this run can tell: what other apps see names no map. */
+private fun fromMap(mapId: String): String =
+    MessageDigest.getInstance("SHA-256").digest("$dragMark:$mapId".toByteArray()).joinToString("") { "%02x".format(it) }
 
 /**
  * The idea of Orbit's a drag let go carries, from its first item; null for
@@ -151,6 +177,7 @@ fun outgoingIdea(clip: ClipData?): OutgoingIdea? {
 }
 
 private const val EXTRA_ORBIT_IDEA = "com.hyuchia.orbit.idea"
+private const val EXTRA_FROM_MAP = "com.hyuchia.orbit.idea.map"
 private const val EXTRA_MAP = "com.hyuchia.orbit.drag.map"
 private const val EXTRA_IDEA = "com.hyuchia.orbit.drag.idea"
 private const val EXTRA_MARK = "com.hyuchia.orbit.drag.mark"

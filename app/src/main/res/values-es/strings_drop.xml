@@ -63,6 +63,8 @@
         <item quantity="other">Se agregaron %1$d de %2$d a %3$s. %4$s</item>
     </plurals>
     <string name="drop_nothing_to_add">Orbit no puede agregar eso a un mapa</string>
+    <!-- What was added, and then why something of it didn't come as it was: two sentences. %1$s is what was added, %2$s why. -->
+    <string name="drop_added_and_why">%1$s. %2$s</string>
     <string name="drop_text_file_too_long">Ese archivo es demasiado largo para agregarlo como ideas. Suéltalo en tus mapas para hacer un mapa con él.</string>
     <string name="drop_not_into_itself">Una idea no puede ir dentro de sí misma</string>
     <string name="drop_not_added_now">Lo que soltaste no se agregó: el mapa no puede cambiar en este momento</string>

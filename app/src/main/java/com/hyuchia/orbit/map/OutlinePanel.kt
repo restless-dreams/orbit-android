@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +54,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -66,6 +69,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.page.MapNode
@@ -76,7 +80,17 @@ import com.hyuchia.orbit.ui.WavyProgress
 import com.hyuchia.orbit.ui.rememberTimeWords
 import kotlinx.serialization.json.JsonPrimitive
 import java.text.NumberFormat
+import java.util.Locale
 import kotlin.math.roundToInt
+
+/** How far an outline row is indented for each level it's under the map's center. */
+private val OutlineStep = 18.dp
+
+/** What an outline row has beside its name, whatever its level: the list's sides, its fold button, dot, checkbox and their gaps. */
+private val OutlineRowFixed = 150.dp
+
+/** The least an outline row leaves its name, however deep it is: enough for a word or two on each of its two lines. */
+private val OutlineNameWidth = 120.dp
 
 /**
  * The map as a native list: every idea, its color and status, with checkboxes
@@ -159,8 +173,9 @@ internal fun OutlinePanel(ui: MapUi, sheet: Boolean, outline: MapOutline, action
     val progress = ui.progress
     val locale = LocalConfiguration.current.locales[0]
     val words = rememberWords()
-    // One for the list: each idea's date is written with it.
+    // One for the list: each idea's date is written with it, against the time now, moved on as one comes due.
     val timeWords = rememberTimeWords()
+    val now = rememberDatesNow(nodes, timeWords.zone)
     val folded = outline.folded
 
     val hidden = remember(nodes, folded.toMap()) {
@@ -226,38 +241,45 @@ internal fun OutlinePanel(ui: MapUi, sheet: Boolean, outline: MapOutline, action
         }
 
         key(pane.list) {
-            LazyColumn(state = pane.list, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 32.dp), modifier = Modifier.paneList(pane)) {
-                items(visible, key = { it.id }) { node ->
-                    OutlineRow(
-                        node = node,
-                        current = node.id == sunId,
-                        folded = folded[node.id] == true,
-                        under = progress.under(node),
-                        ring = progress.followsItsIdeas(node),
-                        date = shownDate(node, timeWords),
-                        onFold = { folded[node.id] = !(folded[node.id] ?: false) },
-                        onOpen = {
-                            if (sheet) {
-                                actions.onDismiss()
-                            }
+            // Each level indents its rows a step, as deep as leaves their names a column to read in, on a phone's sheet as
+            // beside the map: deeper rows say their level instead.
+            BoxWithConstraints {
+                val levels = outlineLevels(maxWidth, LocalDensity.current.fontScale)
 
-                            actions.onFocus(node)
-                        },
-                        // A map that can only be looked at has no editor to open, and its to-dos stay as they are.
-                        onEdit = if (changeable) ({ actions.onEdit(node) }) else null,
-                        onCheck = if (changeable) ({ checked -> actions.onCheck(node, checked) }) else null,
-                        onDragOut = { view ->
-                            val started = actions.onDragOut(view, node)
+                LazyColumn(state = pane.list, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 32.dp), modifier = Modifier.paneList(pane)) {
+                    items(visible, key = { it.id }) { node ->
+                        OutlineRow(
+                            node = node,
+                            levels = levels,
+                            current = node.id == sunId,
+                            folded = folded[node.id] == true,
+                            under = progress.under(node),
+                            ring = progress.followsItsIdeas(node),
+                            date = shownDate(node, timeWords, now),
+                            onFold = { folded[node.id] = !(folded[node.id] ?: false) },
+                            onOpen = {
+                                if (sheet) {
+                                    actions.onDismiss()
+                                }
 
-                            // A sheet is a window over the map: it steps aside, so the idea can land on the map as well as in another app.
-                            if (started && sheet) {
-                                actions.onDismiss()
-                            }
+                                actions.onFocus(node)
+                            },
+                            // A map that can only be looked at has no editor to open, and its to-dos stay as they are.
+                            onEdit = if (changeable) ({ actions.onEdit(node) }) else null,
+                            onCheck = if (changeable) ({ checked -> actions.onCheck(node, checked) }) else null,
+                            onDragOut = { view ->
+                                val started = actions.onDragOut(view, node)
 
-                            started
-                        },
-                        modifier = Modifier.animateItem(),
-                    )
+                                // A sheet is a window over the map: it steps aside, so the idea can land on the map as well as in another app.
+                                if (started && sheet) {
+                                    actions.onDismiss()
+                                }
+
+                                started
+                            },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
                 }
             }
         }
@@ -265,14 +287,24 @@ internal fun OutlinePanel(ui: MapUi, sheet: Boolean, outline: MapOutline, action
 }
 
 /**
+ * How many levels an outline `width` wide indents its rows by, a step each,
+ * leaving every row's name its column ([OutlineNameWidth], as much wider as
+ * the phone's text is larger, `fontScale`): two at least.
+ */
+internal fun outlineLevels(width: Dp, fontScale: Float = 1f): Int =
+    ((width - OutlineRowFixed - OutlineNameWidth * fontScale.coerceAtLeast(1f)) / OutlineStep).toInt().coerceAtLeast(2)
+
+/**
  * A row of the outline. Tapped, it flies to its idea; held, it lifts, as an
  * idea does on the map: let go, its editor opens (`onEdit`, none on a map
  * that can only be looked at), and moved on, the idea is dragged out to
- * other apps (or back onto the map, into another idea).
+ * other apps (or back onto the map, into another idea). It's indented a step
+ * for each of its idea's levels up to `levels`; deeper, it says its level.
  */
 @Composable
 private fun OutlineRow(
     node: MapNode,
+    levels: Int,
     current: Boolean,
     folded: Boolean,
     under: Rollup,
@@ -361,8 +393,17 @@ private fun OutlineRow(
                     customActions = listOf(CustomAccessibilityAction(editLabel) { open(); true })
                 }
             }
-            .padding(start = (node.depth * 18).dp, end = 4.dp),
+            .padding(end = 4.dp),
     ) {
+        val indent = OutlineStep * minOf(node.depth, levels)
+
+        if (node.depth > levels) {
+            // Deeper than the row can go and keep its name: its level, where its indent ends.
+            Box(Modifier.widthIn(min = indent), contentAlignment = Alignment.CenterEnd) { OutlineLevel(node.depth, locale) }
+        } else {
+            Spacer(Modifier.size(indent, 0.dp))
+        }
+
         if (node.childCount > 0) {
             val fold = stringResource(if (folded) R.string.map_show_its_ideas else R.string.map_fold_its_ideas)
 
@@ -451,4 +492,22 @@ private fun OutlineRow(
             }
         }
     }
+}
+
+/** The level of an idea deeper than its outline row can indent, as a small badge: "Level 24" to screen readers. */
+@Composable
+private fun OutlineLevel(depth: Int, locale: Locale) {
+    val said = stringResource(R.string.map_outline_level, depth)
+
+    Text(
+        NumberFormat.getIntegerInstance(locale).format(depth),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .padding(end = 4.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(8.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .semantics { contentDescription = said },
+    )
 }

@@ -6,6 +6,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Transient
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -227,11 +228,88 @@ data class CheckedMap(val title: String, val nodes: Int, val diagnostics: List<D
 /**
  * A map's text with a change made from outside its screen ([MapCommand.EditMap]),
  * or null, with why it was `refused`: Orbit can only show the map, which a
- * newer Orbit made (`newer`) or it can't read all of (`unreadable`). The ideas
- * the change gave new ids are `renamed`: a new name gives the center one.
+ * newer Orbit made (`newer`) or it can't read all of (`unreadable`); or, for
+ * a link, the idea isn't where the app read it, or is named otherwise now
+ * (`idea`). The ideas the change gave new ids are `renamed`: a new name gives
+ * the center one. A link's idea has `anchor` now.
  */
 @Serializable
-data class EditedMap(val markdown: String? = null, val refused: String? = null, val renamed: List<Renamed> = emptyList())
+data class EditedMap(val markdown: String? = null, val refused: String? = null, val renamed: List<Renamed> = emptyList(), val anchor: String? = null, val orbitId: String? = null)
+
+/**
+ * What a link to a map needs of it, written into it as the link is made
+ * (`web/map-links.ts`): its link id, `orbitId`, when it has none, or has
+ * the one the app read it with, `replacing` (a copy sharing another map's
+ * id): an id that came meanwhile stays, so two links made one right after the
+ * other never give it two. And its idea with Orbit id `id`, on the map on
+ * screen, or at `path` (its place among its parent's ideas at each level from
+ * the center's), an anchor, unless it has one: `anchor`, or a new one when
+ * another idea has that. With `name`, only while the idea still has it. Null
+ * leaves each as it is.
+ */
+@Serializable
+data class LinkEdit(
+    val orbitId: String? = null,
+    val replacing: String? = null,
+    val path: List<Int>? = null,
+    val id: String? = null,
+    val name: String? = null,
+    val anchor: String? = null,
+)
+
+/**
+ * What came of a [MapCommand.Link]: the map's link id and the idea's anchor
+ * now (none for a link to the whole map), or why it wasn't made (`idea`).
+ */
+@Serializable
+data class LinkedIdea(val anchor: String? = null, val refused: String? = null, val orbitId: String? = null)
+
+/** The idea a link's fragment names on the map on screen ([MapCommand.Find]): its Orbit id, or null when it has none. */
+@Serializable
+data class FoundIdea(val id: String? = null)
+
+/** The idea a link's fragment named as the map opened ([MapCommand.Load]): its Orbit id, or null when the map has none it names. */
+@Serializable
+data class FoundFragment(val fragment: String, val id: String? = null)
+
+/**
+ * An idea to open a map at by its place ([MapCommand.Load.place]): its place
+ * among its parent's ideas at each level from the center's, as the light
+ * reading has it, and its name there, which it still has to have.
+ */
+@Serializable
+data class IdeaPlace(val path: List<Int>, val name: String)
+
+/**
+ * An idea's branch made a map of its own, as the page works it out on the
+ * map on screen ([MapCommand.PlanSplit]): the new map's text, its lines as
+ * the map has them, and how many ideas go with the idea; or why it can't be
+ * (`idea`: no such idea now, `center`, `leaf`: nothing under it, `locked`:
+ * the map can't change now, `written`: its lines can't be carried as they
+ * are written, which would lose some of what they hold).
+ */
+@Serializable
+data class PlannedSplit(val markdown: String? = null, val count: Int = 0, val refused: String? = null)
+
+/** What came of making a split ([MapCommand.Split]): made, or not, as `changed`, the map not being as it was when it was planned. */
+@Serializable
+data class SplitMade(val refused: String? = null)
+
+/**
+ * Earlier text of the map coming back ([MapCommand.Restore]) keeps the
+ * anchors and the link id the map had on ideas still there: in `from`, the
+ * map as it was, and as it was before restores still waiting to be kept, the
+ * latest first; `renames`, the ideas an undo or redo renames, by their Orbit
+ * ids, from the earlier text's to the restored one's. The page answers with
+ * a save of kind `kept` that names this restore's `step`, or with
+ * [MapMessage.Kept] when nothing needed putting back.
+ */
+@Serializable
+data class KeepLinks(val from: List<String>, val step: Int, val renames: Map<String, String> = emptyMap())
+
+/** A map's text with the anchors and link id earlier text had put back ([MapCommand.KeepLinksOf]), or null when nothing needed putting back. */
+@Serializable
+data class KeptText(val markdown: String? = null)
 
 /** What a file from another app makes: its maps (one, or one for each sheet of an XMind workbook), or why it makes none. */
 @Serializable
@@ -255,9 +333,17 @@ sealed interface MapMessage {
     @Serializable @SerialName("hello")
     data object Hello : MapMessage
 
-    /** The map is drawn. */
+    /**
+     * The map is drawn: opened from a link to one of its ideas, with the idea
+     * its `fragment` names, if any; or at an idea by its place, with the idea
+     * found there by its name (`place`).
+     */
     @Serializable @SerialName("ready")
-    data class Ready(val state: MapState) : MapMessage
+    data class Ready(val state: MapState, val fragment: FoundFragment? = null, val place: FoundIdea? = null) : MapMessage
+
+    /** A [MapCommand.Restore] that asked to keep the map's anchors, `step`, needed nothing put back, or the map can't be changed. */
+    @Serializable @SerialName("kept")
+    data class Kept(val step: Int) : MapMessage
 
     /**
      * The map changed: an edit, new options, or an earlier version drawn again
@@ -277,6 +363,12 @@ sealed interface MapMessage {
 
         /** The revision of the text the page last drew whole (`Load`, `Restore`) when it made this save; null from a page before revisions. */
         val revision: Int? = null,
+
+        /**
+         * For a save of kind `kept`: the step of the [MapCommand.Restore] whose
+         * text it put the map's anchors and link id back into.
+         */
+        val kept: Int? = null,
     ) : MapMessage
 
     /** The map's state changed without anything to save, such as its colors. */
@@ -416,6 +508,16 @@ sealed interface MapCommand {
 
         /** The app's revision of this text, which the page's saves say until the next `load` or `restore`. */
         val revision: Int = 0,
+
+        /**
+         * A link's fragment: the map opens at the idea with that anchor, else
+         * with that Orbit id, rather than at `focus`, or at its center when it
+         * has neither; [MapMessage.Ready] says which it found.
+         */
+        val fragment: String? = null,
+
+        /** Without a fragment, an idea it opens at by its place, as a link is followed back to the idea that holds it; [MapMessage.Ready.place] says which it found. */
+        val place: IdeaPlace? = null,
     ) : MapCommand
 
     /** Clears the page for the next map. */
@@ -524,6 +626,13 @@ sealed interface MapCommand {
 
         /** The app's revision of this text: the same as before for its own undo, a new one for a change from elsewhere. */
         val revision: Int = 0,
+
+        /**
+         * The map as it was, whose anchors and link id the text keeps on ideas
+         * still there: the page puts back what it lacks, and then saves it,
+         * with a save of kind `kept`, which isn't a change to undo.
+         */
+        val keep: KeepLinks? = null,
     ) : MapCommand
 
     /**
@@ -609,13 +718,62 @@ sealed interface MapCommand {
     data class AddIdeas(val job: Int, val markdown: String, val text: String, val parentId: String? = null, val baseUrl: String? = null) : MapCommand
 
     /**
-     * A map's text with a new `title` or new `tags`, or both (null leaves
-     * one as it is), made as the map's screen makes them, through Orbit's
-     * reading of it, markdown or YAML (web/map-edits.ts). Answered with an
-     * [EditedMap]: the text as Orbit writes it, or why it's left as it is.
+     * A map's text with a new `title` or new `tags`, or both, and what a
+     * `link` to it needs (null leaves each as it is), made as the map's screen
+     * makes them, through Orbit's reading of it, markdown or YAML
+     * (web/map-edits.ts). Answered with an [EditedMap]: the text as Orbit
+     * writes it, or why it's left as it is.
      */
     @Serializable @SerialName("editMap")
-    data class EditMap(val job: Int, val markdown: String, val title: String? = null, val tags: List<String>? = null) : MapCommand
+    data class EditMap(val job: Int, val markdown: String, val title: String? = null, val tags: List<String>? = null, val link: LinkEdit? = null) : MapCommand
+
+    /**
+     * Gives the map on screen a link's id and its idea an anchor, as a link
+     * to it is made ([LinkEdit]): one change, saved with kind `link`, which
+     * isn't a step to undo. Answered with a [LinkedIdea], after its save.
+     */
+    @Serializable @SerialName("link")
+    data class Link(
+        val job: Int,
+        val orbitId: String? = null,
+        val replacing: String? = null,
+        val path: List<Int>? = null,
+        val id: String? = null,
+        val name: String? = null,
+        val anchor: String? = null,
+    ) : MapCommand
+
+    /** The idea a link's fragment names on the map on screen: by its anchor, else its Orbit id. Answered with a [FoundIdea]. */
+    @Serializable @SerialName("find")
+    data class Find(val job: Int, val fragment: String) : MapCommand
+
+    /**
+     * Works out how idea `id`'s branch becomes a map of its own on the map on
+     * screen (web/split.ts), without changing it: the new map has link id
+     * `orbitId`, and links from it back into this map name it by `sourceId`,
+     * unless it has an id of its own other than `replacing`. Answered with a
+     * [PlannedSplit].
+     */
+    @Serializable @SerialName("planSplit")
+    data class PlanSplit(val job: Int, val id: String, val orbitId: String, val sourceId: String, val replacing: String? = null) : MapCommand
+
+    /**
+     * Makes the split [PlanSplit] worked out, on the map as it was then: one
+     * change, saved with kind `split`, one step to undo. Answered with a
+     * [SplitMade], after its save. With `forget`, as the app stopped waiting
+     * for an answer to the one before, a split still waiting is never made,
+     * and the answer says whether the last one was.
+     */
+    @Serializable @SerialName("split")
+    data class Split(val job: Int, val forget: Boolean = false) : MapCommand
+
+    /**
+     * A map's text no screen shows (an Update from a zip, the folder's
+     * version) with the anchors and link id `from` (the map as it was) gave
+     * ideas still there put back, as orbit-md. Answered with a [KeptText].
+     */
+    @Serializable @SerialName("keepLinks")
+    data class KeepLinksOf(val job: Int, val markdown: String, val from: List<String>) : MapCommand
 
     /** An idea and everything under it, answered as a [CopiedIdea]. */
     @Serializable @SerialName("copy")
@@ -685,7 +843,87 @@ sealed interface MapCommand {
     /** Answers true once the picture at `src`, in the map's media, has loaded and been drawn; false when it can't load. */
     @Serializable @SerialName("pictureShown")
     data class PictureShown(val job: Int, val src: String) : MapCommand
+
+    /**
+     * Carries out one of Orbit's map tools, `name` with `input` as the AI gave
+     * it, on the map on the page, for the assistant (web/map-tools.ts), when
+     * it's map `mapId`: the page refuses another (`map`). Each change animates
+     * as any edit does, and the call is saved once, with kind `assistant`, one
+     * step to undo, with the idea it gave a new id; what's being typed on the
+     * map is saved first. Answered with a [MapToolAnswer], after its save. A
+     * map that can't change now answers reads and refuses changes, saying
+     * why: the page's own reasons, or `unchangeable`, the app's, in words for
+     * the AI. A change is tried first on a fresh copy of the map: one that
+     * fails there is refused with what Orbit said, and one that would fetch
+     * from addresses elsewhere other than `allowed` is refused (`addresses`),
+     * naming them. With `trial`, a change is only tried, and the answer says
+     * whether it would change the map.
+     */
+    @Serializable @SerialName("tool")
+    data class Tool(
+        val job: Int,
+        val mapId: String,
+        val name: String,
+        val input: JsonObject,
+        val unchangeable: String? = null,
+        val allowed: List<String> = emptyList(),
+        val trial: Boolean = false,
+    ) : MapCommand
+
+    /**
+     * Carries out one of Orbit's map tools on a map's text, for the assistant,
+     * as the spare page does for a map no screen shows: answered with a
+     * [MapToolAnswer] with the text as Orbit writes it, once the call changed
+     * it. A map Orbit can only show answers reads, and refuses changes. A
+     * change that would fetch from addresses elsewhere other than `allowed`
+     * is refused (`addresses`), naming them.
+     */
+    @Serializable @SerialName("mapTool")
+    data class MapTool(val job: Int, val markdown: String, val name: String, val input: JsonObject, val allowed: List<String> = emptyList()) : MapCommand
 }
+
+/**
+ * What a call of one of Orbit's map tools did ([MapCommand.Tool],
+ * [MapCommand.MapTool]): Orbit's result for the AI, `text`, which says what to
+ * send instead when the call couldn't be carried out (`ok` false); whether the
+ * map changed; and what its step in the conversation shows: the ideas it
+ * added, changed or showed, by their ids now (`nodes`), the titles it names
+ * (`names`: the idea read, changed, moved, removed or shown, where it went,
+ * or the words looked for), how many ideas it added, found, reordered or
+ * removed (`count`), and what it did more closely than its tool says
+ * (`detail`): `icon`, an update_node that changed only the idea's icon
+ * (`names`: its title, then the icon, empty once taken off); `status`,
+ * `priority` and `due`, one that changed only that (`names`: its title, then
+ * the value it has now, then the one it had, each empty for none); and
+ * `placed`, a move_node that kept the idea under its parent (`names`: its
+ * title, then the parent's; `count`: its place there, 0 for first). A
+ * remove_node names the ids of every idea it took (`removed`), the ones
+ * under it included. On a map's text, the text as Orbit writes it once it
+ * changed (`markdown`), and the ideas it gave new ids (`renamed`); a map's
+ * screen gives its text after a change too. A call refused before Orbit had
+ * it says why (`refused`): `map`, the page shows another map, and
+ * `addresses`, it would fetch from the addresses elsewhere in `needs`, of
+ * which `inText` are written only in markdown text (an idea's note).
+ */
+@Serializable
+data class MapToolAnswer(
+    val ok: Boolean,
+    val text: String,
+    val changed: Boolean = false,
+    val nodes: List<String> = emptyList(),
+    val names: List<String> = emptyList(),
+    val count: Int? = null,
+    val detail: String? = null,
+    val removed: List<String> = emptyList(),
+    val refused: String? = null,
+    val needs: List<String> = emptyList(),
+    val inText: List<String> = emptyList(),
+    val markdown: String? = null,
+    val renamed: List<Renamed> = emptyList(),
+
+    /** The map's text the change was made on, as the screen had it then: the app's alone, never sent. */
+    @Transient val base: String? = null,
+)
 
 /** The idea something dropped from another app goes into: the one under it, or the one in focus. None on a map that can't change. */
 @Serializable

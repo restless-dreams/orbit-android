@@ -13,12 +13,29 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hyuchia.orbit.Logs
+import com.hyuchia.orbit.assistant.Connection
+import com.hyuchia.orbit.assistant.Connections
 import com.hyuchia.orbit.study.NEW_CARDS_A_DAY
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
+import kotlin.time.Duration.Companion.seconds
+
+/** How long after a read of the settings fails they're read again, the first time. */
+private val READ_AGAIN_AFTER = 1.seconds
+
+/** How many times that wait doubles as reads go on failing, to about a minute. */
+private const val READ_AGAIN_DOUBLINGS = 6
 
 enum class ThemeMode { System, Light, Dark }
 
@@ -105,6 +122,29 @@ data class AppSettings(
      * Android 13 or later: it asks once, and Settings offers it again.
      */
     val notificationsAsked: Boolean = false,
+
+    /**
+     * The AIs connected for the assistant (Settings → Assistant), without
+     * their keys: only this phone's Keystore opens those
+     * ([com.hyuchia.orbit.assistant.AssistantKeys]), so a phone restored
+     * from a backup lists these with "Add the key again".
+     */
+    val assistantConnections: List<Connection> = emptyList(),
+
+    /** The connection the assistant uses unless a conversation picks another, by its id; null for the first one. */
+    val defaultConnection: String? = null,
+
+    /** What the assistant may do (Settings → Assistant): read maps other than the conversation's. */
+    val assistantReadsOtherMaps: Boolean = true,
+
+    /** Change maps other than the conversation's, and make new ones: each change asked first once a conversation, and undoable. */
+    val assistantChangesOtherMaps: Boolean = true,
+
+    /** Search and read the web, where the AI connected can. */
+    val assistantUsesWeb: Boolean = true,
+
+    /** Private maps, while they're unlocked: such a conversation is never kept. */
+    val assistantPrivateMaps: Boolean = false,
 )
 
 // A settings file that can't be read starts over instead of stopping the app: settings are quick to choose
@@ -145,32 +185,89 @@ private object Keys {
     val newCardsADay = intPreferencesKey("new_cards_a_day")
     val reminders = booleanPreferencesKey("reminders")
     val notificationsAsked = booleanPreferencesKey("notifications_asked")
+    val assistantConnections = stringPreferencesKey("assistant_connections")
+    val defaultConnection = stringPreferencesKey("assistant_default_connection")
+    val assistantReadsOtherMaps = booleanPreferencesKey("assistant_reads_other_maps")
+    val assistantChangesOtherMaps = booleanPreferencesKey("assistant_changes_other_maps")
+    val assistantUsesWeb = booleanPreferencesKey("assistant_uses_web")
+    val assistantPrivateMaps = booleanPreferencesKey("assistant_private_maps")
 }
 
 /** The value at `key`; null without one, or with one of another type. */
 private inline fun <reified T> Preferences.valueOf(key: Preferences.Key<T>): T? = asMap()[key] as? T
 
-class SettingsRepository internal constructor(private val store: DataStore<Preferences>) {
-    constructor(context: Context) : this(context.settingsStore)
+class SettingsRepository internal constructor(
+    private val store: DataStore<Preferences>,
 
-    val settings: Flow<AppSettings> = store.data
-        // A read that fails (the disk, say) shows the defaults, and the next read tries again.
-        .catch { failure -> if (failure is IOException) emit(emptyPreferences()) else throw failure }
-        .map(::read)
+    /** Where [choose] writes: one that outlives every screen, the app's own. */
+    private val choices: CoroutineScope = CoroutineScope(SupervisorJob()),
+) {
+    constructor(context: Context, choices: CoroutineScope) : this(context.settingsStore, choices)
+
+    /**
+     * The settings, as they change. A read that fails (the disk, say)
+     * shows the defaults if nothing was read yet, or keeps what was, and
+     * reads again after a while, longer each time it fails again: the one
+     * following them sees the settings come back, however long it follows.
+     */
+    val settings: Flow<AppSettings> = flow {
+        var shown = false
+        var failures = 0
+
+        val preferences = store.data
+            .onEach { failures = 0 }
+            .retryWhen { failure, _ ->
+                if (failure !is IOException) {
+                    return@retryWhen false
+                }
+
+                if (failures == 0) {
+                    Logs.warn("Settings", "Couldn't read the settings", failure)
+                }
+
+                if (!shown) {
+                    emit(emptyPreferences())
+                }
+
+                delay(READ_AGAIN_AFTER * (1 shl failures.coerceAtMost(READ_AGAIN_DOUBLINGS)))
+                failures++
+                true
+            }
+            .onEach { shown = true }
+
+        emitAll(preferences.map(::read))
+    }
+
+    /**
+     * Makes a choice the settings keep, as [update] does, whatever becomes
+     * of the screen it was made on: leaving it at once doesn't undo it. It
+     * joins the writes in line before this returns, so quick choices are
+     * kept in the order they were made. `onFailed` hears when the storage
+     * couldn't keep it (full, say), on whichever thread found that out.
+     */
+    fun choose(onFailed: () -> Unit = {}, change: (AppSettings) -> AppSettings) {
+        choices.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (!update(change)) {
+                onFailed()
+            }
+        }
+    }
 
     /**
      * Changes the settings. Only the keys whose value changes are written:
      * one holding a choice this version can't read, which reads as the
      * default, stays as the newer version that chose it left it. Storage
      * that's full or gone leaves them as they were, which the log says,
-     * rather than stopping Orbit.
+     * rather than stopping Orbit: true when the settings hold the change
+     * now (written, or nothing to write), false when they couldn't be
+     * written, for a change that must not go on without it.
      */
-    suspend fun update(change: (AppSettings) -> AppSettings) {
-        try {
-            write(change)
-        } catch (failed: IOException) {
-            Logs.warn("Settings", "Couldn't write the settings", failed)
-        }
+    suspend fun update(change: (AppSettings) -> AppSettings): Boolean = try {
+        write(change)
+        true
+    } catch (failed: IOException) {
+        Logs.warn("Settings", "Couldn't write the settings", failed)
+        false
     }
 
     private suspend fun write(change: (AppSettings) -> AppSettings) {
@@ -208,6 +305,12 @@ class SettingsRepository internal constructor(private val store: DataStore<Prefe
             keep(Keys.newCardsADay) { it.newCardsADay }
             keep(Keys.reminders) { it.reminders }
             keep(Keys.notificationsAsked) { it.notificationsAsked }
+            keep(Keys.assistantConnections) { Connections.encode(it.assistantConnections) }
+            keep(Keys.defaultConnection) { it.defaultConnection.orEmpty() }
+            keep(Keys.assistantReadsOtherMaps) { it.assistantReadsOtherMaps }
+            keep(Keys.assistantChangesOtherMaps) { it.assistantChangesOtherMaps }
+            keep(Keys.assistantUsesWeb) { it.assistantUsesWeb }
+            keep(Keys.assistantPrivateMaps) { it.assistantPrivateMaps }
         }
     }
 
@@ -240,6 +343,12 @@ class SettingsRepository internal constructor(private val store: DataStore<Prefe
             newCardsADay = preferences.valueOf(Keys.newCardsADay)?.takeIf { it > 0 } ?: defaults.newCardsADay,
             reminders = preferences.valueOf(Keys.reminders) ?: defaults.reminders,
             notificationsAsked = preferences.valueOf(Keys.notificationsAsked) ?: defaults.notificationsAsked,
+            assistantConnections = Connections.decode(preferences.valueOf(Keys.assistantConnections)),
+            defaultConnection = preferences.valueOf(Keys.defaultConnection)?.ifEmpty { null },
+            assistantReadsOtherMaps = preferences.valueOf(Keys.assistantReadsOtherMaps) ?: defaults.assistantReadsOtherMaps,
+            assistantChangesOtherMaps = preferences.valueOf(Keys.assistantChangesOtherMaps) ?: defaults.assistantChangesOtherMaps,
+            assistantUsesWeb = preferences.valueOf(Keys.assistantUsesWeb) ?: defaults.assistantUsesWeb,
+            assistantPrivateMaps = preferences.valueOf(Keys.assistantPrivateMaps) ?: defaults.assistantPrivateMaps,
         )
     }
 }

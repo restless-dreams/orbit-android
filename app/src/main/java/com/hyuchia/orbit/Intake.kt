@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import com.hyuchia.orbit.data.AcceptedArrival
 import com.hyuchia.orbit.data.ChangedSinceAnsweredException
+import com.hyuchia.orbit.data.DroppedClipItem
 import com.hyuchia.orbit.data.ImportProgress
 import com.hyuchia.orbit.data.ImportResult
 import com.hyuchia.orbit.data.Importer
@@ -11,6 +12,7 @@ import com.hyuchia.orbit.data.MapRepository
 import com.hyuchia.orbit.data.VersionReason
 import com.hyuchia.orbit.data.WaitingArrivals
 import com.hyuchia.orbit.data.textHash
+import com.hyuchia.orbit.home.bringIn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -35,8 +37,12 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** What [Intake] did, waiting for a screen to take it: each is taken once ([Intake.take]). */
 sealed interface IntakeOutcome {
-    /** What a file opened with Orbit, or something shared to it, brought: import `request` ([ImportRequests]), when it was kept. */
-    class Imported(val result: ImportResult, val request: String? = null) : IntakeOutcome
+    /**
+     * What a file opened with Orbit, or something shared to it, brought: import `request` ([ImportRequests]), when it was
+     * kept. `shown` when a screen took it already, before Android stopped Orbit: what's left of it is said, but its map
+     * isn't opened again.
+     */
+    class Imported(val result: ImportResult, val request: String? = null, val shown: Boolean = false) : IntakeOutcome
 
     /** An answered arrival is in: its map opens. */
     class Opened(val id: String) : IntakeOutcome
@@ -44,6 +50,15 @@ sealed interface IntakeOutcome {
     /** An answered arrival couldn't be taken in, for `reason`: it's said, then `question` is asked again. */
     class AskAgain(val question: OtherVersion, val reason: String) : IntakeOutcome
 }
+
+/** Whether what an import came to leaves something on screen to read: a message, or notes, after its map opened. */
+internal val ImportResult.saysMore: Boolean
+    get() = when (this) {
+        is ImportResult.Imported -> notes.isNotEmpty()
+        is ImportResult.ImportedMany, is ImportResult.Failed -> true
+        is ImportResult.AlreadyHere -> false
+        is ImportResult.SeveralFiles -> summary?.saysMore == true
+    }
 
 /**
  * What comes into Orbit, done in the app's scope rather than a screen's:
@@ -129,15 +144,43 @@ class Intake(
     /** The imports running in this run of Orbit, by id, which no screen lets go of. */
     private val running: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    private val runningNow = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The imports running now, by id: a drop's zone says it's coming in while its import is among them. */
+    val importing: StateFlow<Set<String>> = runningNow.asStateFlow()
+
+    /** What lets go of each running drop's files once it's in: the permissions Android lent the screen it was let go on. */
+    private val releases = ConcurrentHashMap<String, () -> Unit>()
+
     /** A shortcut or another app asks Orbit for `request`: the screen there is takes it, or the next one. */
     fun request(request: AppRequest) {
         requests.trySend(request)
     }
 
-    /** A screen took `outcome`: no other one will, nor will one Android brings back ask for it again. */
+    /**
+     * A screen took `outcome`: no other one will. One Android brings back
+     * asks for it again only while what it says is on screen ([said]), and
+     * then doesn't open its map again.
+     */
     fun take(outcome: IntakeOutcome) {
         done.update { list -> list.filterNot { it === outcome } }
-        val request = (outcome as? IntakeOutcome.Imported)?.request ?: return
+        val imported = outcome as? IntakeOutcome.Imported ?: return
+        val request = imported.request ?: return
+
+        scope.launch(Dispatchers.IO) {
+            if (imported.result.saysMore) {
+                imports.shown(request)
+            } else {
+                imports.forget(request)
+            }
+
+            // Done either way, it never runs again: the maps it made needn't be noted with it.
+            maps.forgetPublication(request)
+        }
+    }
+
+    /** What import `request` came to was said, its message closed: no screen asks for it again. */
+    fun said(request: String) {
         scope.launch(Dispatchers.IO) { imports.forget(request) }
     }
 
@@ -149,6 +192,17 @@ class Intake(
 
     /** Files shared to Orbit while no map is open to take them: a new map, holding them. Gives the import's id. */
     fun newMapWithFiles(uris: List<Uri>): String = import(ImportRequests.Request(ImportRequests.FILES, addresses = uris.map { it.toString() }))
+
+    /**
+     * What was let go on the list of maps, `items` as the drag held them, all
+     * of `type` when it said one: maps, or a new map of its text. `release`
+     * lets go of the files' permissions once it's in. Gives the import's id.
+     */
+    fun importDrop(items: List<DroppedClipItem>, type: String?, release: () -> Unit = {}): String {
+        val id = UUID.randomUUID().toString()
+        releases[id] = release
+        return import(ImportRequests.Request(ImportRequests.DROP, items = items, type = type), id)
+    }
 
     /**
      * What a screen Android brought back was waiting for, the imports
@@ -169,21 +223,24 @@ class Intake(
                     continue
                 }
 
-                // What else it brought was said, or waits as a question every screen asks (see run).
-                val map = request.map?.takeIf { maps.exists(it) }
+                // What it came to is said again, the map it made opened unless a screen took it already; another version of a
+                // map here waits as a question every screen asks (see run). A record from before outcomes were kept has its map.
+                val kept = request.outcome?.result() ?: request.map?.let { ImportResult.Imported(it, maps.summary(it)?.title.orEmpty()) }
+                val result = kept?.takeUnless { it is ImportResult.Imported && !maps.exists(it.id) }
 
-                if (map != null) {
-                    post(IntakeOutcome.Imported(ImportResult.Imported(map, maps.summary(map)?.title.orEmpty()), id))
+                if (result != null) {
+                    post(IntakeOutcome.Imported(result, id, shown = request.shown))
                 } else {
                     imports.forget(id)
+                    maps.forgetPublication(id)
                 }
             }
         }
     }
 
-    private fun import(request: ImportRequests.Request): String {
-        val id = UUID.randomUUID().toString()
+    private fun import(request: ImportRequests.Request, id: String = UUID.randomUUID().toString()): String {
         running += id
+        runningNow.update { it + id }
 
         scope.launch {
             withContext(Dispatchers.IO) { imports.start(id, request) }
@@ -197,30 +254,52 @@ class Intake(
      * Runs import `id`, and keeps what it brought: the map it made, and a
      * map here already in another version, kept for every screen to ask
      * about, so the one Android brings back asks it even if Orbit stops
-     * before any screen did.
+     * before any screen did. Not before the maps are read: until then,
+     * nothing says whether they may change, nor which are here already.
      */
     private fun run(id: String, request: ImportRequests.Request) {
         running += id
+        runningNow.update { it + id }
 
         scope.launch {
             try {
-                // Each map it makes is kept with it as soon as it's there: run again after Orbit stopped, it makes only the rest.
-                val progress = ImportProgress(request.made, making = { map -> imports.made(id, map) }, unmaking = { map -> imports.unmade(id, map) })
+                maps.maps.filterNotNull().first()
+                // Each map it makes is kept with it as soon as it's there, and noted with the import's id as it shows up: run
+                // again after Orbit stopped, even before the import kept them, it makes only the rest.
+                val made = request.made.ifEmpty { withContext(Dispatchers.IO) { maps.published(id) }.orEmpty() }
+                val progress = ImportProgress(made, making = { map -> imports.made(id, map) }, unmaking = { map -> imports.unmade(id, map) }, key = id)
 
                 val result = when (request.kind) {
                     ImportRequests.FILE -> importer.importFile(request.uris.first(), resolver, progress)
                     ImportRequests.FILES -> importer.newMapWithFiles(request.uris, resolver, progress)
-                    else -> importer.importShared(request.text.orEmpty(), request.subject, progress)
+                    ImportRequests.TEXT -> importer.importShared(request.text.orEmpty(), request.subject, progress)
+                    ImportRequests.DROP -> bringIn(request.items, request.type, resolver, importer, words) { index ->
+                        ImportProgress(request.madeFor[index.toString()].orEmpty(), making = { map -> imports.madeFor(id, index, map) })
+                    }
+                    // Another version's, which this one can't read: it stays as it is, for that version.
+                    else -> return@launch
                 }
 
-                if (result is ImportResult.AlreadyHere) {
-                    waiting.keep(result, opens = true, ask = true)
+                // Other versions of maps here wait as questions every screen asks, even once Orbit stopped before one did.
+                val questions = when (result) {
+                    is ImportResult.AlreadyHere -> listOf(result to true)
+                    is ImportResult.SeveralFiles -> result.otherVersions.map { it to false }
+                    else -> emptyList()
                 }
 
-                withContext(Dispatchers.IO) { imports.finish(id, (result as? ImportResult.Imported)?.id) }
+                questions.forEach { (question, opens) -> waiting.keep(question, opens = opens, ask = true) }
+
+                if (result == null) {
+                    withContext(Dispatchers.IO) { imports.forget(id) }
+                    return@launch
+                }
+
+                withContext(Dispatchers.IO) { imports.finish(id, (result as? ImportResult.Imported)?.id, ImportRequests.Outcome.of(result)) }
                 post(IntakeOutcome.Imported(result, id))
             } finally {
                 running -= id
+                runningNow.update { it - id }
+                releases.remove(id)?.invoke()
             }
         }
     }
@@ -337,7 +416,11 @@ class Intake(
         if (again != null) {
             post(IntakeOutcome.AskAgain(OtherVersion(again, accepted.opens), reason))
         } else {
-            post(IntakeOutcome.Imported(ImportResult.Failed(reason)))
+            // Kept as what's left to say, so a screen Android brings back while it's said says it again.
+            val id = UUID.randomUUID().toString()
+            val failed = ImportResult.Failed(reason)
+            val kept = withContext(Dispatchers.IO) { imports.start(id, ImportRequests.Request(ImportRequests.SAID, done = true, outcome = ImportRequests.Outcome.of(failed))) }
+            post(IntakeOutcome.Imported(failed, id.takeIf { kept }))
         }
     }
 

@@ -1,6 +1,8 @@
 package com.hyuchia.orbit.map
 
+import android.content.res.Resources
 import android.graphics.BitmapFactory
+import android.icu.text.PluralRules
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,7 +34,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,9 +45,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -68,6 +70,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import java.text.NumberFormat
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -146,16 +150,18 @@ fun StylePanel(model: MapViewModel, ui: MapUi, sheet: Boolean) {
                 }
 
                 if (drifting) {
-                    var speed by remember(options.speed) { mutableFloatStateOf((options.speed ?: 90.0).toFloat()) }
-                    val seconds = speed.roundToInt()
-                    val turn = pluralStringResource(R.plurals.map_one_turn_every, seconds, seconds)
+                    // The map's speed as it has it: Orbit takes any, so one the slider can't set (a fraction of a second,
+                    // or past its ends) says what it is, and stays until the slider sets another.
+                    val kept = options.speed?.takeIf { it.isFinite() && it > 0.0 } ?: DRIFT_SECONDS
+                    var picked by remember(options.speed) { mutableStateOf<Float?>(null) }
+                    val turn = turnEvery(LocalContext.current.resources, picked?.roundToInt()?.toDouble() ?: kept)
                     Text(turn, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     // Orbit's own slider: Material's throws in a panel beside the map on a tablet (see OrbitSlider). A tick each 10 seconds.
                     OrbitSlider(
-                        value = speed,
-                        onValueChange = { speed = it },
-                        valueRange = 20f..180f,
-                        onValueChangeFinished = { set("speed", JsonPrimitive(speed.roundToInt())) },
+                        value = picked ?: kept.toFloat().coerceIn(DRIFT_RANGE),
+                        onValueChange = { picked = it },
+                        valueRange = DRIFT_RANGE,
+                        onValueChangeFinished = { picked?.let { set("speed", JsonPrimitive(it.roundToInt())) } },
                         label = stringResource(R.string.map_drift),
                         valueDescription = turn,
                         ticks = 16,
@@ -168,6 +174,39 @@ fun StylePanel(model: MapViewModel, ui: MapUi, sheet: Boolean) {
             }
         }
     }
+}
+
+/** One turn of a drifting orbit takes this many seconds where the map says none, as in Orbit. */
+private const val DRIFT_SECONDS = 90.0
+
+/** The seconds a turn takes that the slider sets. */
+private val DRIFT_RANGE = 20f..180f
+
+/**
+ * "One turn every 90 seconds", for a turn of `seconds`: as Orbit takes it, a
+ * fraction of a second too (0.5) and in the plural the number's language
+ * says it with, from `resources`' language.
+ */
+internal fun turnEvery(resources: Resources, seconds: Double): String {
+    val locale = resources.configuration.locales[0]
+    val number = NumberFormat.getNumberInstance(locale).apply { maximumFractionDigits = 2 }.format(seconds)
+    return resources.getQuantityString(R.plurals.map_one_turn_every, pluralQuantity(seconds, locale), number)
+}
+
+/**
+ * A whole number that takes the plural `value` takes in `locale`, for
+ * Android's plurals, which take whole numbers alone: `value` itself when
+ * it's whole, else the first that does (0.5 seconds in English, 0,5
+ * segundo in Portuguese).
+ */
+private fun pluralQuantity(value: Double, locale: Locale): Int {
+    if (value % 1.0 == 0.0 && value < Int.MAX_VALUE) {
+        return value.toInt()
+    }
+
+    val rules = PluralRules.forLocale(locale)
+    val plural = rules.select(value)
+    return (0..1_000).firstOrNull { rules.select(it.toDouble()) == plural } ?: 0
 }
 
 /** How many levels of ideas the map shows: all of them, or 1 to 4, as chips that read as radio buttons. */

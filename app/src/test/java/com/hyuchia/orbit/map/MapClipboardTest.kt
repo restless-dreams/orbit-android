@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,6 +68,28 @@ class MapClipboardTest {
         BrokenProvider.failure = SecurityException("Not yours")
 
         assertEquals(Clip.Picture(picture), MapClipboard(context).read())
+    }
+
+    @Test
+    fun `a clip that says no type at all pastes nothing, rather than closing Orbit`() {
+        // An address no provider answers for, so only the clip could say what it is: it says nothing.
+        val clip = ClipData(ClipDescription("address", emptyArray()), ClipData.Item(Uri.parse("file:///somewhere/else")))
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+        val clipboard = MapClipboard(context)
+
+        assertNull(clipboard.pasteable())
+        assertNull(clipboard.read())
+    }
+
+    @Test
+    fun `a picture whose clip says it's text first pastes as the picture it's offered as`() {
+        val address = Uri.parse("file:///somewhere/else/lake.jpg")
+        val clip = ClipData(ClipDescription("picture", arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN, "image/jpeg")), ClipData.Item(address))
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+        val clipboard = MapClipboard(context)
+
+        assertEquals(Pasteable.Picture, clipboard.pasteable())
+        assertEquals(Clip.Picture(address), clipboard.read())
     }
 
     private companion object {

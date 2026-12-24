@@ -50,6 +50,8 @@
 
     <!-- Mostrar a apresentação em navegadores na rede local -->
     <string name="present_connect_to_the_wifi">Conecte este dispositivo à rede Wi-Fi da sala, ou ative o hotspot dele e conecte o notebook a ele. Depois, volte aqui.</string>
+    <!-- On a network that gives this device no address to type, as a Wi-Fi with IPv6 alone. -->
+    <string name="present_no_address_here">Nesta rede, este dispositivo não tem um endereço que outros possam digitar, como numa rede Wi-Fi só com IPv6. Ative o hotspot dele e conecte o notebook a ele. Depois, volte aqui.</string>
     <string name="present_open_in_a_browser">Em um notebook, no navegador de uma TV ou nos celulares da sala, na mesma rede Wi-Fi, abra:</string>
     <string name="present_qr_code_for_address">Código QR deste endereço</string>
     <string name="present_lockout">Um dispositivo digitou códigos errados demais, então precisa esperar antes de tentar de novo. Se não foi ninguém da sala, pare de mostrar e mostre de novo para ter um novo código.</string>

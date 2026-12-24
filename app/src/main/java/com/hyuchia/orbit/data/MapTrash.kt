@@ -46,6 +46,9 @@ data class TrashedMap(
 
     /** Orbit can't read its file: it's listed by its id, to restore or delete like any other. */
     val unreadable: Boolean = false,
+
+    /** The id links to it name it by, from its text (see [MapOutline.orbitId]): a link to it says it's in the trash. */
+    val orbitId: String? = null,
 )
 
 /**
@@ -67,13 +70,20 @@ internal class MapTrash(store: MapStore) : MapPart(store) {
      * saying so is read ([seeFolderRemovals]). Its history and that mark go
      * into its folder before it moves, so the one move takes them all: a
      * step that fails leaves the map where it was, as it was, and it returns
-     * null, as it does when Orbit can't move it.
+     * null, as it does when Orbit can't move it. With `unlessChangedFrom`,
+     * the text a caller found the map with, a map whose text is no longer
+     * that stays where it is, and this returns null: it's told under the
+     * same lock its writes take, so no change can land between the two.
      */
-    suspend fun delete(id: String, byFolder: Boolean = false): TrashedMap? = withContext(Dispatchers.IO) {
+    suspend fun delete(id: String, byFolder: Boolean = false, unlessChangedFrom: String? = null): TrashedMap? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val folder = folder(id)
 
-            if (!folder.isDirectory || !canWrite.value) {
+            if (!folder.isDirectory || !mayWrite) {
+                return@withLock null
+            }
+
+            if (unlessChangedFrom != null && runCatching { File(folder, MAP_FILE).readTextSafely() }.getOrNull() != unlessChangedFrom) {
                 return@withLock null
             }
 
@@ -141,13 +151,15 @@ internal class MapTrash(store: MapStore) : MapPart(store) {
                 }
             }
 
-            trashDirectory.mkdirs()
+            makeDirectoriesDurably(trashDirectory)
             val trashedFolder = File(trashDirectory, "$id-${clock()}")
 
             if (!rename(folder, trashedFolder)) {
                 undo(historyCarried)
                 return@withLock null
             }
+
+            syncParents(folder, trashedFolder)
 
             summaries.update { maps -> maps?.filterNot { it.id == id } }
             val item = trashedMap(trashedFolder)
@@ -256,7 +268,7 @@ internal class MapTrash(store: MapStore) : MapPart(store) {
     suspend fun restore(item: TrashedMap): String? = withContext(Dispatchers.IO) {
         mutex.withLock {
             // One whose text went as it was deleted for good, its details staying, is no map to bring back: it only goes.
-            if (!File(item.folder, MAP_FILE).isFile || !canWrite.value) {
+            if (!File(item.folder, MAP_FILE).isFile || !mayWrite) {
                 return@withLock null
             }
 
@@ -276,6 +288,9 @@ internal class MapTrash(store: MapStore) : MapPart(store) {
             if (!rename(item.folder, folder)) {
                 return@withLock null
             }
+
+            // Back among the maps on the disk before its deletion goes: a power cut can't leave it in the trash without it.
+            syncParents(item.folder, folder)
 
             // Its file stays in the folder; if it's gone from there already, it's written again as a new one.
             val record = metadata.sync
@@ -361,11 +376,12 @@ internal class MapTrash(store: MapStore) : MapPart(store) {
      */
     suspend fun deleteForever(item: TrashedMap): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (!canWrite.value) {
+            if (!mayWrite) {
                 return@withLock false
             }
 
             val gone = deleteTrashedFolder(item.folder)
+            syncParents(item.folder)
             val left = if (gone) null else stillThere(item.folder)
             trashed.update { items -> items.mapNotNull { if (it.folder == item.folder) left else it } }
             gone
@@ -387,7 +403,7 @@ internal class MapTrash(store: MapStore) : MapPart(store) {
      */
     suspend fun emptyTrash(keeping: (TrashedMap) -> Boolean = { false }): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (!canWrite.value) {
+            if (!mayWrite) {
                 return@withLock 0
             }
 
@@ -405,6 +421,7 @@ internal class MapTrash(store: MapStore) : MapPart(store) {
                 }
             }
 
+            syncDirectory(trashDirectory)
             trashed.value = (kept + stayed).sortedByDescending { it.deleted }
             stayed.size
         }
@@ -516,6 +533,7 @@ internal class MapTrash(store: MapStore) : MapPart(store) {
             cover = metadata.cover?.takeIf { metadata.isPrivate },
             folder = folder,
             unreadable = outline == null,
+            orbitId = outline?.orbitId,
         )
     }
 
@@ -586,7 +604,7 @@ internal class MapTrash(store: MapStore) : MapPart(store) {
             return folder
         }
 
-        return renamed.takeIf { !it.exists() && folder.renameTo(it) }
+        return renamed.takeIf { !it.exists() && renameDurably(folder, it) }
     }
 
     /**

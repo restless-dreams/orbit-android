@@ -5,9 +5,13 @@ import com.hyuchia.orbit.page.EditedMap
 import com.hyuchia.orbit.page.PageException
 import com.hyuchia.orbit.page.Renamed
 import com.hyuchia.orbit.study.StudyCard
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.File
@@ -248,7 +252,7 @@ class MapEditsTest {
         val (repository, _) = loaded()
         val edits = MapEdits(repository, { _, _, _ -> throw tooOld }, words)
         val id = repository.add("---\ntags: [work]\n---\n# Plan\n")
-        val why = MapEditResult.PageFailed(tooOld.message!!)
+        val why = MapEditResult.PageFailed(tooOld.message!!, kind = PageException.Kind.TooOld)
 
         assertEquals(why, edits.rename(id, "Roadmap"))
         assertEquals(why, edits.setTags(id, listOf("home")))
@@ -288,7 +292,7 @@ class MapEditsTest {
         val changed = tagged.filter { MapTags.read(repository.read(it)) == listOf("office") }
         assertEquals(1, renamed.changed)
         assertEquals(1, changed.size)
-        assertEquals((tagged - changed.toSet()).associateWith { MapEditResult.PageFailed("The page didn't answer") }, renamed.kept)
+        assertEquals((tagged - changed.toSet()).associateWith { MapEditResult.PageFailed("The page didn't answer", kind = PageException.Kind.DidNotAnswer) }, renamed.kept)
         assertEquals(listOf("work", "work"), (tagged - changed.toSet()).map { MapTags.read(repository.read(it)).single() })
         assertEquals(2, asked.size)
     }
@@ -346,10 +350,99 @@ class MapEditsTest {
         val renamed = edits.renameTag("work", "office")
 
         assertEquals(2, renamed.changed)
-        assertEquals(mapOf(tagged[1] to MapEditResult.PageFailed("La página no pudo hacer el cambio", lasting = false)), renamed.kept)
+        assertEquals(mapOf(tagged[1] to MapEditResult.PageFailed("La página no pudo hacer el cambio", lasting = false, kind = PageException.Kind.Refused)), renamed.kept)
         assertEquals(listOf("office", "work", "office"), tagged.map { MapTags.read(repository.read(it)).single() })
         // The refused map is tried twice, on two pages; each of the others once.
         assertEquals(4, asked.size)
-        assertEquals(MapEditResult.PageFailed("La página no pudo hacer el cambio", lasting = false), edits.rename(tagged[1], "Proyecto"))
+        assertEquals(MapEditResult.PageFailed("La página no pudo hacer el cambio", lasting = false, kind = PageException.Kind.Refused), edits.rename(tagged[1], "Proyecto"))
+    }
+
+    /**
+     * Edits whose first try waits for `release` before the page answers it,
+     * as a page that answers late does; the others go straight on. What each
+     * was asked to do, by its title or tags, is in `asked`, in order.
+     */
+    private fun lateFirst(repository: MapRepository, release: CompletableDeferred<Unit>, started: CompletableDeferred<Unit>, asked: MutableList<String>): MapEdits {
+        var first = true
+
+        val late = MapTextEditor { markdown, title, tags ->
+            asked += title ?: tags.toString()
+
+            if (first) {
+                first = false
+                started.complete(Unit)
+                release.await()
+            }
+
+            EditedMap(markdown = (title?.let { MapText.retitle(markdown, it, words) } ?: markdown).let { text -> tags?.let { MapTags.write(text, it) } ?: text })
+        }
+
+        return MapEdits(repository, late, words)
+    }
+
+    @Test
+    fun `a map's tags changed twice keep the second change, even when the page answers the first late`() = runTest {
+        val (repository, _) = loaded()
+        val id = repository.add("# Trip\n")
+        val release = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val asked = mutableListOf<String>()
+        val edits = lateFirst(repository, release, started, asked)
+
+        val first = async { edits.setTags(id, listOf("First")) }
+        started.await()
+        val second = async { edits.setTags(id, listOf("Second")) }
+        runCurrent()
+
+        // The second waits for the first, rather than landing before it.
+        assertFalse(second.isCompleted)
+        assertEquals(listOf("[First]"), asked)
+
+        release.complete(Unit)
+
+        assertEquals(MapEditResult.Written, first.await())
+        assertEquals(MapEditResult.Written, second.await())
+        assertEquals(listOf("[First]", "[Second]"), asked)
+        assertEquals(listOf("Second"), MapTags.read(repository.read(id)))
+    }
+
+    @Test
+    fun `a map renamed twice keeps the second name, even when the page answers the first late`() = runTest {
+        val (repository, _) = loaded()
+        val id = repository.add("# Trip\n")
+        val release = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val asked = mutableListOf<String>()
+        val edits = lateFirst(repository, release, started, asked)
+
+        val first = async { edits.rename(id, "Lisbon") }
+        started.await()
+        val second = async { edits.rename(id, "Porto") }
+        runCurrent()
+        release.complete(Unit)
+
+        assertEquals(MapEditResult.Written, first.await())
+        assertEquals(MapEditResult.Written, second.await())
+        assertEquals("Porto", repository.summary(id)!!.title)
+        assertEquals(listOf("Lisbon", "Porto"), asked)
+    }
+
+    @Test
+    fun `a change to one map doesn't wait for a late page on another`() = runTest {
+        val (repository, _) = loaded()
+        val late = repository.add("# Trip\n")
+        val other = repository.add("# Plan\n")
+        val release = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val edits = lateFirst(repository, release, started, mutableListOf())
+
+        val first = async { edits.rename(late, "Lisbon") }
+        started.await()
+
+        assertEquals(MapEditResult.Written, edits.rename(other, "Porto"))
+        assertEquals("Porto", repository.summary(other)!!.title)
+
+        release.complete(Unit)
+        assertEquals(MapEditResult.Written, first.await())
     }
 }

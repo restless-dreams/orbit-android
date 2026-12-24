@@ -45,6 +45,13 @@ class MapOpeningTest {
     }
 
     @Test
+    fun `Home's assistant takes the map's place beside the list, and a map it opens takes its place`() {
+        assertEquals(listOf(HomeKey, HomeAssistantKey), homeAssistantOpening(listOf(HomeKey, MapKey("trip"), SettingsKey)))
+        assertEquals(listOf(HomeKey, HomeAssistantKey), homeAssistantOpening(listOf(HomeKey, HomeAssistantKey)))
+        assertEquals(listOf(HomeKey, MapKey("trip")), mapOpening(listOf(HomeKey, HomeAssistantKey), "trip", present = false, study = false).backStack)
+    }
+
+    @Test
     fun `only showing a map works as it did`() {
         val shown = listOf(HomeKey, MapKey("trip"))
         assertEquals(shown, mapOpening(shown, "trip", present = false, study = false).backStack)

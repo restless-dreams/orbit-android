@@ -206,16 +206,18 @@ fun rememberSecondScreen(): Int? {
 /**
  * The audience for a presentation of the map in `mapFolder`: a TV the phone
  * is casting to, else a second screen, else none. Made and closed as screens
- * come and go. A TV gets the map's pictures that can't go clean only when
- * they're among `asTheyAre`, as the presenter chose, as they were then.
+ * come and go, each told to `onAudience` (null as one goes), which decides
+ * whether the presentation goes to it: a TV only once the presenter has
+ * answered for its pictures. A TV gets the map's pictures that can't go
+ * clean only when they're among `asTheyAre`, as the presenter chose, as
+ * they were then.
  */
 @Composable
-fun rememberAudience(mapFolder: File, asTheyAre: () -> AsTheyAreFiles, onAudience: (Audience?) -> Unit): Audience? {
+fun rememberAudience(mapFolder: File, asTheyAre: () -> AsTheyAreFiles, onAudience: (Audience?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val secondScreen = rememberSecondScreen()
     val tv = tvCasting.rememberTv()
-    var audience by remember { mutableStateOf<Audience?>(null) }
 
     DisposableEffect(secondScreen, tv) {
         val display = secondScreen?.let { context.getSystemService(DisplayManager::class.java).getDisplay(it) }
@@ -226,15 +228,11 @@ fun rememberAudience(mapFolder: File, asTheyAre: () -> AsTheyAreFiles, onAudienc
             else -> null
         }
 
-        audience = made
         onAudience(made)
 
         onDispose {
             onAudience(null)
             made?.close()
-            audience = null
         }
     }
-
-    return audience
 }

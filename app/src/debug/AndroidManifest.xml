@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Debug builds alone: the assistant's device checks talk to a fake maker over plain HTTP, on the device itself
+    (127.0.0.1), or on the computer, from an emulator (10.0.2.2) or through adb reverse (localhost). Release builds
+    have no network security config at all, so Android's default keeps plain HTTP closed in them
+    (ReleaseHasNoPlainHttpTest).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application android:networkSecurityConfig="@xml/debug_network_security" />
+
+</manifest>

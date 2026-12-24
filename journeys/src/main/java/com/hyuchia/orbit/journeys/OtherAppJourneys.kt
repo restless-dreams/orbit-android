@@ -7,28 +7,35 @@ import android.net.Uri
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.StyleSpan
+import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
 import com.hyuchia.orbit.journeys.Orbit.WELCOME
 import com.hyuchia.orbit.journeys.Orbit.WELCOME_CARD
 import com.hyuchia.orbit.journeys.Orbit.clear
+import com.hyuchia.orbit.journeys.Orbit.closeWithBack
 import com.hyuchia.orbit.journeys.Orbit.described
 import com.hyuchia.orbit.journeys.Orbit.drawn
 import com.hyuchia.orbit.journeys.Orbit.findOnHome
 import com.hyuchia.orbit.journeys.Orbit.focusedField
 import com.hyuchia.orbit.journeys.Orbit.home
 import com.hyuchia.orbit.journeys.Orbit.label
+import com.hyuchia.orbit.journeys.Orbit.mapText
 import com.hyuchia.orbit.journeys.Orbit.onTheMap
 import com.hyuchia.orbit.journeys.Orbit.openMap
 import com.hyuchia.orbit.journeys.Orbit.start
 import com.hyuchia.orbit.journeys.Orbit.stopInTheBackground
 import com.hyuchia.orbit.journeys.Phone.context
 import com.hyuchia.orbit.journeys.Phone.device
+import com.hyuchia.orbit.journeys.Phone.eventually
 import com.hyuchia.orbit.journeys.Phone.gone
+import com.hyuchia.orbit.journeys.Phone.keyboard
 import com.hyuchia.orbit.journeys.Phone.shell
 import com.hyuchia.orbit.journeys.Phone.shows
 import com.hyuchia.orbit.journeys.Phone.tapWhenStill
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -183,6 +190,31 @@ class OtherAppJourneys {
     }
 
     @Test
+    fun anUpdateAnsweredRightBeforeAndroidStopsOrbitHappensOnce() {
+        val lisbon = "0b6c3f5e-2d4a-4f1b-8e7c-5a9d1c2e3f40"
+        send(Intent(Intent.ACTION_VIEW).setDataAndType(handedZip("lisbon.zip", "# Lisbon\n\n## Alfama\n", lisbon), "application/zip").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        drawn("Lisbon")
+        val changed = handedZip("lisbon-changed.zip", "# Lisbon\n\n## Alfama\n\n## Belém\n", lisbon)
+        send(Intent(Intent.ACTION_VIEW).setDataAndType(changed, "application/zip").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        label("Another version of “Lisbon”")
+
+        // Answered, and Orbit out of sight and stopped at once, whatever its update had got to: it's finished as Orbit
+        // starts again, once, and the question doesn't come back.
+        tapWhenStill(By.clazz("android.widget.TextView").text("Update").pkg(ORBIT), "the question's Update")
+        stopInTheBackground()
+        start()
+        drawn("Lisbon")
+        onTheMap("Belém")
+
+        // One map of it on Home, updated: not one beside the other, nor the question again. Home's search is for what
+        // both versions hold, so it would find the earlier one too.
+        described("Back to your maps").click()
+        findOnHome("Lisbon", "Alfama")
+        assertEquals("Lisbon's maps on Home", 1, device.findObjects(By.clazz("android.widget.TextView").textStartsWith("Lisbon").pkg(ORBIT)).size)
+        assertFalse("The question came back", device.hasObject(By.text("Another version of “Lisbon”").pkg(ORBIT)))
+    }
+
+    @Test
     fun textSharedToAttachToAnOrbitIdeaJoinsTheIdeaInFocus() {
         openMap(WELCOME_CARD)
         drawn(WELCOME)
@@ -204,14 +236,13 @@ class OtherAppJourneys {
         shell("cmd statusbar add-tile $TILE")
         device.pressHome()
 
-        // Quick Settings pulled down, and Orbit's tile, first there, tapped as people tap it: once it takes a tap, as it
-        // shows once Android has bound its service and it listens. A tap that reached it sooner was dropped, on a busy
-        // Android 10 ("Managed to get click on non-listening state").
+        // Quick Settings pulled down, and Orbit's tile, first there, tapped as people tap it: once it takes a tap
+        // ([tapTheTile]).
         device.openQuickSettings()
-        tapWhenStill(By.desc("Add an idea").clickable(true).pkg(SYSTEM_UI), "Orbit's tile in Quick Settings, taking taps")
+        tapTheTile("Orbit's tile in Quick Settings, taking taps")
 
         // The sheet to catch ideas opens over whatever is on screen, the map Orbit offers first chosen.
-        label("Add to a map")
+        captureSheet()
         shows(By.clazz("android.widget.EditText").text(WELCOME_CARD).pkg(ORBIT), "the map to add to")
         focusedField().text = "Fado night"
         tapWhenStill(By.clazz("android.widget.TextView").text("Add").pkg(ORBIT), "the sheet's Add")
@@ -228,15 +259,15 @@ class OtherAppJourneys {
         shell("cmd statusbar add-tile $TILE")
         device.pressHome()
         device.openQuickSettings()
-        tapWhenStill(By.desc("Add an idea").clickable(true).pkg(SYSTEM_UI), "Orbit's tile in Quick Settings, taking taps")
-        label("Add to a map")
+        tapTheTile("Orbit's tile in Quick Settings, taking taps")
+        captureSheet()
         focusedField().text = "Fado night"
 
         // Away to the home screen before adding it, and Android stops Orbit there: the tile brings back the sheet as it was.
         stopInTheBackground()
         device.openQuickSettings()
-        tapWhenStill(By.desc("Add an idea").clickable(true).pkg(SYSTEM_UI), "Orbit's tile in Quick Settings, taking taps again")
-        label("Add to a map")
+        tapTheTile("Orbit's tile in Quick Settings, taking taps again")
+        captureSheet()
         shows(By.clazz("android.widget.EditText").text(WELCOME_CARD).pkg(ORBIT), "the map to add to")
         shows(By.clazz("android.widget.EditText").text("Fado night").pkg(ORBIT), "the idea typed before")
         tapWhenStill(By.clazz("android.widget.TextView").text("Add").pkg(ORBIT), "the sheet's Add")
@@ -246,6 +277,64 @@ class OtherAppJourneys {
         openMap(WELCOME_CARD)
         drawn(WELCOME)
         onTheMap("Fado night")
+    }
+
+    @Test
+    fun anIdeaAddedFromQuickCaptureAsAndroidStopsOrbitLandsOnce() {
+        shell("cmd statusbar add-tile $TILE")
+        device.pressHome()
+        device.openQuickSettings()
+        tapTheTile("Orbit's tile in Quick Settings, taking taps")
+        captureSheet()
+        focusedField().text = "Fado night"
+
+        // Added, and away to the home screen at once, where Android stops Orbit, wherever adding it had got to.
+        tapWhenStill(By.clazz("android.widget.TextView").text("Add").pkg(ORBIT), "the sheet's Add")
+        stopInTheBackground()
+
+        // The tile brings the sheet back, with the idea only when it isn't in the map yet: added again then, as people
+        // add what the sheet still holds, it's in the map once.
+        device.openQuickSettings()
+        tapTheTile("Orbit's tile in Quick Settings, taking taps again")
+        captureSheet()
+        shows(By.clazz("android.widget.EditText").text(WELCOME_CARD).pkg(ORBIT), "the map to add to")
+
+        if (device.hasObject(By.clazz("android.widget.EditText").text("Fado night").pkg(ORBIT))) {
+            Log.i("Journeys", "Quick capture came back with the idea: adding it again")
+            tapWhenStill(By.clazz("android.widget.TextView").text("Add").pkg(ORBIT), "the sheet's Add again")
+            gone(By.text("Add to a map").pkg(ORBIT), "the sheet")
+        } else {
+            Log.i("Journeys", "Quick capture came back without the idea")
+            closeWithBack(By.text("Add to a map").pkg(ORBIT), "the sheet")
+        }
+
+        start()
+        openMap(WELCOME_CARD)
+        drawn(WELCOME)
+        assertEquals("Times the idea is in the map", 1, Regex("Fado night").findAll(mapText()).count())
+    }
+
+    /**
+     * Taps Orbit's tile in the open Quick Settings once it takes a tap: once Android has handed Quick Settings the
+     * tile's service, which it binds as Quick Settings opens and tells to listen as soon as it's bound, and the tile
+     * stays where it is. A tap that reached it sooner was dropped, on a busy Android 10 ("Managed to get click on
+     * non-listening state"). Android says the service is bound in its list of services: its binding "received".
+     */
+    private fun tapTheTile(what: String) {
+        eventually("Orbit's tile service bound by Quick Settings") { shell("dumpsys activity services $TILE").contains("received=true") }
+        tapWhenStill(By.desc("Add an idea").clickable(true).pkg(SYSTEM_UI), what)
+    }
+
+    /**
+     * Waits for quick capture's sheet, opened or brought back by the tile, until it's ready as people see it: its title,
+     * and the keyboard it asks Android for once its window has the focus, up (or, on a phone with keys of its own,
+     * not), as Android says it ([Phone.keyboard]). On a busy emulator the keyboard can come up a second after it's
+     * asked for, and the screen tells UiAutomator of it later still: until it's up, a Back meant for the sheet goes to
+     * it, and a tap aimed at the sheet's buttons can land on its keys.
+     */
+    private fun captureSheet() {
+        label("Add to a map")
+        eventually("the keyboard the sheet asks for") { keyboard()?.let { it.asked && it.settled } == true }
     }
 
     private companion object {

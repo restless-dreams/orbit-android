@@ -16,9 +16,11 @@ import com.hyuchia.orbit.Logs
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.MEDIA_DIRECTORY
+import com.hyuchia.orbit.data.MapLink
 import com.hyuchia.orbit.data.requireRoom
 import com.hyuchia.orbit.data.watched
 import com.hyuchia.orbit.page.findActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -75,19 +77,30 @@ suspend fun shareMapExport(context: Context, mapId: String, name: String, mimeTy
 fun shareMapFile(context: Context, mapId: String, file: File, mimeType: String, title: String): Boolean =
     shareMade(context, file, mimeType, title, goes = { !context.container.privateMaps.hidesNow(mapId) })
 
+/** How opening a map's file in another app went ([openMapExport]). */
+enum class Opened {
+    /** An app opened it. */
+    InApp,
+
+    /** Nothing opened: the map showed locked as it would have. */
+    Locked,
+
+    /** Nothing opened: no app on the phone opens a file like it. */
+    NoApp,
+}
+
 /**
  * Makes a file of the map `mapId` in the cache, as [shareMapExport] does,
  * and opens it in the app the phone has for `mimeType` rather than the
  * share sheet: only while the map doesn't show locked, as it is right
  * before it would. One that locked while the file was made opens nothing,
- * and the file goes. A private map's file goes as private maps lock
- * ([com.hyuchia.orbit.privacy.PrivateCopies]), as an idea's file opened in
- * another app does. What makes a big file says how big it is first, to its
- * [ExportRoom]. Says whether an app opened it. Throws when the file can't
- * be made whole: [com.hyuchia.orbit.data.OutputFailed] when there's no room
- * for it.
+ * and the file goes, as it does when no app opens it. A private map's file
+ * goes as private maps lock ([com.hyuchia.orbit.privacy.PrivateCopies]).
+ * What makes a big file says how big it is first, to its [ExportRoom]. Says
+ * whether an app opened it, and why not. Throws when the file can't be made
+ * whole: [com.hyuchia.orbit.data.OutputFailed] when there's no room for it.
  */
-suspend fun openMapExport(context: Context, mapId: String, name: String, mimeType: String, write: suspend ExportRoom.(OutputStream) -> Unit): Boolean {
+suspend fun openMapExport(context: Context, mapId: String, name: String, mimeType: String, write: suspend ExportRoom.(OutputStream) -> Unit): Opened {
     val container = context.container
 
     return openExport(
@@ -103,7 +116,8 @@ suspend fun openMapExport(context: Context, mapId: String, name: String, mimeTyp
 /**
  * [openMapExport] into `exports`: the file is made, then let go when the
  * map `hides` now, else kept until private maps lock (`keep`) when it
- * `isPrivate`, and opened (`open`).
+ * `isPrivate`, and opened (`open`): let go too when no app opens it. One
+ * `keep` refuses, with an [IOException], is opened in no app.
  */
 internal suspend fun openExport(
     exports: File,
@@ -113,7 +127,7 @@ internal suspend fun openExport(
     isPrivate: () -> Boolean,
     keep: (File) -> Unit,
     open: (File) -> Boolean,
-): Boolean {
+): Opened {
     val file = checkNotNull(
         makeExport(exports, name) { output ->
             write(output)
@@ -123,7 +137,7 @@ internal suspend fun openExport(
 
     if (hides()) {
         forgetExport(file)
-        return false
+        return Opened.Locked
     }
 
     // The app it opens in reads it while it's open: a private map's goes as soon as private maps lock.
@@ -131,7 +145,20 @@ internal suspend fun openExport(
         keep(file)
     }
 
-    return open(file)
+    val opened = try {
+        open(file)
+    } catch (failed: Throwable) {
+        forgetExport(file)
+        throw failed
+    }
+
+    // No app took it: no one will read it.
+    if (!opened) {
+        forgetExport(file)
+        return Opened.NoApp
+    }
+
+    return Opened.InApp
 }
 
 /** Opens a file in the app the phone has for `mimeType`, with leave to read it. False when no app opens it. */
@@ -168,22 +195,34 @@ internal fun shareMade(context: Context, file: File, mimeType: String, title: St
  */
 suspend fun makeExport(context: Context, name: String, write: suspend ExportRoom.(OutputStream) -> Boolean): File? = makeExport(File(context.cacheDir, EXPORTS), name, write)
 
-/** [makeExport] into `exports`. */
-internal suspend fun makeExport(exports: File, name: String, write: suspend ExportRoom.(OutputStream) -> Boolean): File? = withContext(Dispatchers.IO) {
-    val file = exportDestination(exports, name, System.currentTimeMillis())
-    val room = ExportRoom(file.parentFile ?: exports)
-    var made = false
+/**
+ * [makeExport] into `exports`. One stopped once it's whole, before it's
+ * given back, goes too: nothing would ever hand it on, or let it go.
+ */
+internal suspend fun makeExport(exports: File, name: String, write: suspend ExportRoom.(OutputStream) -> Boolean): File? {
+    var whole: File? = null
 
-    try {
-        made = file.outputStream().watched().buffered().use { room.write(it) }
-    } finally {
-        // Half an export is of no use to the app it would go to.
-        if (!made) {
-            forgetExport(file)
+    return try {
+        withContext(Dispatchers.IO) {
+            val file = exportDestination(exports, name, System.currentTimeMillis())
+            val room = ExportRoom(file.parentFile ?: exports)
+            var made = false
+
+            try {
+                made = file.outputStream().watched().buffered().use { room.write(it) }
+            } finally {
+                // Half an export is of no use to the app it would go to.
+                if (!made) {
+                    forgetExport(file)
+                }
+            }
+
+            file.takeIf { made }?.also { whole = it }
         }
+    } catch (stopped: CancellationException) {
+        whole?.let(::forgetExport)
+        throw stopped
     }
-
-    file.takeIf { made }
 }
 
 /**
@@ -374,8 +413,23 @@ fun isWebPicture(address: String): Boolean {
     return clean.startsWith("data:image/", ignoreCase = true) || linkScheme(clean).let { it == "http" || it == "https" }
 }
 
-/** Opens a web page in a tab that keeps the app's colors, or a mail, call or text link in its app. Other links stay closed. */
-fun openLink(context: Context, url: String) {
+/**
+ * Opens a web page in a tab that keeps the app's colors, or a mail, call or
+ * text link in its app. A link to another of Orbit's maps (`orbit:`) never
+ * leaves Orbit: it goes to `onMapLink`, which follows it, and without one it
+ * stays closed, as other links do.
+ */
+fun openLink(context: Context, url: String, onMapLink: ((String) -> Unit)? = null) {
+    if (MapLink.isMapLink(url)) {
+        if (onMapLink != null) {
+            onMapLink(cleanLink(url))
+        } else {
+            Logs.warn("Orbit", "Not following a link between maps from here")
+        }
+
+        return
+    }
+
     val scheme = linkScheme(url)
 
     if (scheme == null) {

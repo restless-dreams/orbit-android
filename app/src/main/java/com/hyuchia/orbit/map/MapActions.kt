@@ -50,6 +50,10 @@ internal fun actOnIdea(model: MapViewModel, ui: MapUi, dialogs: MapDialogsState,
         NodeAction.AddFiles -> dialogs.pickingFiles = node.id
         NodeAction.PlaySound -> model.toggleSound(node.id)
         NodeAction.Sketch -> model.sketch(node.id)
+        NodeAction.LinkToMap -> dialogs.linkingToMap = node.id
+        NodeAction.CopyLink -> model.linking.copyLink(node.id)
+        NodeAction.MakeMapOfItsOwn -> model.makeMapOfItsOwn(node.id)
+        NodeAction.AskAssistant -> model.show(Panel.Assistant(subject = node.id))
         is NodeAction.ChangeGoal -> {
             dialogs.changingGoal = node.id
             dialogs.goalChange = action.change

@@ -44,12 +44,12 @@ import com.hyuchia.orbit.data.AppSettings
 import com.hyuchia.orbit.data.AsTheyAreFiles
 import com.hyuchia.orbit.data.MediaSummary
 import com.hyuchia.orbit.data.Uncleaned
+import com.hyuchia.orbit.nearby.AddressOrWhyNot
 import com.hyuchia.orbit.nearby.AddressText
 import com.hyuchia.orbit.nearby.BrowserPresenting
 import com.hyuchia.orbit.nearby.JoiningControls
 import com.hyuchia.orbit.nearby.JoiningOptions
 import com.hyuchia.orbit.nearby.LockoutNote
-import com.hyuchia.orbit.nearby.rememberAddress
 import com.hyuchia.orbit.privacy.privateSheetProperties
 import com.hyuchia.orbit.rememberWords
 import com.hyuchia.orbit.ui.EscapeCloses
@@ -122,7 +122,6 @@ fun browserPresenting(context: Context, settings: AppSettings, mapFolder: File, 
  */
 @Composable
 fun BrowserAddressSheet(presenting: BrowserPresenting, media: MediaSummary, uncleaned: Uncleaned, asTheyAre: Set<String>, onStop: () -> Unit, onDismiss: () -> Unit) {
-    val address = rememberAddress(presenting) { presenting.address() }
     val words = rememberWords()
     val device = thisDeviceIcon()
     val lockedOut by presenting.lockedOut.collectAsState()
@@ -146,12 +145,12 @@ fun BrowserAddressSheet(presenting: BrowserPresenting, media: MediaSummary, uncl
                 TextButton(onClick = { closing(onDismiss) }) { Text(stringResource(R.string.common_done)) }
             },
         ) {
-            if (address == null) {
-                Text(
-                    stringResource(R.string.present_connect_to_the_wifi),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            } else {
+            AddressOrWhyNot(
+                presenting,
+                offNetwork = stringResource(R.string.present_connect_to_the_wifi),
+                noAddress = stringResource(R.string.present_no_address_here),
+                read = { presenting.address() },
+            ) { address ->
                 Text(
                     stringResource(R.string.present_open_in_a_browser),
                     style = MaterialTheme.typography.bodyMedium,
@@ -185,10 +184,8 @@ fun BrowserAddressSheet(presenting: BrowserPresenting, media: MediaSummary, uncl
                         presenting.joining.change(options)
 
                         // The next presentation starts the same way, even if this sheet closes at once.
-                        container.applicationScope.launch {
-                            container.settings.update {
-                                it.copy(presentAskNames = options.askNames, presentRequirePin = options.requirePin, presentLimit = options.limit)
-                            }
+                        container.settings.choose {
+                            it.copy(presentAskNames = options.askNames, presentRequirePin = options.requirePin, presentLimit = options.limit)
                         }
                     },
                 )

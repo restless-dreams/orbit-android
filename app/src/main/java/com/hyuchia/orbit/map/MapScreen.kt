@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewConfiguration
@@ -48,6 +49,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
@@ -64,6 +66,7 @@ import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Delete
@@ -71,22 +74,21 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.PauseCircle
-import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Slideshow
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -106,6 +108,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
@@ -132,6 +135,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
@@ -147,6 +151,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -165,14 +170,18 @@ import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyuchia.orbit.MapStart
 import com.hyuchia.orbit.R
 import com.hyuchia.orbit.container
+import com.hyuchia.orbit.data.Backlink
 import com.hyuchia.orbit.data.ImportResult
+import com.hyuchia.orbit.data.LinkTarget
 import com.hyuchia.orbit.data.LockedCover
 import com.hyuchia.orbit.media.MediaKind
 import com.hyuchia.orbit.media.SoundBar
+import com.hyuchia.orbit.page.IdeaPlace
 import com.hyuchia.orbit.page.MapInsets
 import com.hyuchia.orbit.page.MapNode
 import com.hyuchia.orbit.page.MapSettings
@@ -181,8 +190,10 @@ import com.hyuchia.orbit.present.CastingButton
 import com.hyuchia.orbit.privacy.CoverMenuItem
 import com.hyuchia.orbit.privacy.KeyboardsDontLearn
 import com.hyuchia.orbit.privacy.LocalMapLocked
+import com.hyuchia.orbit.privacy.MapMessage
 import com.hyuchia.orbit.privacy.PrivateMapGate
 import com.hyuchia.orbit.privacy.PrivateMenuItem
+import com.hyuchia.orbit.privacy.PrivateOnScreen
 import com.hyuchia.orbit.privacy.WhenPrivateMapsLock
 import com.hyuchia.orbit.privacy.rememberMakePrivate
 import com.hyuchia.orbit.study.AnswersUnsaved
@@ -210,6 +221,10 @@ import com.hyuchia.orbit.ui.openLink
 import com.hyuchia.orbit.ui.orbitViewModel
 import com.hyuchia.orbit.ui.showsMenuKeys
 import com.hyuchia.orbit.ui.withdrawShortcut
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import java.util.WeakHashMap
 
@@ -234,6 +249,27 @@ private val TalkPanelBesideWidth = 340.dp
 /** A sheet takes at most this share of the map's height, so one pulled all the way up doesn't shrink the map beneath it to a dot. */
 private const val MostSheetRoom = 0.6f
 
+/** How long another map's version history, asked for from the assistant, waits for that map to be drawn: past it, the map opens as it would. */
+private const val HISTORY_WAIT_MILLIS = 30_000L
+
+/** Map `mapId`'s version history, asked for from the assistant on another map at `asked` (`SystemClock.elapsedRealtime`), to open once it's drawn. */
+data class HistoryToShow(val mapId: String, val asked: Long = SystemClock.elapsedRealtime())
+
+/** Conversation `conversation`, from Home or another map, to go on in map `mapId`'s panel once it's drawn, asked at `asked`: its turn opened the map. */
+data class ConversationToShow(val mapId: String, val conversation: String, val asked: Long = SystemClock.elapsedRealtime())
+
+/**
+ * How a map follows a link to another map: to map `to`, at the idea
+ * `fragment` names, or at its idea `at`, from the idea `idea` that held the
+ * link (or was in focus), drawn at `origin` on screen; `conversation` is the
+ * assistant's, when a step of its led there, for Back to open its panel on
+ * again.
+ */
+typealias FollowLink = (to: String, fragment: String?, idea: String?, at: IdeaPlace?, origin: TransformOrigin, conversation: String?) -> Unit
+
+/** New map's first question, `start`, to ask in its map's panel once it's drawn, asked at `asked`. */
+data class StartToAsk(val start: AssistantStart, val asked: Long = SystemClock.elapsedRealtime())
+
 /**
  * A map, with the screen around it in the map's own style. `onWantsRoom`
  * hears whether it wants the whole window, beside the list on a tablet: for
@@ -243,6 +279,15 @@ private const val MostSheetRoom = 0.6f
  * asks of the map once it's open already: it starts from whatever the map
  * is doing, and `onStarted` hears it did. `onImported` shows the maps that
  * map files dropped on it bring, as "Open a file" would.
+ *
+ * A link between maps on it is followed through `onFollow`, to another
+ * map at the idea its fragment names, from the idea that held it and the
+ * planet on screen it's drawn at. A map reached by a link opens at the idea
+ * its `fragment` names, or at its idea at `place` ("Linked from" following
+ * one of its own links back), or `atCenter` at its center in focus, and Back,
+ * once nothing on it is left to close or fly up from, goes back where it
+ * came from, through `onReturn`. When its idea isn't there anymore, it says
+ * so, unless it isn't to (`saysIdeaGone`: Back to the idea that held a link).
  */
 @Composable
 fun MapScreen(
@@ -255,6 +300,13 @@ fun MapScreen(
     start: MapStart? = null,
     onStarted: () -> Unit = {},
     onImported: (ImportResult) -> Unit = {},
+    fragment: String? = null,
+    place: IdeaPlace? = null,
+    atCenter: Boolean = false,
+    saysIdeaGone: Boolean = true,
+    onFollow: FollowLink = { _, _, _, _, _, _ -> },
+    onReturn: ((origin: TransformOrigin) -> Unit)? = null,
+    onAssistantSettings: () -> Unit = {},
 ) {
     val summaries by LocalContext.current.container.maps.maps.collectAsStateWithLifecycle()
     val isPrivate = summaries?.firstOrNull { it.id == id }?.metadata?.isPrivate == true
@@ -262,6 +314,9 @@ fun MapScreen(
     // Beside the list, Back closes the map once nothing on it is left to close, its lock too: first, so it goes last.
     val closeScale = remember { Animatable(1f) }
     BesideListBackHandler(besideList, closeScale, onClose)
+    // A map reached by a link goes back where it came from instead, on a phone too, its lock's Back included.
+    val back = onReturn?.let { { it(MapMiddle) } }
+    LinkBackHandler(back, closeScale)
 
     Box(
         Modifier
@@ -273,9 +328,9 @@ fun MapScreen(
     ) {
         // A private map stays behind its lock while private maps are locked, and what's typed into it stays out of
         // keyboards' learning.
-        PrivateMapGate(id, onBack = onClose) {
+        PrivateMapGate(id, onBack = back ?: onClose) {
             KeyboardsDontLearn(enabled = isPrivate) {
-                UnlockedMapScreen(id, onClose, onWantsRoom, present, study, start, onStarted, onImported)
+                UnlockedMapScreen(id, onClose, onWantsRoom, present, study, start, onStarted, onImported, fragment, place, atCenter, saysIdeaGone, onFollow, arrived = back != null, onAssistantSettings)
             }
         }
     }
@@ -291,8 +346,15 @@ private fun UnlockedMapScreen(
     start: MapStart?,
     onStarted: () -> Unit,
     onImported: (ImportResult) -> Unit,
+    fragment: String?,
+    place: IdeaPlace?,
+    atCenter: Boolean,
+    saysIdeaGone: Boolean,
+    onFollow: FollowLink,
+    arrived: Boolean,
+    onAssistantSettings: () -> Unit,
 ) {
-    val model = orbitViewModel(key = "map-$id") { MapViewModel(id, it.maps, it.settings, it) }
+    val model = orbitViewModel(key = "map-$id") { MapViewModel(id, it.maps, it.settings, it, fragment, opensAtCenter = atCenter, place = place) }
     val ui by model.ui.collectAsStateWithLifecycle()
     var presented by rememberSaveable { mutableStateOf(false) }
     var studied by rememberSaveable { mutableStateOf(false) }
@@ -366,8 +428,24 @@ private fun UnlockedMapScreen(
                 SystemBarIcons(dark)
             }
 
-            MapScreenContent(model, ui, onClose)
+            // A map a link led to, or Back from one, grows out of its planet as it's drawn.
+            MapScreenContent(model, ui, onClose, onFollow, landed = if (arrived) landing(ui, fragment, place) else null, grows = arrived || fragment != null || place != null || atCenter, saysIdeaGone, onAssistantSettings)
         }
+    }
+}
+
+/**
+ * The idea a map reached by a link landed on: the one its `fragment` names,
+ * or the one at its `place`, as the page found it, else its center (a link
+ * to the whole map, or one whose idea is gone). Null until the map is read.
+ */
+internal fun landing(ui: MapUi, fragment: String?, place: IdeaPlace? = null): String? {
+    val root = ui.map?.root?.id ?: return null
+
+    return when {
+        fragment != null -> ui.fragment?.id ?: root
+        place != null -> ui.placed?.id ?: root
+        else -> root
     }
 }
 
@@ -428,9 +506,27 @@ internal fun SystemBarIcons(dark: Boolean) {
     }
 }
 
+/** Whether the message showing in `host` names a private map, unlocked, as one about where a link goes may ([MapEvent.Snackbar]'s `private`). */
+private fun namingPrivate(host: SnackbarHostState): Boolean = (host.currentSnackbarData?.visuals as? MapMessage)?.namesPrivateMap == true
+
+/** Where the middle of a map's screen is, as a fraction of it: where a link followed from it, or Back to it, grows and shrinks from. */
+private val MapMiddle = TransformOrigin(0.5f, 0.45f)
+
+/** How small a map a link led to starts as its page draws it, growing out of its planet in the middle. */
+private const val PLANET_GROWTH = 0.6f
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit) {
+private fun MapScreenContent(
+    model: MapViewModel,
+    ui: MapUi,
+    onClose: () -> Unit,
+    onFollow: FollowLink,
+    landed: String?,
+    grows: Boolean,
+    saysIdeaGone: Boolean,
+    onAssistantSettings: () -> Unit,
+) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val view = LocalView.current
@@ -465,6 +561,79 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
     val isPrivate = mapSummaries?.firstOrNull { it.id == model.id }?.metadata?.isPrivate == true
     val cover = mapSummaries?.firstOrNull { it.id == model.id }?.metadata?.cover
 
+    // The assistant, once an AI is connected: on a private map only when Settings lets it read them.
+    val chat = if (app.assistantConnections.isNotEmpty()) {
+        orbitViewModel(key = "assistant-${model.id}") { container -> assistantChat(container, model.id, model::isPrivate) }
+    } else {
+        null
+    }
+
+    val assistantOn = chat != null && (!isPrivate || app.assistantPrivateMaps)
+    val assistantAsking by (chat?.asking ?: remember { MutableStateFlow(false) }).collectAsStateWithLifecycle()
+    val assistantWorking by (chat?.working ?: remember { MutableStateFlow(false) }).collectAsStateWithLifecycle()
+
+    // A map's history asked for from the assistant on another map opens once this map is drawn here.
+    val historyToShow = context.container.historyToShow
+    val conversationToShow = context.container.conversationToShow
+    val startToAsk = context.container.startToAsk
+
+    // The conversation whose turn opened or made this map goes on in its panel, and New map's first question is asked in a
+    // new one, once the map is drawn here: only soon after either was asked, as the history is.
+    LaunchedEffect(model, ui.ready, chat, assistantOn) {
+        if (ui.ready && chat != null && assistantOn) {
+            launch {
+                conversationToShow.filterNotNull().filter { it.mapId == model.id }.collect { wanted ->
+                    if (conversationToShow.compareAndSet(wanted, null) && SystemClock.elapsedRealtime() - wanted.asked < HISTORY_WAIT_MILLIS) {
+                        chat.show(wanted.conversation)
+                        openAssistant(model, ui)
+                    }
+                }
+            }
+
+            // New map's question is asked in the panel; one that couldn't be, as when Orbit stopped first, is offered in its field.
+            // Either way it stays kept until it's asked and kept with its conversation ([AssistantChat.start], [AssistantChat.offer]). The
+            // panel opens for it only when it was put in the field: the effect starting again (Load again, the assistant turned on) leaves a
+            // panel the person closed as it is.
+            val wanted = startToAsk.value?.takeIf { it.start.mapId == model.id }
+
+            if (wanted != null && startToAsk.compareAndSet(wanted, null) && SystemClock.elapsedRealtime() - wanted.asked < HISTORY_WAIT_MILLIS) {
+                chat.starting.value = wanted.start
+                openAssistant(model, ui)
+            } else {
+                val question = context.container.keptStarts.read(model.id)
+
+                if (question != null && chat.offer(question.text, question.made)) {
+                    openAssistant(model, ui)
+                }
+            }
+        }
+    }
+
+    // While a turn runs on this map, the map follows its changes made away from what's on screen, until the person moves it.
+    LaunchedEffect(model, chat, assistantOn) {
+        if (chat != null && assistantOn) {
+            followTurns(chat.view, followedMap(model))
+        }
+    }
+
+    LaunchedEffect(model, ui.ready) {
+        if (ui.ready) {
+            historyToShow.filterNotNull().filter { it.mapId == model.id }.collect { wanted ->
+                // Only soon after it was asked: a map that couldn't open then (in the trash, say) never shows its history later, unasked.
+                if (historyToShow.compareAndSet(wanted, null) && SystemClock.elapsedRealtime() - wanted.asked < HISTORY_WAIT_MILLIS) {
+                    model.openHistory()
+                }
+            }
+        }
+    }
+
+    // The assistant's panel goes as the assistant does: the last AI disconnected, or private maps taken from it.
+    LaunchedEffect(assistantOn, ui.panel) {
+        if (!assistantOn && ui.panel is Panel.Assistant) {
+            model.show(null)
+        }
+    }
+
     // As a private map locks, its send sheet goes, and with it what was shown to computers, as Home's does. Its messages go
     // too, the Undo for an idea just deleted with them (the deletion stays): kept under the lock, one would offer it back
     // once the map is unlocked, long after. The lock is heard as it happens, even while Orbit is off screen and draws
@@ -473,10 +642,48 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
         if (isPrivate || model.isPrivate()) {
             dialogs.sending = false
             messages.clear()
+        } else if (namingPrivate(snackbars)) {
+            // On a public map, a message naming a private map a link goes to goes too, with what it offered.
+            messages.clear()
         }
     }
 
+    // While a message names a private map a link goes to, Recents gets no picture of it.
+    PrivateOnScreen(namingPrivate(snackbars))
+
+    // Whether private maps are locked now, as a message naming one comes.
+    val privateMaps = context.container.privateMaps
+    fun privateMapsLocked(): Boolean = privateMaps.view.value.locked
+
     val makePrivate = rememberMakePrivate { message -> messages.show(message) }
+
+    // Where the planet in focus is drawn, as a fraction of the screen: the middle of the room the map has around it. A
+    // link followed from it grows out of it.
+    var planet by remember { mutableStateOf(MapMiddle) }
+
+    // A map a link led to, or Back from one, grows out of the planet in its middle as its page draws it: the change of
+    // screens grew its bars out of the planet already (throughPlanet), and the page takes a moment to draw the map.
+    var grown by rememberSaveable { mutableStateOf(!grows) }
+    val growth = remember { Animatable(if (grown) 1f else PLANET_GROWTH) }
+    val growing = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
+
+    // Once it's drawn, it grows to its size, and any growing cut short (the page drawing it again meanwhile) finishes.
+    LaunchedEffect(ui.ready, ui.drawn) {
+        if (ui.ready && ui.drawn) {
+            grown = true
+            growth.animateTo(1f, growing)
+        }
+    }
+
+    // A map reached by a link whose idea isn't on it anymore opens at its center, and says so, once.
+    var saidGone by rememberSaveable { mutableStateOf(!saysIdeaGone) }
+
+    LaunchedEffect(ui.fragment) {
+        if (ui.fragment != null && ui.fragment?.id == null && !saidGone) {
+            saidGone = true
+            messages.show(resources.getString(R.string.links_idea_gone))
+        }
+    }
 
     val sound by model.sound.collectAsStateWithLifecycle()
     // The small player's size, for the map to fit above it, or beside it on a short screen.
@@ -485,6 +692,22 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
     // A sound pauses as Orbit leaves the screen, as videos do, and stops with the map.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.pauseSound() }
     DisposableEffect(model) { onDispose { model.stopSound() } }
+
+    // Where the reader is is written as soon as Orbit starts to leave the screen, and while it's away, without waiting
+    // for the place's pause: once it's out of sight Android may stop it at any moment, and the map would come back
+    // where it was before.
+    LifecycleResumeEffect(model) {
+        model.inFront(true)
+        onPauseOrDispose { model.inFront(false) }
+    }
+
+    // How a save from Export ended, said over the map once Export is closed: in words that name no map.
+    val exportSaves = LocalContext.current.container.exportSaves
+
+    DisposableEffect(exportSaves, model) {
+        val stop = exportSaves.listen(model.id) { ended -> model.say(ShownText.Resource(ended.problem ?: R.string.export_saved)) }
+        onDispose { stop() }
+    }
 
     // A sound whose idea lost it, or went, stops.
     LaunchedEffect(ui.nodes, sound?.item) {
@@ -515,10 +738,24 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
                 MapEvent.Added, MapEvent.Moved, MapEvent.GoalReached -> if (app.haptics) {
                     confirm(view)
                 }
-                is MapEvent.Open -> openLink(context, effect.url)
+                is MapEvent.Open -> openLink(context, effect.url) { url -> model.linking.follow(url, null, url) }
+                is MapEvent.Follow -> onFollow(effect.map, effect.fragment, effect.idea, effect.at, planet, null)
+                // A message naming a private map that comes once they locked, its work done meanwhile, isn't said: nothing of
+                // theirs shows under the lock.
+                is MapEvent.Offer -> if (!effect.private || !privateMapsLocked()) {
+                    messages.show(MapMessage(effect.message.text(resources), effect.private, effect.action.text(resources), SnackbarDuration.Long)) { result ->
+                        if (result == SnackbarResult.ActionPerformed) {
+                            effect.onAction()
+                        }
+                    }
+                }
                 // An Undo that comes as the map is locked would wait under the lock to offer it back: what was done stays done.
-                is MapEvent.Snackbar -> if (!effect.undo || !model.lockedNow()) {
-                    messages.show(effect.message.text(resources), if (effect.undo) resources.getString(R.string.common_undo) else null) { result ->
+                is MapEvent.Snackbar -> if ((!effect.undo || !model.lockedNow()) && (!effect.private || !privateMapsLocked())) {
+                    val action = if (effect.undo) resources.getString(R.string.common_undo) else null
+                    val other = effect.other?.text(resources)
+                    val duration = if (action != null || other != null) SnackbarDuration.Long else SnackbarDuration.Short
+
+                    messages.show(MapMessage(effect.message.text(resources), effect.private, action, duration, other) { effect.onOther?.invoke() }) { result ->
                         if (result == SnackbarResult.ActionPerformed) {
                             effect.onUndo?.invoke() ?: model.undo()
                         }
@@ -544,7 +781,7 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
 
     // Swiping back flies up a level, with the map shrinking under the finger like any screen does.
     val backScale = remember { Animatable(1f) }
-    MapBackHandlers(model, ui, talk, backScale)
+    MapBackHandlers(model, ui, talk, backScale, landed)
 
     // The map fades in once its page has drawn it, over its own colors from the start: a dark map doesn't open through
     // the app's light screen, then its empty surface, then itself painting from the top down. A page given up on
@@ -576,31 +813,73 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
                 present = { model.startPresentation(app.presentationSeconds) },
                 back = { backDispatcher?.onBackPressed() },
                 lockNow = if (isPrivate) model::lockPrivateMapsNow else null,
+                assistant = if (assistantOn) ({ openAssistant(model, ui) }) else null,
             )
         },
         priority = ShortcutPriority.Map,
     )
 
+    // Presenting or studying, the map's messages show over the screen's top, clear of the captions and the controls at
+    // its foot: why a link to another map waits, say, as it's tapped, not once the presentation ends.
+    val overMode = Modifier
+        .windowInsetsPadding(WindowInsets.safeDrawing)
+        .padding(horizontal = 16.dp, vertical = 8.dp)
+
     if (ui.presentation != null) {
-        PresentationMode(model, ui, background) { focusable -> MapCanvas(model, Modifier.fillMaxSize().graphicsLayer { alpha = mapAlpha }, focusable = focusable) }
+        Box(Modifier.fillMaxSize()) {
+            PresentationMode(model, ui, background) { focusable -> MapCanvas(model, Modifier.fillMaxSize().graphicsLayer { alpha = mapAlpha }, focusable = focusable) }
+            OrbitSnackbarHost(snackbars, overMode.align(Alignment.TopCenter))
+        }
+
         return
     }
 
     if (ui.study != null) {
-        StudyMode(model, ui, background) { MapCanvas(model, Modifier.fillMaxSize().graphicsLayer { alpha = mapAlpha }, focusable = false) }
+        Box(Modifier.fillMaxSize()) {
+            StudyMode(model, ui, background) { MapCanvas(model, Modifier.fillMaxSize().graphicsLayer { alpha = mapAlpha }, focusable = false) }
+            OrbitSnackbarHost(snackbars, overMode.align(Alignment.TopCenter))
+        }
+
         return
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val layout = mapLayout(maxWidth, maxHeight, ui, fieldOver = dialogs.fieldOver)
+        val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
+        val bars = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
+
+        // The toolbar, the rail and the top bar keep clear of the system's bars and cutouts, which the map reaches under.
+        val windowBars = with(density) {
+            WindowBars(
+                top = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density).toDp(),
+                bottom = bars.getBottom(density).toDp(),
+                sides = (bars.getLeft(density, layoutDirection) + bars.getRight(density, layoutDirection)).toDp(),
+            )
+        }
+
+        val layout = mapLayout(maxWidth, maxHeight, ui, fieldOver = dialogs.fieldOver, assistant = assistantOn, bars = windowBars)
+
+        val assistantPlace = chat?.let {
+            AssistantPlace(
+                chat = it,
+                short = layout.short,
+                onSettings = onAssistantSettings,
+                // Back from the map a step led to comes back here, at the idea in focus, with the panel open on the same conversation.
+                onFollow = { map, idea, at -> onFollow(map, idea, model.ui.value.sun?.id?.takeIf { model.ui.value.focused }, at, planet, it.view.value.conversation?.id) },
+                mapTitle = { id -> context.container.maps.summary(id)?.title },
+                onHistory = { map ->
+                    context.container.historyToShow.value = HistoryToShow(map)
+                    onFollow(map, null, model.ui.value.sun?.id?.takeIf { model.ui.value.focused }, null, planet, it.view.value.conversation?.id)
+                },
+            )
+        }
+
         // Where a sheet over the map rests, on screen in pixels, while one is open over it.
         var sheetTop by rememberSheetTop(over = layout.panelOver)
         val onSheetRest = remember { { top: Float? -> sheetTop = top } }
         val short = layout.short
         val wide = layout.wide
         val showStyle = layout.styleInToolbar
-        val density = LocalDensity.current
-        val layoutDirection = LocalLayoutDirection.current
         val idea = ui.sun.takeIf { ui.focused }
         val onDetails = idea?.takeIf { ui.hasDetails(it) }?.let { node -> { model.show(Panel.Details(node.id)) } }
         // A map that can only be looked at has no editor to open: its ideas' details, pictures and sounds stay.
@@ -609,6 +888,11 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
         val onMedia = idea?.takeIf { it.image != null || it.video != null }?.let { node ->
             { if (node.image != null) model.view(node.id, MediaKind.Picture) else model.play(node.id) }
         }
+
+        // The idea in focus's link to another map: a button follows it, saying where it goes.
+        val linkTarget = rememberLinkTarget(model, idea?.link)
+        val untitled = stringResource(R.string.common_untitled)
+        val onFollowLink: (() -> Unit)? = idea?.takeIf { linkTarget != null }?.let { node -> { model.linking.follow(node.link.orEmpty(), node.id, node.label(untitled)) } }
 
         // The idea in focus's sound plays in the small player, and the map can be flown on meanwhile.
         val onSound = idea?.takeIf { it.audio != null }?.let { node -> { model.toggleSound(node.id) } }
@@ -619,7 +903,6 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
         // The toolbar floats over the map's bottom edge, or stands at its side on a short screen, and
         // a sheet that stops partway covers its lower part: Orbit fits its views into the room they
         // leave, gliding there alongside the sheet, so the idea being read or edited stays in view.
-        val bars = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
         val railAtLeft = layoutDirection == LayoutDirection.Rtl
         val toolbarRoom = with(density) { (toolbarHeight + bars.getBottom(density)).toDp() } + ToolbarMargin + Clearance
         val railSide = if (railAtLeft) bars.getLeft(density, layoutDirection) else bars.getRight(density, layoutDirection)
@@ -718,6 +1001,11 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
             else -> MapInsets(top = topRoom, bottom = (toolbarRoom + soundRoom + if (talking) talkRoom else 0.dp).value)
         }
 
+        planet = TransformOrigin(
+            ((insets.left + (maxWidth.value - insets.left - insets.right) / 2) / maxWidth.value).coerceIn(0f, 1f),
+            ((insets.top + (maxHeight.value - insets.top - insets.bottom) / 2) / maxHeight.value).coerceIn(0f, 1f),
+        )
+
         // The talk's panel coming or going is a change made once: the map glides to make room for it, with the panel,
         // rather than jumping. Every other change, such as the keyboard sliding, moves it at once. A talk that leaves
         // the insets as they were (behind a sheet) still counts, so the next change isn't taken for the panel's.
@@ -769,8 +1057,11 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
                             onPresent = { model.startPresentation(app.presentationSeconds) },
                             onPath = model::startPath,
                             onRehearse = { model.startPresentation(0, fromStart = true, rehearse = true) },
-                            onStudy = { model.startStudy() },
+                            // A map in the trash isn't studied: its menu doesn't offer it.
+                            onStudy = if (ui.readOnly != ReadOnly.Deleted) ({ model.startStudy() }) else null,
                             onHistory = model::openHistory,
+                            backlinks = model.backlinks,
+                            onLinkedFrom = { model.showLinkedFrom(true) },
                             onExport = { model.show(Panel.Export) },
                             onSend = { dialogs.sending = true },
                             onDelete = { dialogs.deletingMap = true },
@@ -785,6 +1076,9 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
                             roomy = layout.roomyTopBar,
                             onSound = if (short) onSound else null,
                             soundPlaying = soundPlaying,
+                            linkTarget = linkTarget,
+                            onFollowLink = if (short) onFollowLink else null,
+                            waiting = layout.topBarMenu,
                         )
                     }
 
@@ -874,8 +1168,9 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
                                     }
                                     .graphicsLayer {
                                         alpha = mapAlpha
-                                        scaleX = backScale.value
-                                        scaleY = backScale.value
+                                        scaleX = backScale.value * growth.value
+                                        scaleY = backScale.value * growth.value
+                                        transformOrigin = planet
                                     },
                             )
                             MapOverlays(
@@ -885,16 +1180,17 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
                                 hint = !talk.active,
                                 clearOfBars = clearOfBars,
                                 onBannerHeight = { readOnlyBannerHeight = it },
+                                ask = assistantOn,
                             )
                             // A planet sketched on, its canvas and the sketch's tools, over the map.
                             SketchOverlay(model, ui, short = short, clearOfBars = clearOfBars)
-                            // What a drag from another app would do: under the breadcrumbs, or above the toolbar while the finger is high.
+                            // What a drag from another app would do: under the breadcrumbs, or above the toolbar while the finger is high,
+                            // in the room the map's views have, so beside the rail and the small player on a short screen.
                             DropFeedback(
                                 model.drops,
                                 ui,
                                 top = if (crumbsOver && ui.path.size > 1 && ui.focused) BreadcrumbsHeight + 8.dp else 16.dp,
-                                bottom = insets.bottom.dp + 8.dp,
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                                insets = insets,
                             )
 
                             // Big videos coming in, chosen in the editor or let go on the map: made smaller on the phone, or kept as they are.
@@ -1011,9 +1307,15 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
                             soundPlaying = soundPlaying,
                             onDetails = if (short) null else onDetails,
                             onEdit = if (short) null else onEdit,
+                            linkTarget = linkTarget,
+                            onFollowLink = if (short) null else onFollowLink,
                             onAdd = if (ui.readOnly == null) ({ model.addIdea() }) else null,
+                            onAssistant = if (assistantOn) ({ openAssistant(model, ui) }) else null,
+                            assistantAsking = assistantAsking && ui.panel !is Panel.Assistant,
+                            assistantWorking = assistantWorking && ui.panel !is Panel.Assistant,
                             talk = talk,
                             onHold = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) },
+                            waiting = layout.toolbarMenu,
                             modifier = Modifier
                                 .align(if (short) Alignment.CenterEnd else Alignment.BottomCenter)
                                 .padding(clearOfBars)
@@ -1046,7 +1348,7 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
 
                     PanelBeside(topBar = (padding.calculateTopPadding() - statusBar).coerceAtLeast(0.dp), onRise = { panelRisen = it }) {
                         Box(Modifier.padding(end = besideEdge, bottom = clearOfBars.calculateBottomPadding())) {
-                            MapPanels(model, ui, sheet = false, search = search, outline = outline, onPickIcon = { dialogs.pickingIcon = it }, onPickColor = { dialogs.pickingColor = it }, onPickDate = { dialogs.pickingDate = it })
+                            MapPanels(model, ui, sheet = false, search = search, outline = outline, onPickIcon = { dialogs.pickingIcon = it }, onPickColor = { dialogs.pickingColor = it }, onPickDate = { dialogs.pickingDate = it }, assistant = assistantPlace)
                         }
                     }
                 }
@@ -1059,7 +1361,7 @@ private fun MapScreenContent(model: MapViewModel, ui: MapUi, onClose: () -> Unit
 
         if (!layout.panelBeside) {
             CompositionLocalProvider(LocalSheetRest provides onSheetRest, LocalSheetMessages provides snackbars) {
-                MapPanels(model, ui, sheet = true, search = search, outline = outline, onPickIcon = { dialogs.pickingIcon = it }, onPickColor = { dialogs.pickingColor = it }, onPickDate = { dialogs.pickingDate = it })
+                MapPanels(model, ui, sheet = true, search = search, outline = outline, onPickIcon = { dialogs.pickingIcon = it }, onPickColor = { dialogs.pickingColor = it }, onPickDate = { dialogs.pickingDate = it }, assistant = assistantPlace)
             }
         }
     }
@@ -1078,7 +1380,7 @@ fun ShownText.text(): String = text(LocalResources.current)
  * load, which keeps `clearOfBars`, as the map reaches under the bars.
  */
 @Composable
-private fun MapOverlays(model: MapViewModel, ui: MapUi, act: (MapNode, NodeAction) -> Unit, hint: Boolean, clearOfBars: PaddingValues, onBannerHeight: (Int) -> Unit) {
+private fun MapOverlays(model: MapViewModel, ui: MapUi, act: (MapNode, NodeAction) -> Unit, hint: Boolean, clearOfBars: PaddingValues, onBannerHeight: (Int) -> Unit, ask: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val sound by model.sound.collectAsStateWithLifecycle()
 
@@ -1101,6 +1403,7 @@ private fun MapOverlays(model: MapViewModel, ui: MapUi, act: (MapNode, NodeActio
                     mapColors = remember(ui.map?.nodes, node.color) { offeredCustomColors(ui.map?.nodes.orEmpty().map { it.color }, node.color) },
                     pasteable = remember(menu) { model.pasteable() },
                     soundPlaying = sound?.playing == true && sound?.item?.nodeId == node.id,
+                    ask = ask,
                     onDismiss = { model.show(null) },
                     onAction = { action -> act(node, action) },
                 )
@@ -1222,6 +1525,9 @@ private fun ReadOnlyBanner(model: MapViewModel, ui: MapUi, modifier: Modifier = 
  * Over the top of a map whose latest changes the device's storage couldn't
  * take: they're kept on this screen and saved as soon as there's room, which
  * it says, with the way to the phone's storage settings and to try again now.
+ * It says when only a version set aside waits for the history, the map
+ * itself saved, and when a newer Orbit keeps the storage rather than it
+ * being full.
  * Answers a study session couldn't write say so the same way, once it's over
  * (it says so itself while it goes), unless the map's changes do already.
  */
@@ -1230,11 +1536,25 @@ private fun UnsavedBanner(model: MapViewModel, ui: MapUi, modifier: Modifier = M
     val answers = ui.answersUnsaved?.takeIf { ui.study == null }
     // Which one it says, and why answers wait, as it was while it fades away.
     val changes = lastOf(if (ui.unsaved) true else if (answers != null) false else null) ?: true
+    val asides = lastOf(ui.unsavedAsides.takeIf { ui.unsaved }) ?: false
+    val newer = lastOf((ui.readOnly == ReadOnly.Storage).takeIf { ui.unsaved }) ?: false
     val problem = lastOf(answers) ?: AnswersUnsaved.Storage
 
     AnimatedVisibility((ui.unsaved || answers != null) && ui.source == null && ui.presentation == null, enter = fadeIn(), exit = fadeOut(), modifier = modifier) {
         if (changes) {
-            UnsavedNote(stringResource(R.string.map_unsaved_title), stringResource(R.string.map_unsaved_body), onTryAgain = model::saveAgain)
+            UnsavedNote(
+                stringResource(if (asides) R.string.map_unsaved_aside_title else R.string.map_unsaved_title),
+                stringResource(
+                    when {
+                        newer -> R.string.map_unsaved_newer_body
+                        asides -> R.string.map_unsaved_aside_body
+                        else -> R.string.map_unsaved_body
+                    },
+                ),
+                onTryAgain = model::saveAgain,
+                // A newer Orbit's storage isn't full: freeing room doesn't help.
+                storage = !newer,
+            )
         } else {
             UnsavedAnswers(problem, onTryAgain = model::tryAnswersAgain)
         }
@@ -1273,8 +1593,10 @@ private fun MapTopBar(
     onPresent: () -> Unit,
     onPath: () -> Unit,
     onRehearse: () -> Unit,
-    onStudy: () -> Unit,
+    onStudy: (() -> Unit)?,
     onHistory: () -> Unit,
+    backlinks: StateFlow<List<Backlink>?>,
+    onLinkedFrom: () -> Unit,
     onExport: () -> Unit,
     onSend: () -> Unit,
     onDelete: () -> Unit,
@@ -1289,8 +1611,14 @@ private fun MapTopBar(
     roomy: Boolean,
     onSound: (() -> Unit)?,
     soundPlaying: Boolean,
+    linkTarget: LinkTarget?,
+    onFollowLink: (() -> Unit)?,
+    /** The idea's buttons that wait in the map's menu, for want of room in the bar ([MapLayout.topBarMenu]). */
+    waiting: Set<ToolbarAction>,
 ) {
     val crumbs = ui.path.size > 1 && ui.focused
+    val ideaWaiting = idea?.let { waitingIdeaButtons(it, waiting, linkTarget, onFollowLink, onMedia, onSound, soundPlaying, onDetails, onEdit) }.orEmpty()
+
     TopAppBar(
         title = {
             // On a short screen the way to the idea takes the title's place, rather than a row of its own.
@@ -1313,30 +1641,40 @@ private fun MapTopBar(
             }
         },
         actions = {
-            if (idea != null && (onEdit != null || onMedia != null || onSound != null || onDetails != null)) {
-                AnimatedVisibility(onMedia != null, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+            val follows = onFollowLink != null && linkTarget != null && ToolbarAction.FollowLink !in waiting
+            val views = onMedia != null && ToolbarAction.Media !in waiting
+            val plays = onSound != null && ToolbarAction.Sound !in waiting
+            val holds = onDetails != null && ToolbarAction.Details !in waiting
+            val edits = onEdit != null && ToolbarAction.Edit !in waiting
+
+            if (idea != null && (follows || views || plays || holds || edits)) {
+                AnimatedVisibility(follows, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+                    linkTarget?.let { target -> FollowLinkButton(target, onClick = { onFollowLink?.invoke() }) }
+                }
+
+                AnimatedVisibility(views, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
                     MediaButton(idea, onClick = { onMedia?.invoke() })
                 }
 
-                AnimatedVisibility(onSound != null, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+                AnimatedVisibility(plays, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
                     SoundButton(idea, soundPlaying, onClick = { onSound?.invoke() })
                 }
 
-                AnimatedVisibility(onDetails != null, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
-                    val holds = stringResource(R.string.map_what_the_idea_holds, idea.text)
+                AnimatedVisibility(holds, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+                    val name = stringResource(R.string.map_what_the_idea_holds, idea.text)
 
-                    Hint(holds) {
+                    Hint(name) {
                         IconButton(onClick = { onDetails?.invoke() }) {
-                            Icon(Icons.Outlined.Description, contentDescription = holds)
+                            Icon(Icons.Outlined.Description, contentDescription = name)
                         }
                     }
                 }
 
-                onEdit?.let { edit ->
+                if (edits) {
                     val editIdea = stringResource(R.string.map_edit_the_idea, idea.text)
 
                     Hint(editIdea, MapKeys.Edit) {
-                        IconButton(onClick = edit) { Icon(Icons.Outlined.Edit, contentDescription = editIdea) }
+                        IconButton(onClick = { onEdit?.invoke() }) { Icon(Icons.Outlined.Edit, contentDescription = editIdea) }
                     }
                 }
 
@@ -1385,20 +1723,27 @@ private fun MapTopBar(
                 }
             }
 
-            MapMenu(ui.presentPath.count { it in ui.nodes }, onPath, onRehearse, onStudy, onHistory, onRename, onTags, isPrivate, onPrivate, cover, onCover, onLockNow, onSource, onExport, onSend, onDelete, onStyle)
+            MapMenu(ui.presentPath.count { it in ui.nodes }, onPath, onRehearse, onStudy, onHistory, backlinks, onLinkedFrom, onRename, onTags, isPrivate, onPrivate, cover, onCover, onLockNow, onSource, onExport, onSend, onDelete, onStyle, ideaWaiting)
         },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = background, scrolledContainerColor = background),
     )
 }
 
-/** The map's menu. `pathLength` is how many ideas its presentation path has, if it has one. */
+/**
+ * The map's menu. `pathLength` is how many ideas its presentation path has,
+ * if it has one, and `backlinks` the ideas on other maps that link here,
+ * worked out while the menu is open. On a short screen the idea's buttons
+ * that wait for room in the top bar (`ideaWaiting`) come first.
+ */
 @Composable
 private fun MapMenu(
     pathLength: Int,
     onPath: () -> Unit,
     onRehearse: () -> Unit,
-    onStudy: () -> Unit,
+    onStudy: (() -> Unit)?,
     onHistory: () -> Unit,
+    backlinks: StateFlow<List<Backlink>?>,
+    onLinkedFrom: () -> Unit,
     onRename: (() -> Unit)?,
     onTags: (() -> Unit)?,
     isPrivate: Boolean,
@@ -1411,6 +1756,7 @@ private fun MapMenu(
     onSend: () -> Unit,
     onDelete: () -> Unit,
     onStyle: (() -> Unit)?,
+    ideaWaiting: List<WaitingButton>,
 ) {
     var open by remember { mutableStateOf(false) }
 
@@ -1422,6 +1768,11 @@ private fun MapMenu(
         }
 
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (ideaWaiting.isNotEmpty()) {
+                WaitingButtonRows(ideaWaiting, onPick = { open = false })
+                HorizontalDivider()
+            }
+
             onStyle?.let { style ->
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.common_style_and_layout)) },
@@ -1441,17 +1792,38 @@ private fun MapMenu(
                 leadingIcon = { Icon(Icons.Outlined.Timer, contentDescription = null) },
                 onClick = { open = false; onRehearse() },
             )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.study_study)) },
-                leadingIcon = { Icon(Icons.Outlined.School, contentDescription = null) },
-                trailingIcon = if (showsMenuKeys()) ({ Text(MapKeys.Study.caps.joinToString("+"), style = MaterialTheme.typography.labelLarge) }) else null,
-                onClick = { open = false; onStudy() },
-            )
+
+            onStudy?.let { study ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.study_study)) },
+                    leadingIcon = { Icon(Icons.Outlined.School, contentDescription = null) },
+                    trailingIcon = if (showsMenuKeys()) ({ Text(MapKeys.Study.caps.joinToString("+"), style = MaterialTheme.typography.labelLarge) }) else null,
+                    onClick = { open = false; study() },
+                )
+            }
+
             HorizontalDivider()
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.common_version_history)) },
                 leadingIcon = { Icon(Icons.Outlined.History, contentDescription = null) },
                 onClick = { open = false; onHistory() },
+            )
+
+            // What links here, with how many links, once they're counted.
+            val linked by backlinks.collectAsStateWithLifecycle()
+            val count = linked?.size ?: 0
+            val linkedFrom = stringResource(R.string.links_linked_from)
+            val said = if (count > 0) pluralStringResource(R.plurals.links_links_here, count, count) else linkedFrom
+
+            DropdownMenuItem(
+                text = { Text(linkedFrom) },
+                leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
+                trailingIcon = if (count > 0) ({ Text("$count", style = MaterialTheme.typography.labelLarge) }) else null,
+                onClick = {
+                    open = false
+                    onLinkedFrom()
+                },
+                modifier = Modifier.semantics { contentDescription = said },
             )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.map_edit_as_text)) },
@@ -1605,6 +1977,8 @@ private fun Breadcrumbs(path: List<MapNode>, onPick: (MapNode) -> Unit, modifier
  * holds something) and its editor, and + to add an idea to its orbit.
  * `onStyle` is null where the toolbar has no room for it, and the map's menu
  * offers it instead; the idea's buttons are null where the top bar has them.
+ * The buttons in `waiting` wait in the toolbar's menu (⋮), at its end, for
+ * want of room ([MapLayout.toolbarMenu]).
  */
 @Composable
 private fun MapToolbar(
@@ -1621,10 +1995,20 @@ private fun MapToolbar(
     soundPlaying: Boolean,
     onDetails: (() -> Unit)?,
     onEdit: (() -> Unit)?,
+    /** Where the idea in focus's link to another map goes, if it has one; [onFollowLink] follows it, where the toolbar has the idea's buttons. */
+    linkTarget: LinkTarget?,
+    onFollowLink: (() -> Unit)?,
     /** Adds an idea; none on a map that can't change, and the toolbar has no + then. */
     onAdd: (() -> Unit)?,
+    /** Opens the assistant; none until an AI is connected, nor on a private map it may not read. */
+    onAssistant: (() -> Unit)?,
+    /** A question of the assistant's waits, while its panel is closed. */
+    assistantAsking: Boolean,
+    /** The assistant works, while its panel is closed. */
+    assistantWorking: Boolean,
     talk: Talk,
     onHold: () -> Unit,
+    waiting: Set<ToolbarAction>,
     modifier: Modifier = Modifier,
 ) {
     // The rail slides in from the side it stands at.
@@ -1651,7 +2035,9 @@ private fun MapToolbar(
             }
         }
 
-        val buttons = @Composable { ToolbarButtons(ui, vertical, idea, onOutline, onSearch, onToggleView, onStyle, onMedia, onSound, soundPlaying, onDetails, onEdit) }
+        val buttons = @Composable {
+            ToolbarButtons(ui, vertical, idea, onOutline, onSearch, onToggleView, onStyle, onMedia, onSound, soundPlaying, onDetails, onEdit, linkTarget, onFollowLink, onAssistant, assistantAsking, assistantWorking, waiting)
+        }
 
         if (onAdd == null) {
             ToolbarWithoutAdd(vertical, buttons)
@@ -1684,7 +2070,10 @@ internal fun ToolbarWithoutAdd(vertical: Boolean, buttons: @Composable () -> Uni
     }
 }
 
-/** The toolbar's buttons, in a row or a column. */
+/**
+ * The toolbar's buttons, in a row or a column, then its menu (⋮) with those
+ * that wait in it for want of room (`waiting`, [MapLayout.toolbarMenu]).
+ */
 @Composable
 private fun ToolbarButtons(
     ui: MapUi,
@@ -1699,30 +2088,37 @@ private fun ToolbarButtons(
     soundPlaying: Boolean,
     onDetails: (() -> Unit)?,
     onEdit: (() -> Unit)?,
+    linkTarget: LinkTarget?,
+    onFollowLink: (() -> Unit)?,
+    onAssistant: (() -> Unit)?,
+    assistantAsking: Boolean,
+    assistantWorking: Boolean,
+    waiting: Set<ToolbarAction>,
 ) {
     val outline = stringResource(R.string.common_outline)
 
-    Hint(outline, MapKeys.Outline) {
-        IconButton(onClick = onOutline) { Icon(Icons.AutoMirrored.Outlined.FormatListBulleted, contentDescription = outline) }
+    if (ToolbarAction.Outline !in waiting) {
+        Hint(outline, MapKeys.Outline) {
+            IconButton(onClick = onOutline) { Icon(Icons.AutoMirrored.Outlined.FormatListBulleted, contentDescription = outline) }
+        }
     }
 
     val search = stringResource(R.string.common_search_the_map)
 
-    Hint(search, MapKeys.Search) {
-        IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, contentDescription = search) }
+    if (ToolbarAction.Search !in waiting) {
+        Hint(search, MapKeys.Search) {
+            IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, contentDescription = search) }
+        }
     }
 
-    if (!ui.focused) {
-        val focus = stringResource(R.string.map_focus_on_one_idea)
+    // The orbit, or the whole map: whichever the map isn't showing.
+    val view = if (ui.focused) stringResource(R.string.map_show_the_whole_map) else stringResource(R.string.map_focus_on_one_idea)
+    val viewIcon = if (ui.focused) Icons.Outlined.Hub else Icons.Outlined.CenterFocusStrong
+    val viewKeys = if (ui.focused) MapKeys.WholeMap else MapKeys.Orbit
 
-        Hint(focus, MapKeys.Orbit) {
-            IconButton(onClick = onToggleView) { Icon(Icons.Outlined.CenterFocusStrong, contentDescription = focus) }
-        }
-    } else {
-        val wholeMap = stringResource(R.string.map_show_the_whole_map)
-
-        Hint(wholeMap, MapKeys.WholeMap) {
-            IconButton(onClick = onToggleView) { Icon(Icons.Outlined.Hub, contentDescription = wholeMap) }
+    if (ToolbarAction.View !in waiting) {
+        Hint(view, viewKeys) {
+            IconButton(onClick = onToggleView) { Icon(viewIcon, contentDescription = view) }
         }
     }
 
@@ -1734,17 +2130,41 @@ private fun ToolbarButtons(
         }
     }
 
-    if (idea != null && (onEdit != null || onMedia != null || onSound != null || onDetails != null)) {
-        val divider = LocalContentColor.current.copy(alpha = 0.32f)
+    val assistantName = stringResource(if (assistantAsking) R.string.assistant_button_asking else R.string.assistant_button)
+    val assistantWaits = onAssistant != null && ToolbarAction.Assistant in waiting
 
-        if (vertical) {
-            HorizontalDivider(color = divider, modifier = Modifier.padding(vertical = 6.dp).width(24.dp))
-        } else {
-            VerticalDivider(color = divider, modifier = Modifier.padding(horizontal = 6.dp).height(24.dp))
+    if (!assistantWaits) {
+        onAssistant?.let { open -> AssistantButton(open, assistantAsking, assistantWorking) }
+    }
+
+    if (idea != null) {
+        val follows = onFollowLink != null && linkTarget != null && ToolbarAction.FollowLink !in waiting
+        val views = onMedia != null && ToolbarAction.Media !in waiting
+        val plays = onSound != null && ToolbarAction.Sound !in waiting
+        val holds = onDetails != null && ToolbarAction.Details !in waiting
+        val edits = onEdit != null && ToolbarAction.Edit !in waiting
+
+        if (follows || views || plays || holds || edits) {
+            val divider = LocalContentColor.current.copy(alpha = 0.32f)
+
+            if (vertical) {
+                HorizontalDivider(color = divider, modifier = Modifier.padding(vertical = 6.dp).width(24.dp))
+            } else {
+                VerticalDivider(color = divider, modifier = Modifier.padding(horizontal = 6.dp).height(24.dp))
+            }
+        }
+
+        // Where its link to another map goes comes first: the way off this map.
+        AnimatedVisibility(
+            follows,
+            enter = fadeIn() + if (vertical) expandVertically() else expandHorizontally(),
+            exit = fadeOut() + if (vertical) shrinkVertically() else shrinkHorizontally(),
+        ) {
+            linkTarget?.let { target -> FollowLinkButton(target, onClick = { onFollowLink?.invoke() }) }
         }
 
         AnimatedVisibility(
-            onMedia != null,
+            views,
             enter = fadeIn() + if (vertical) expandVertically() else expandHorizontally(),
             exit = fadeOut() + if (vertical) shrinkVertically() else shrinkHorizontally(),
         ) {
@@ -1752,7 +2172,7 @@ private fun ToolbarButtons(
         }
 
         AnimatedVisibility(
-            onSound != null,
+            plays,
             enter = fadeIn() + if (vertical) expandVertically() else expandHorizontally(),
             exit = fadeOut() + if (vertical) shrinkVertically() else shrinkHorizontally(),
         ) {
@@ -1760,51 +2180,85 @@ private fun ToolbarButtons(
         }
 
         AnimatedVisibility(
-            onDetails != null,
+            holds,
             enter = fadeIn() + if (vertical) expandVertically() else expandHorizontally(),
             exit = fadeOut() + if (vertical) shrinkVertically() else shrinkHorizontally(),
         ) {
-            val holds = stringResource(R.string.map_what_the_idea_holds, idea.text)
+            val name = stringResource(R.string.map_what_the_idea_holds, idea.text)
 
-            Hint(holds) {
+            Hint(name) {
                 IconButton(onClick = { onDetails?.invoke() }) {
-                    Icon(Icons.Outlined.Description, contentDescription = holds)
+                    Icon(Icons.Outlined.Description, contentDescription = name)
                 }
             }
         }
 
-        onEdit?.let { edit ->
+        if (edits) {
             val editIdea = stringResource(R.string.map_edit_the_idea, idea.text)
 
             Hint(editIdea, MapKeys.Edit) {
-                IconButton(onClick = edit) { Icon(Icons.Outlined.Edit, contentDescription = editIdea) }
+                IconButton(onClick = { onEdit?.invoke() }) { Icon(Icons.Outlined.Edit, contentDescription = editIdea) }
             }
         }
+    }
+
+    // What waits in the menu, in the toolbar's order: the map's tools, then the idea's buttons.
+    val tools = listOfNotNull(
+        WaitingButton(Icons.AutoMirrored.Outlined.FormatListBulleted, outline, MapKeys.Outline, onOutline).takeIf { ToolbarAction.Outline in waiting },
+        WaitingButton(Icons.Outlined.Search, search, MapKeys.Search, onSearch).takeIf { ToolbarAction.Search in waiting },
+        WaitingButton(viewIcon, view, viewKeys, onToggleView).takeIf { ToolbarAction.View in waiting },
+        onAssistant?.takeIf { assistantWaits }?.let { open -> WaitingButton(Icons.Outlined.AutoAwesome, assistantName, MapKeys.Assistant, open, dot = assistantAsking) },
+    )
+    val ideaButtons = idea?.let { waitingIdeaButtons(it, waiting, linkTarget, onFollowLink, onMedia, onSound, soundPlaying, onDetails, onEdit) }.orEmpty()
+
+    if (tools.isNotEmpty() || ideaButtons.isNotEmpty()) {
+        ToolbarMenu(tools + ideaButtons, asking = assistantWaits && assistantAsking, working = assistantWaits && assistantWorking)
+    }
+}
+
+/**
+ * The assistant's sparkle, among the map's own buttons: a dot while a
+ * question of its own waits for the person, and a gentle pulse while it
+ * works, with its panel closed.
+ */
+@Composable
+internal fun AssistantButton(onClick: () -> Unit, asking: Boolean, working: Boolean) {
+    val name = stringResource(if (asking) R.string.assistant_button_asking else R.string.assistant_button)
+
+    Hint(stringResource(R.string.assistant_title), MapKeys.Assistant) {
+        IconButton(onClick = onClick) {
+            BadgedBox(badge = { if (asking) Badge() }) {
+                // The pulse runs only while it works, so an idle map draws no frames for it.
+                PulsingIcon(Icons.Outlined.AutoAwesome, name, pulsing = working && !asking)
+            }
+        }
+    }
+}
+
+/** Opens the assistant, or leaves it as it is when it's open already, about the idea it was opened on. */
+private fun openAssistant(model: MapViewModel, ui: MapUi) {
+    if (ui.panel !is Panel.Assistant) {
+        model.show(Panel.Assistant())
     }
 }
 
 /** The idea in focus's sound: plays it in the small player, or pauses it, the button saying which. */
 @Composable
 private fun SoundButton(idea: MapNode, playing: Boolean, onClick: () -> Unit) {
-    val name = stringResource(if (playing) R.string.audio_pause_the_sound_in else R.string.audio_play_the_sound_in, idea.text)
+    val name = soundName(idea, playing)
 
     Hint(name) {
-        IconButton(onClick = onClick) {
-            Icon(if (playing) Icons.Outlined.PauseCircle else Icons.Outlined.GraphicEq, contentDescription = name)
-        }
+        IconButton(onClick = onClick) { Icon(soundIcon(playing), contentDescription = name) }
     }
 }
 
 /** The idea in focus's picture, full screen, or its video when it has no picture. */
 @Composable
 private fun MediaButton(idea: MapNode, onClick: () -> Unit) {
-    val picture = idea.image != null
-    val name = if (picture) stringResource(R.string.map_view_the_picture_in, idea.text) else stringResource(R.string.map_play_the_video_in, idea.text)
+    val name = mediaName(idea)
 
     Hint(name) {
-        IconButton(onClick = onClick) {
-            Icon(if (picture) Icons.Outlined.Image else Icons.Outlined.PlayCircle, contentDescription = name)
-        }
+        IconButton(onClick = onClick) { Icon(mediaIcon(idea), contentDescription = name) }
     }
 }
 

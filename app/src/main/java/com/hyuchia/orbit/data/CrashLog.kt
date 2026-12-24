@@ -7,6 +7,8 @@ import java.io.PrintStream
 import java.nio.file.FileAlreadyExistsException
 import java.time.Instant
 import java.util.IdentityHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import kotlin.system.exitProcess
 
 /** Reports kept: the latest crashes. */
@@ -19,12 +21,41 @@ private const val PREFIX = "crash-"
 private const val SUFFIX = ".txt"
 /** Holds when the latest report the home screen showed was written. */
 private const val SEEN = "seen"
+/** Holds the latest notes ([CrashLog.note]): troubles that weren't crashes. */
+private const val NOTES = "notes.txt"
+/** Notes kept: the latest ones, which each report carries. */
+private const val NOTES_KEPT = 20
+/** The longest a note is: a line, never a map's text. */
+private const val NOTE_LENGTH = 300
 
 /** Packages whose exceptions say what went wrong in their own words: Orbit's own, and others', can carry what people wrote. */
 private val PLATFORM = listOf("java.", "javax.", "kotlin.", "kotlinx.", "android.", "androidx.", "dalvik.", "libcore.")
 
 /** Platform exceptions whose messages quote what they read, such as a map's JSON or a typed pattern: kept without them. */
 private val QUOTING = listOf("kotlinx.serialization.", "java.util.regex.")
+
+/**
+ * Anything shaped like an API key, for the assistant's: the makers'
+ * prefixes (`sk-`, `sk-ant-`, `sk-or-`, `sk-proj-`, `AIza`, `xai-`,
+ * `gsk_`) and what follows them; any run of 24 or more of a key's
+ * characters (letters, digits, `_`, `-`, `.`, `+`, `/` and `=`) that has a
+ * letter and a digit (Z.ai's `<id>.<secret>`, base64); and, in one that
+ * hasn't, any run of 24 or more letters, digits, `_` and `-`. Keys are
+ * masked by their shape, never by their value, so nothing has to keep them
+ * to do it; a short key of no known shape (`hunter2-local`) can't be told
+ * from words. Each pattern is a plain run, which takes time in proportion
+ * to the message: it runs as the app crashes.
+ */
+private val KEY_PREFIXED = Regex("""(?<![A-Za-z0-9_-])(?:sk-|AIza|xai-|gsk_)[A-Za-z0-9_\-.+/=]+""")
+private val KEY_RUN = Regex("""[A-Za-z0-9_\-.+/=]{24,}""")
+private val PLAIN_RUN = Regex("""[A-Za-z0-9_-]{24,}""")
+
+/** What's looked at of a message: its start is what says what went wrong. */
+private const val MASKED_LENGTH = 4096
+
+private fun withoutKeys(text: String): String = KEY_RUN.replace(KEY_PREFIXED.replace(text, "…")) { run ->
+    if (run.value.any { it.isDigit() } && run.value.any { it.isLetter() }) "…" else PLAIN_RUN.replace(run.value, "…")
+}
 
 /** Links and addresses of any kind: content://, https://, file://. */
 private val ADDRESS = Regex("""\b[A-Za-z][A-Za-z0-9+.-]*://\S+""")
@@ -80,16 +111,26 @@ class CrashReport(val time: Long, val file: File) {
  * maps goes in: messages that could hold what people wrote are left out or
  * have it masked, along with every map's name and title from `hidden`.
  * The last few reports are kept; the home screen offers the latest once.
+ * The latest troubles that weren't crashes are kept too ([note]), and each
+ * report carries them.
  */
 class CrashLog(
     private val folder: File,
     private val about: String,
     private val hidden: () -> Collection<String> = { emptyList() },
     private val clock: () -> Long = System::currentTimeMillis,
+
+    /** Where notes are written, off the thread that notes them: one at a time, in order. */
+    private val writing: Executor = Executors.newSingleThreadExecutor(),
 ) {
     /**
      * Writes a report of every crash from now on, then lets the app end as
-     * it would have. Android's own handler writes what it's given to the
+     * it would have. Android's own logging handler, which runs before any
+     * an app can set (`RuntimeInit`'s pre-handler, which apps can't
+     * replace), has already written the crash, unmasked, to the phone's
+     * log: only this report and what goes on below are masked. Nothing in
+     * Orbit puts a key in an exception's message (`Secret` refuses what a
+     * header check would quote). Android's own handler writes what it's given to the
      * phone's log and hands it to the system's crash reports, which can
      * leave the phone: it gets the crash as the report has it, never a map's
      * path or name ([passedOn]).
@@ -133,6 +174,7 @@ class CrashLog(
             append("Time: ").append(Instant.ofEpochMilli(time)).append('\n')
             append("Thread: ").append(thread).append("\n\n")
             describe(error, masked, this)
+            notes().takeIf { it.isNotEmpty() }?.let { notes -> append("\nRecent troubles:\n").append(notes.joinToString("\n")).append('\n') }
         }
 
         // Threads that crash at once take their places one after the other.
@@ -157,6 +199,34 @@ class CrashLog(
             }
         }
     }
+
+    /**
+     * Keeps `line`, about something that went wrong without a crash (a job
+     * Orbit's page never answered, say), with when it was, among the latest
+     * [NOTES_KEPT] notes, which each report carries from then on. Its caller
+     * puts nothing of a map's in it, as for the phone's log
+     * ([com.hyuchia.orbit.Logs]); it's masked as a crash's message is all
+     * the same, maps' names and titles too, and cut to a line. Written off
+     * the caller's thread; a note that can't be kept, on a full phone, is
+     * let go.
+     */
+    fun note(line: String) {
+        val time = clock()
+
+        writing.execute {
+            runCatching {
+                val masked = maskMessage(line.lineSequence().first(), runCatching { hidden() }.getOrDefault(emptyList())).take(NOTE_LENGTH)
+
+                synchronized(this) {
+                    folder.mkdirs()
+                    writeAtomically(File(folder, NOTES), (notes() + "${Instant.ofEpochMilli(time)} $masked").takeLast(NOTES_KEPT).joinToString("\n", postfix = "\n"))
+                }
+            }
+        }
+    }
+
+    /** The notes kept, the oldest first. */
+    fun notes(): List<String> = runCatching { File(folder, NOTES).readLines().filter { it.isNotBlank() } }.getOrDefault(emptyList())
 
     /** The reports kept, the latest first. */
     fun reports(): List<CrashReport> =
@@ -271,14 +341,15 @@ class CrashLog(
     companion object {
         /**
          * A platform exception's message without what could be someone's:
-         * links, paths, quoted text, and each of `masked` (maps' names and
+         * links, paths, anything shaped like a key, quoted text, and each of `masked` (maps' names and
          * titles) are replaced with "…": one of three letters or more
          * wherever it is, and a shorter one where it stands as a word, so a
          * map called "Al" goes without taking every "al" in the message.
          */
         fun maskMessage(message: String, masked: Collection<String>): String {
             // What a parser read follows "JSON input": whatever quotes it has, it's left out whole.
-            var text = ADDRESS.replace(message.substringBefore("JSON input"), "…")
+            var text = ADDRESS.replace(message.substringBefore("JSON input").take(MASKED_LENGTH), "…")
+            text = withoutKeys(text)
             text = PATH.replace(text, "…")
             text = QUOTED.replace(text, "\"…\"")
 

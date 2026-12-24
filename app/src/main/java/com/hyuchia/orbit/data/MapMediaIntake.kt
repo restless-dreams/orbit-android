@@ -56,18 +56,26 @@ private const val VIDEO_SPARE_ROOM = 64L * 1024 * 1024
 
 /**
  * A video copied into a map's folder, and its poster beside it when the
- * phone could read a frame, as the map points at them; `bytes` is how big
- * one made smaller came out.
+ * phone could read a frame and the map had room for it too, as the map
+ * points at them; `bytes` is how big one made smaller came out.
  */
 data class AddedVideo(val src: String, val thumbnail: String?, val bytes: Long = 0)
 
 /**
  * A picture copied into a map's folder, as the map points at it, and the
  * motion a live photo brought with it (see [LivePhotos]). `motionLeftOut`
- * says a live photo's motion would have taken it past what a picture and
- * its motion may come to, so the picture came alone.
+ * says why a live photo's motion didn't come, so the picture came alone.
  */
-data class AddedPicture(val src: String, val motion: AddedMotion? = null, val motionLeftOut: Boolean = false, val fromIphone: Boolean = false)
+data class AddedPicture(val src: String, val motion: AddedMotion? = null, val motionLeftOut: MotionLeftOut? = null, val fromIphone: Boolean = false)
+
+/** Why a live photo's motion was left out, and its picture came alone. */
+enum class MotionLeftOut {
+    /** It would have taken the picture and its motion past what a video may be, or the map past its room. */
+    TooBig,
+
+    /** It couldn't be copied: read, or written into the map's folder. */
+    Unreadable,
+}
 
 /**
  * A file copied into a map's folder for one of its ideas, as its `files`
@@ -80,7 +88,7 @@ data class AddedFile(val src: String, val name: String, val type: String?, val s
 data class AddedMotion(val src: String, val still: Double? = null)
 
 /** A live photo's motion to keep beside its still: `length` bytes that `copy` writes, and where in them the still was taken, in seconds. */
-private class MotionToKeep(val length: Long, val still: Double?, val extension: String, val copy: (OutputStream) -> Unit)
+internal class MotionToKeep(val length: Long, val still: Double?, val extension: String, val copy: (OutputStream) -> Unit)
 
 /** A sound copied into a map's folder, as the map points at it, and a caption from its file's name when that says something. */
 data class AddedSound(val src: String, val caption: String?)
@@ -140,6 +148,58 @@ internal class MapMediaIntake(
         } finally {
             copy.delete()
         }
+    }
+
+    /**
+     * Copies a picture that came as bytes (from the web, or a conversation
+     * with the assistant) into the map's folder, as [addPicture] copies one:
+     * drawn again at most [PICTURE_SIZE] across, so nothing of its file but
+     * the picture comes in, within the map's room. Its motion, a live
+     * photo's, stays out.
+     */
+    suspend fun addPicture(id: String, bytes: ByteArray): AddedPicture = intake {
+        checkWritable()
+        val folder = File(directory.parentFile, INCOMING_DIRECTORY)
+        folder.mkdirs()
+        val copy = File(folder, "picture-${UUID.randomUUID()}")
+
+        try {
+            copy.outputStream().use { CappedOutput(it, INCOMING_LIMIT, words).write(bytes) }
+            addStill(id, ImageDecoder.createSource(copy), null)
+        } finally {
+            copy.delete()
+        }
+    }
+
+    /**
+     * Copies a file that came as bytes into the map's folder for one of its
+     * ideas, as [addFile] copies one: named as the person knows it, within
+     * what a file may be and the map's room.
+     */
+    suspend fun addFile(id: String, name: String, type: String?, bytes: ByteArray): AddedFile = intake {
+        checkWritable()
+
+        val arrival = admit(id) { mapMedia ->
+            fileRefusal(bytes.size.toLong(), mapMedia, words)?.let { throw MediaRefusedException(it) }
+            bytes.size.toLong()
+        }
+
+        val file = arrival.use {
+            val media = mediaFolder(id)
+            media.mkdirs()
+
+            if (room(media) < bytes.size + VIDEO_SPARE_ROOM) {
+                throw MediaRefusedException(words.string(R.string.data_no_room_for_file))
+            }
+
+            val stored = ideaFileName(name, type)
+            val file = File(media, "${arrival.stem(media, numberedStems(stored.substringBeforeLast('.')))}${stored.extensionPart()}")
+            writeNew(file) { output -> output.write(bytes) }
+            arrived(arrival, listOf(file)) { mapMedia -> fileRefusal(file.length(), mapMedia, words) }
+            file
+        }
+
+        AddedFile("$MEDIA_DIRECTORY/${file.name}", name, type, file.length())
     }
 
     /**
@@ -234,8 +294,10 @@ internal class MapMediaIntake(
      * into the other, and gives back the text to paste, which points at each
      * where `to` keeps it. A name `to` already uses, for a file in its folder
      * or one its text points at, stays `to`'s: the pasted file goes under it
-     * only when it's the very file there, as one pasted before is, and
-     * otherwise under a name of its own (`photo-2.jpg`). Two maps from zips
+     * only when it's the very file there and `to`'s text points at it, as
+     * one pasted before is, and otherwise under a name of its own
+     * (`photo-2.jpg`), so a paste still on its way, which takes back its
+     * files should it not happen, never takes one this paste shows. Two maps from zips
      * can each have their "photo.jpg": the pasted ideas show theirs, and
      * `to`'s keep theirs. As adding them one by one would be, it's refused
      * with a [MediaRefusedException] past `to`'s room, or without room for
@@ -275,7 +337,9 @@ internal class MapMediaIntake(
 
                 when {
                     name !in pointedAt && holding.hold(target, name) -> copies += file to name
-                    sameBytes(file, File(target, name)) -> Unit
+                    // The very same file the map's text points at: the pasted ideas show it too. One it doesn't point at yet, as
+                    // another paste's still on its way, is that paste's to take back should it not happen, so these get their own.
+                    name in pointedAt && sameBytes(file, File(target, name)) -> Unit
                     else -> {
                         val free = numbered(name).first { it !in taken && holding.hold(target, it) }
                         taken += free
@@ -374,10 +438,11 @@ internal class MapMediaIntake(
                 input.use { copyVideo(it, output, size, arrival.mapMedia, words, onProgress) { context.ensureActive() } }
             }
 
+            // As it came in, beside what else came in meanwhile; its poster only where the map has room for that too, as a
+            // video without one plays all the same.
             val poster = runCatching { writePoster(video, File(media, "$stem.jpg")) }.getOrNull()
-            // As it came in, beside what else came in meanwhile.
-            arrived(arrival, listOfNotNull(video, poster)) { mapMedia -> videoRefusal(video.length(), mapMedia, words) }
-            AddedVideo("$MEDIA_DIRECTORY/${video.name}", poster?.let { "$MEDIA_DIRECTORY/${it.name}" })
+            val kept = arrived(arrival, listOf(video), ifRoom = poster) { mapMedia -> videoRefusal(video.length(), mapMedia, words) }
+            AddedVideo("$MEDIA_DIRECTORY/${video.name}", kept?.let { "$MEDIA_DIRECTORY/${it.name}" })
         }
     }
 
@@ -420,9 +485,10 @@ internal class MapMediaIntake(
                 made.delete()
             }
 
+            // Its poster only where the map has room for that too, as for a video copied in.
             val poster = runCatching { writePoster(video, File(media, "$stem.jpg")) }.getOrNull()
-            arrived(arrival, listOfNotNull(video, poster)) { mapMedia -> videoRefusal(video.length(), mapMedia, words) }
-            AddedVideo("$MEDIA_DIRECTORY/${video.name}", poster?.let { "$MEDIA_DIRECTORY/${it.name}" }, video.length())
+            val kept = arrived(arrival, listOf(video), ifRoom = poster) { mapMedia -> videoRefusal(video.length(), mapMedia, words) }
+            AddedVideo("$MEDIA_DIRECTORY/${video.name}", kept?.let { "$MEDIA_DIRECTORY/${it.name}" }, video.length())
         }
     }
 
@@ -532,10 +598,12 @@ internal class MapMediaIntake(
     }
 
     /**
-     * Keeps a voice memo recorded in Orbit, `recording`, in the map's folder
-     * as `memo-` and the moment, an `.mp4` every release carries. Refused,
-     * and left where it is, with a [MediaRefusedException] past the map's
-     * room. Returns where the map points at it.
+     * Copies a voice memo recorded in Orbit, `recording`, into the map's
+     * folder as `memo-` and the moment, an `.mp4` every release carries.
+     * Refused with a [MediaRefusedException] past the map's room. Returns
+     * where the map points at it. The recording stays where it is, whatever
+     * happens: it's the take's only copy until its idea has the memo, so
+     * whoever recorded it deletes it then, and only then.
      */
     suspend fun addRecording(id: String, recording: File): String = intake {
         checkWritable()
@@ -552,7 +620,6 @@ internal class MapMediaIntake(
             val memo = File(media, "${arrival.stem(media, numberedStems("$MEMO_PREFIX${clock().toString(36)}"))}.mp4")
             writeNew(memo) { output -> recording.inputStream().use { it.copyTo(output) } }
             arrived(arrival, listOf(memo))
-            recording.delete()
             "$MEDIA_DIRECTORY/${memo.name}"
         }
     }
@@ -648,10 +715,10 @@ internal class MapMediaIntake(
     /**
      * Writes a picture, as [addPicture] says, and its live photo's `motion`
      * beside it under the same name: both within what a video may be and the
-     * map's room, counted together. A motion past them is left out, and the
-     * picture comes alone.
+     * map's room, counted together. A motion past them, or one that can't be
+     * copied, is left out, and the picture comes alone, saying why.
      */
-    private fun addStill(id: String, source: ImageDecoder.Source, motion: MotionToKeep?): AddedPicture {
+    internal fun addStill(id: String, source: ImageDecoder.Source, motion: MotionToKeep?): AddedPicture {
         val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             val longest = max(info.size.width, info.size.height)
 
@@ -701,7 +768,14 @@ internal class MapMediaIntake(
             val picture = File(media, name)
             writeNew(picture, bytes)
             arrived(arrival, listOfNotNull(picture, kept?.first))
-            return AddedPicture("$MEDIA_DIRECTORY/$name", kept?.second, motionLeftOut = motion != null && kept == null)
+
+            val leftOut = when {
+                motion == null || kept != null -> null
+                withMotion == null -> MotionLeftOut.TooBig
+                else -> MotionLeftOut.Unreadable
+            }
+
+            return AddedPicture("$MEDIA_DIRECTORY/$name", kept?.second, leftOut)
         }
     }
 

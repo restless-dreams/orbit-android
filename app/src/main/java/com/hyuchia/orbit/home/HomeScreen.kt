@@ -9,6 +9,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -51,12 +53,14 @@ import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.DividerDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -68,6 +72,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -94,8 +99,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -130,11 +138,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyuchia.orbit.AppContainer
 import com.hyuchia.orbit.Logs
 import com.hyuchia.orbit.R
+import com.hyuchia.orbit.assistant.revisionOf
 import com.hyuchia.orbit.container
 import com.hyuchia.orbit.data.AsTheyAreFiles
 import com.hyuchia.orbit.data.FileChanged
 import com.hyuchia.orbit.data.FolderNotes
-import com.hyuchia.orbit.data.ImportResult
 import com.hyuchia.orbit.data.LockedCover
 import com.hyuchia.orbit.data.MapFileTypes
 import com.hyuchia.orbit.data.MapSummary
@@ -144,6 +152,14 @@ import com.hyuchia.orbit.data.SortOrder
 import com.hyuchia.orbit.data.TrashedMap
 import com.hyuchia.orbit.data.Uncleaned
 import com.hyuchia.orbit.data.forgetPrivateMapsLeftOutOfRestore
+import com.hyuchia.orbit.map.AssistantButton
+import com.hyuchia.orbit.map.AssistantStart
+import com.hyuchia.orbit.map.MapKeys
+import com.hyuchia.orbit.map.PanelBeside
+import com.hyuchia.orbit.map.SidePanelWidth
+import com.hyuchia.orbit.map.StartToAsk
+import com.hyuchia.orbit.map.assistantChat
+import com.hyuchia.orbit.page.IdeaPlace
 import com.hyuchia.orbit.page.SystemWebView
 import com.hyuchia.orbit.privacy.CoverDialog
 import com.hyuchia.orbit.privacy.KeyboardsDontLearn
@@ -181,6 +197,7 @@ import com.hyuchia.orbit.widget.canPinMapWidget
 import com.hyuchia.orbit.widget.pinMapWidget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -223,10 +240,21 @@ fun HomeScreen(
     onPresent: (String) -> Unit,
     onStudy: (String) -> Unit,
     onNewMap: () -> Unit,
-    onImported: (ImportResult) -> Unit,
+    onImporting: (String) -> Unit,
     onSettings: () -> Unit,
     onTrash: () -> Unit,
     onSend: (MapSummary) -> Unit,
+
+    /** Opens the assistant on Home: a sheet here on a phone, a pane beside the list on a tablet. */
+    onAssistant: () -> Unit = {},
+
+    /** Opens a map the assistant names: at an idea, with a conversation going on in its panel. */
+    onAssistantOpen: (mapId: String, idea: String?, at: IdeaPlace?, conversation: String?) -> Unit = { _, _, _, _ -> },
+
+    /** Opens a map with its version history, from a turn of the assistant's. */
+    onAssistantHistory: (String) -> Unit = {},
+
+    onAssistantSettings: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -240,6 +268,8 @@ fun HomeScreen(
     val today = rememberStudyDay()
     val scope = rememberCoroutineScope()
     val snackbars = remember { SnackbarHostState() }
+    // What the assistant says, over its sheet or in its panel beside the list, where Home's own messages would be out of sight.
+    val assistantMessages = remember { SnackbarHostState() }
 
     val hiding by rememberUpdatedState(settings.hideLockedPrivateMaps)
 
@@ -315,52 +345,84 @@ fun HomeScreen(
      * deleted, which takes a moment: a private one by its title only while it's unlocked, by its cover, if it has one,
      * while it's locked, and not at all while they hide (it waits in the trash). Named while they're unlocked, the
      * message goes as they lock, even while it waits for the one before it to go. Otherwise it names none of them, so it
-     * stays as they lock, with its Undo, even when Home hears they locked only after it showed. An Undo that can't bring
-     * it back says so ([sayNotRestored]).
+     * stays as they lock, with its Undo, even when Home hears they locked only after it showed. Several deleted together,
+     * as by one Undo of the assistant's, are offered back as one, counted ("Deleted 3 maps"), naming none, and Undo
+     * brings them all back. An Undo that can't bring one back says so ([sayNotRestored]).
      */
-    suspend fun offerBack(item: TrashedMap) {
-        snackbars.currentSnackbarData?.dismiss()
-        val (named, namesPrivateMap) = nameOf(item.id, item.title, item.isPrivate, item.cover) ?: return
-        val message = named?.let { resources.getString(R.string.home_deleted_map, it) } ?: resources.getString(R.string.private_deleted_map)
+    suspend fun offerBack(items: List<TrashedMap>) {
+        // While the assistant is open over the list, as its Undo sends maps it made to the trash, they're offered back there.
+        val host = if (container.homeAssistantOpen.value) assistantMessages else snackbars
+        host.currentSnackbarData?.dismiss()
+        val shown = items.mapNotNull { item -> nameOf(item.id, item.title, item.isPrivate, item.cover)?.let { item to it } }
+
+        if (shown.isEmpty()) {
+            return
+        }
+
+        val (named, namesPrivateMap) = shown.singleOrNull()?.second ?: (null to false)
+
+        val message = when {
+            shown.size > 1 -> resources.getQuantityString(R.plurals.home_deleted_maps, shown.size, shown.size)
+            named != null -> resources.getString(R.string.home_deleted_map, named)
+            else -> resources.getString(R.string.private_deleted_map)
+        }
+
         val undo = resources.getString(R.string.common_undo)
 
-        suspend fun show(): SnackbarResult = snackbars.showSnackbar(MapMessage(message, namesPrivateMap, actionLabel = undo, duration = SnackbarDuration.Long))
+        suspend fun show(): SnackbarResult = host.showSnackbar(MapMessage(message, namesPrivateMap, actionLabel = undo, duration = SnackbarDuration.Long))
 
         val result = if (namesPrivateMap) container.privateMaps.lock.unlessLocked(::show) else show()
 
-        if (result == SnackbarResult.ActionPerformed && !model.restore(item).await()) {
-            sayNotRestored(item)
+        if (result == SnackbarResult.ActionPerformed) {
+            shown.forEach { (item, _) ->
+                if (!model.restore(item).await()) {
+                    sayNotRestored(item)
+                }
+            }
         }
     }
 
-    // A map deleted from its own screen is offered back here, once the list shows.
+    // A map deleted from its own screen is offered back here, once the list shows; those deleted together, as by one Undo of the
+    // assistant's, together.
     LaunchedEffect(container) {
         for (item in container.deletedMaps) {
-            offerBack(item)
+            val together = mutableListOf(item)
+
+            while (true) {
+                together += container.deletedMaps.tryReceive().getOrNull() ?: break
+            }
+
+            offerBack(together)
         }
     }
 
     var naming by rememberSaveable { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf<MapSummary?>(null) }
-    var tagging by remember { mutableStateOf<MapSummary?>(null) }
+    var makingWithAssistant by rememberSaveable { mutableStateOf(false) }
+    // The maps a dialog over Home is open for, by their ids, so the dialog and what's typed in it come back when Android makes
+    // Home again (it brought Orbit back after stopping it, say): as each map is then, and never for a private map while it's
+    // locked (see openFor).
+    var renamingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var taggingId by rememberSaveable { mutableStateOf<String?>(null) }
     var managingTags by rememberSaveable { mutableStateOf(false) }
     // While Edit tags or a map's tags are open over Home, what Home says shows in them: a tag renamed in every map says there
     // which maps kept it, and a map's tags that couldn't change say why.
     val tagMessages = remember { SnackbarHostState() }
-    // A map with pictures, videos or audio, and what goes with it, while its sheet asks how to share it.
+    // A map with pictures, videos or audio, and what goes with it, while its sheet asks how to share it: what goes with it is
+    // found again for the map when Home is made again.
+    var sharingId by rememberSaveable { mutableStateOf<String?>(null) }
     var sharing by remember { mutableStateOf<SharingMap?>(null) }
     // What the person answers about a map's files that can't go clean, for one share: kept past its sheet, which closes as the share
     // starts, so a file that changes before it goes is asked about again, here, and only that one.
     var sharingChoice by remember { mutableStateOf(AsTheyAreChoice()) }
     val sharingAsTheyAre = rememberAsTheyAre(sharingChoice)
     // A private map whose cover is being chosen.
-    var covering by remember { mutableStateOf<MapSummary?>(null) }
+    var coveringId by rememberSaveable { mutableStateOf<String?>(null) }
     var fabOpen by rememberSaveable { mutableStateOf(false) }
 
     // A map that couldn't be made, renamed, tagged or duplicated says why, and a tag that stayed on maps says which.
     LaunchedEffect(model) {
         model.problems.collect { problem ->
-            val host = if (managingTags || tagging != null) tagMessages else snackbars
+            val host = if (managingTags || taggingId != null) tagMessages else snackbars
             host.currentSnackbarData?.dismiss()
             // Why something didn't happen takes a sentence or two: long enough to read them.
             host.showSnackbar(problem, duration = SnackbarDuration.Long)
@@ -370,16 +432,22 @@ fun HomeScreen(
     // When private maps lock, what named one here goes with them: a message that names one, and the map being renamed or tagged.
     WhenPrivateMapsLock {
         snackbars.dismissAsPrivateMapsLock()
+        assistantMessages.dismissAsPrivateMapsLock()
         tagMessages.currentSnackbarData?.dismiss()
-        renaming = renaming?.takeUnless { it.metadata.isPrivate }
-        tagging = tagging?.takeUnless { it.metadata.isPrivate }
+        fun public(id: String?): String? = id?.takeUnless { container.maps.summary(it)?.metadata?.isPrivate == true }
+
+        renamingId = public(renamingId)
+        taggingId = public(taggingId)
+        sharingId = public(sharingId)
         sharing = sharing?.takeUnless { it.map.metadata.isPrivate }
-        covering = null
+        coveringId = null
     }
 
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            scope.launch { onImported(container.importer.importFile(uri, context.contentResolver)) }
+            // Imported by the app, not this screen: made again meanwhile, as Android does while the file is read, it's
+            // imported all the same, and what it brought is said by the screen there is then.
+            onImporting(container.intake.importFile(uri))
         }
     }
 
@@ -436,34 +504,37 @@ fun HomeScreen(
         open()
     }
 
+    /** `map` as its share sheet shows it: its files, those that go clean and those that can't; none once it's locked. */
+    suspend fun sharingOf(map: MapSummary): SharingMap? {
+        val media = container.maps.mediaSummary(map.id)
+        val uncleaned = container.maps.uncleaned(map.id)
+        val clean = container.maps.mediaSummary(map.id, leavingOut = uncleaned.names)
+        // Its text alone goes as the file its text is, markdown or YAML.
+        val text = container.maps.read(map.id)
+        val yaml = withContext(Dispatchers.Default) { MapText.isYaml(text) }
+        return SharingMap(map, media, clean, uncleaned, yaml).takeUnless { container.privateMaps.hides(map) }
+    }
+
     fun actions(map: MapSummary) = MapCardActions(
         onOpen = { leave { onOpen(map.id) } },
         onPresent = { leave { onPresent(map.id) } },
         onStudy = { leave { onStudy(map.id) } },
         onPin = { model.setPinned(map.id, !map.metadata.pinned) },
-        onRename = { renaming = map },
-        onTags = { tagging = map },
+        onRename = { renamingId = map.id },
+        onTags = { taggingId = map.id },
         onDuplicate = { model.duplicate(map.id) },
         onShare = {
             scope.launch {
-                val media = container.maps.mediaSummary(map.id)
-                val uncleaned = container.maps.uncleaned(map.id)
-                val clean = container.maps.mediaSummary(map.id, leavingOut = uncleaned.names)
-                // Its text alone goes as the file its text is, markdown or YAML.
-                val text = container.maps.read(map.id)
-                val yaml = withContext(Dispatchers.Default) { MapText.isYaml(text) }
-
                 // A private map that locked meanwhile isn't named, or counted, after all.
-                if (container.privateMaps.hides(map)) {
-                    return@launch
-                }
+                val shared = sharingOf(map) ?: return@launch
 
                 // Just text goes straight to the share sheet; a map with files of its own first says they go too.
-                if (media.isEmpty) {
+                if (shared.media.isEmpty) {
                     share(map, withFiles = false)
                 } else {
                     sharingChoice = AsTheyAreChoice()
-                    sharing = SharingMap(map, media, clean, uncleaned, yaml)
+                    sharing = shared
+                    sharingId = map.id
                 }
             }
         },
@@ -472,7 +543,7 @@ fun HomeScreen(
             scope.launch {
                 val deleted = model.delete(map.id) ?: return@launch sayNotDeleted(map)
                 withdrawShortcut(context, map.id)
-                offerBack(deleted)
+                offerBack(listOf(deleted))
             }
         },
         onAddToHomeScreen = if (widgetsPinnable) {
@@ -487,7 +558,7 @@ fun HomeScreen(
             null
         },
         onPrivate = { private -> makePrivate(map, private) },
-        onCover = { covering = map },
+        onCover = { coveringId = map.id },
         onLockNow = model::lockPrivateMaps,
     )
 
@@ -500,6 +571,38 @@ fun HomeScreen(
     // moment they lock, rather than once Home's state follows.
     val homeTags = remember(allMaps, privacy) { openTags(allMaps.orEmpty(), privacy) }
     val homeTag = shownTag(homeTags, state.tag)
+
+    /**
+     * The map `id` a dialog over Home is for, as it is now: none once it's gone, nor while it's private and private maps
+     * are locked, as when Android brings Orbit back after stopping it, so a private map's dialog never shows locked.
+     */
+    fun openFor(id: String?): MapSummary? = id?.let { wanted -> allMaps?.firstOrNull { it.id == wanted } }?.takeUnless(privacy::hides)
+
+    // A dialog for a map that's gone, or private and locked, goes for good: unlocking later doesn't bring it back.
+    LaunchedEffect(allMaps, privacy) {
+        if (allMaps != null) {
+            renamingId = renamingId?.takeIf { openFor(it) != null }
+            taggingId = taggingId?.takeIf { openFor(it) != null }
+            sharingId = sharingId?.takeIf { openFor(it) != null }
+            coveringId = coveringId?.takeIf { openFor(it) != null }
+        }
+    }
+
+    // The share sheet Home was made again with finds again what goes with its map.
+    LaunchedEffect(sharingId, allMaps != null) {
+        val map = openFor(sharingId)
+
+        if (map != null && sharing?.map?.id != map.id) {
+            // A map gone meanwhile, or whose file can't be read now, has no sheet to come back to.
+            sharing = try {
+                sharingOf(map)?.takeUnless { it.media.isEmpty }
+            } catch (unread: IOException) {
+                null
+            }
+
+            sharingId = sharing?.map?.id
+        }
+    }
 
     fun quoted(title: String): String = resources.getString(R.string.settings_quoted_map_title, title)
 
@@ -534,9 +637,35 @@ fun HomeScreen(
     BackHandler(enabled = fabOpen) { fabOpen = false }
     BackHandler(enabled = query.isNotEmpty() && !fabOpen) { model.search("") }
 
+    // The assistant, once an AI is connected: its sparkle in the top bar, with a dot while a question of its waits, and a pulse while it works.
+    val assistantChat = if (settings.assistantConnections.isNotEmpty()) orbitViewModel(key = "assistant-home") { assistantChat(it, mapId = null) } else null
+    val assistantAsking by (assistantChat?.asking ?: remember { MutableStateFlow(false) }).collectAsStateWithLifecycle()
+    val assistantWorking by (assistantChat?.working ?: remember { MutableStateFlow(false) }).collectAsStateWithLifecycle()
+    val assistantSheet by container.homeAssistantOpen.collectAsStateWithLifecycle()
+
+    // The last AI disconnected takes the assistant's sheet with it.
+    LaunchedEffect(assistantChat == null) {
+        if (assistantChat == null) {
+            container.homeAssistantOpen.value = false
+        }
+    }
+
+    @Composable
+    fun AssistantSparkle() {
+        if (assistantChat != null) {
+            AssistantButton(onClick = { leave(onAssistant) }, asking = assistantAsking, working = assistantWorking)
+        }
+    }
+
     val mapCount = state.pinned.size + state.others.size
-    // A private map's card, open, keeps Orbit's picture out of Recents.
-    PrivateOnScreen((state.pinned + state.others).any { it.metadata.isPrivate && it.id !in state.locked } || state.results.orEmpty().any { it.map.metadata.isPrivate })
+
+    // Asked of the lock itself, as the cards are (see HomeCard): a private map found before the maps locked is gone the
+    // moment they do, rather than once Home's state follows.
+    val results = state.results?.filterNot { privacy.hides(it.map) }
+
+    // A private map's card, open, keeps Orbit's picture out of Recents: asked of the lock itself, as the cards and the maps
+    // found are, so it's kept out from the moment one opens, not once Home's state follows.
+    PrivateOnScreen((state.pinned + state.others).any { it.metadata.isPrivate && !privacy.hides(it) } || results.orEmpty().any { it.map.metadata.isPrivate })
     val scrim by animateFloatAsState(if (fabOpen) 1f else 0f, label = "scrim")
     val grid = rememberLazyGridState()
     // Private maps that were hidden come back where they belong, the pinned ones and the latest above the rest:
@@ -554,7 +683,7 @@ fun HomeScreen(
 
     val searchFocus = remember { FocusRequester() }
     // Map files and text dragged here from other apps come in as maps (see HomeDrops).
-    val drops = rememberHomeDrops(onImported)
+    val drops = rememberHomeDrops(onImporting)
 
     BoxWithConstraints(Modifier.fillMaxSize().homeDropTarget(drops)) {
     // A phone on its side: the home's title and search share one slim bar, so the maps get the room, where the
@@ -604,7 +733,7 @@ fun HomeScreen(
                         }
                     },
                     Shortcut(stringResource(R.string.common_settings), listOf(SettingsKeys), anywhere = true, run = onSettings),
-                ),
+                ) + if (assistantChat != null) listOf(Shortcut(stringResource(R.string.assistant_title), listOf(MapKeys.Assistant), anywhere = true, run = onAssistant)) else emptyList(),
             ),
             ShortcutGroup(
                 stringResource(R.string.home_shortcut_group_map_card),
@@ -618,25 +747,33 @@ fun HomeScreen(
     )
     val scrollBehavior = if (short) TopAppBarDefaults.pinnedScrollBehavior() else TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val count = if (state.loading) "" else pluralStringResource(R.plurals.home_map_count, mapCount, mapCount)
+    // On a phone on its side, the assistant stands beside the list, under the top bar: the maps, the + and Home's messages
+    // keep to the room beside it, the list's cards flowing into fewer columns.
+    val besideRoom = if (short && assistantSheet && assistantChat != null) SidePanelWidth + DividerDefaults.Thickness else 0.dp
 
-    // While the + menu is open, screen readers have only it, as the screen behind it dims.
-    val behindTheMenu = if (fabOpen) Modifier.clearAndSetSemantics {} else Modifier
+    // While the + menu is open, screen readers and the keyboard have only it, as the screen behind it dims: the bar, the
+    // maps, the assistant beside them and Home's messages.
+    val behindTheMenu = if (fabOpen) Modifier.clearAndSetSemantics {}.focusProperties { onEnter = { cancelFocusChange() } }.focusGroup() else Modifier
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             BarWithNewMapMenu(
                 menu = {
-                    // While the + menu is open, the screen behind it dims, and a tap there closes it. It's no button to
-                    // screen readers or the keyboard, which close the menu with the + itself, Back or Escape.
+                    // Home's messages, under the + and what dims behind its menu, so Undo is no button while the menu is open:
+                    // where the screen's own place for them is, above the +.
+                    OrbitSnackbarHost(
+                        snackbars,
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .windowInsetsPadding(ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                            .padding(bottom = 88.dp, end = besideRoom)
+                            .then(behindTheMenu),
+                    )
+
+                    // While the + menu is open, the screen behind it dims, and a tap there closes it.
                     if (scrim > 0f) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { alpha = scrim }
-                                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-                                .pointerInput(Unit) { detectTapGestures { fabOpen = false } },
-                        )
+                        MenuScrim(scrim, onTap = { fabOpen = false }, Modifier.fillMaxSize())
                     }
 
                     NewMapMenu(
@@ -645,8 +782,11 @@ fun HomeScreen(
                         onBlank = { naming = true },
                         onTemplates = onNewMap,
                         onImport = { importer.launch(MapFileTypes.FILE_PICKER.toTypedArray()) },
+                        onAssistant = if (assistantChat != null) ({ makingWithAssistant = true }) else null,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
+                            // Beside the assistant on a phone on its side, which covers the screen's side.
+                            .padding(end = besideRoom)
                             // Clear of the navigation bar, and of a cutout at that side on a phone on its side.
                             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout))
                             .padding(bottom = 8.dp),
@@ -662,6 +802,7 @@ fun HomeScreen(
                                 SearchField(query, model::search, searchFocus, Modifier.width(barSearch))
                             }
 
+                            AssistantSparkle()
                             PrivateMapsButton(state.canLock, state.canShowPrivate, onLock = model::lockPrivateMaps, onShow = ::unlock)
 
                             Hint(stringResource(R.string.common_settings), SettingsKeys) {
@@ -676,6 +817,7 @@ fun HomeScreen(
                         title = { Text(stringResource(R.string.app_name)) },
                         subtitle = { Text(count) },
                         actions = {
+                            AssistantSparkle()
                             PrivateMapsButton(state.canLock, state.canShowPrivate, onLock = model::lockPrivateMaps, onShow = ::unlock)
 
                             Hint(stringResource(R.string.common_settings), SettingsKeys) {
@@ -688,7 +830,6 @@ fun HomeScreen(
                 }
             }
         },
-        snackbarHost = { OrbitSnackbarHost(snackbars, Modifier.padding(bottom = 88.dp)) },
     ) { padding ->
         val direction = LocalLayoutDirection.current
         // Reading the phone's WebView starts it: off the main thread, the first time.
@@ -701,11 +842,19 @@ fun HomeScreen(
             state = grid,
             // One wide column on phones, so the maps show big; more beside each other on tablets,
             // and on a phone on its side, where they're smaller so a whole row fits on the screen.
-            columns = GridCells.Adaptive(minSize = if (short) 240.dp else 300.dp),
+            columns = GridCells.Adaptive(
+                minSize = when {
+                    // Beside the assistant, two smaller ones still fit beside each other.
+                    besideRoom > 0.dp -> 200.dp
+                    short -> 240.dp
+                    else -> 300.dp
+                },
+            ),
             contentPadding = PaddingValues(
                 start = padding.calculateStartPadding(direction) + 16.dp,
                 top = padding.calculateTopPadding() + 4.dp,
-                end = padding.calculateEndPadding(direction) + 16.dp,
+                // The assistant beside the list reaches the screen's side, over the bars there.
+                end = (if (besideRoom > 0.dp) besideRoom else padding.calculateEndPadding(direction)) + 16.dp,
                 bottom = padding.calculateBottomPadding() + 112.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -812,21 +961,16 @@ fun HomeScreen(
                             // Only the devices still in the folder keep their put-away notices, so the list never grows past them.
                             val devices = folder.devices.map { it.id }
 
-                            scope.launch {
-                                container.settings.update { current ->
-                                    val kept = current.folderNoticesDismissed.filter { key -> devices.any { key.contains(":$it:") } }
-                                    current.copy(folderNoticesDismissed = kept.toSet() + notice.key)
-                                }
+                            // Kept however soon Home goes after it.
+                            container.settings.choose { current ->
+                                val kept = current.folderNoticesDismissed.filter { key -> devices.any { key.contains(":$it:") } }
+                                current.copy(folderNoticesDismissed = kept.toSet() + notice.key)
                             }
                         },
                         modifier = Modifier.animateItem(),
                     )
                 }
             }
-
-            // Asked of the lock itself, as the cards are (see HomeCard): a private map found before the maps locked is gone the
-            // moment they do, rather than once Home's state follows.
-            val results = state.results?.filterNot { privacy.hides(it.map) }
 
             // Where the maps are, once: until a folder keeps them in step, or the person says they've read it. It
             // comes after the pinned maps, so a first Home leads with the welcome map, and the + rests clear of it.
@@ -835,7 +979,7 @@ fun HomeScreen(
             fun LazyGridScope.storageNote() {
                 item(key = "storage", span = { GridItemSpan(maxLineSpan) }) {
                     StorageCard(
-                        onDismiss = { scope.launch { container.settings.update { it.copy(storageNoteDismissed = true) } } },
+                        onDismiss = { container.settings.choose { it.copy(storageNoteDismissed = true) } },
                         onProblem = { problem ->
                             scope.launch {
                                 snackbars.currentSnackbarData?.dismiss()
@@ -897,7 +1041,48 @@ fun HomeScreen(
         }
     }
 
-        HomeDropZone(drops, Modifier.fillMaxSize().safeDrawingPadding())
+        HomeDropZone(drops, Modifier.fillMaxSize().safeDrawingPadding().then(behindTheMenu))
+
+        // On a phone, the assistant on Home is a sheet over the list; on its side, a panel beside the list, as the map has
+        // one, which rises over the top bar with the keyboard so its field stays above it.
+        if (assistantSheet && assistantChat != null) {
+            val assistant = @Composable { sheet: Boolean ->
+                HomeAssistantScreen(
+                    sheet = sheet,
+                    onDismiss = { container.homeAssistantOpen.value = false },
+                    onOpen = { map, idea, at, conversation -> leave { onAssistantOpen(map, idea, at, conversation) } },
+                    onHistory = { map -> leave { onAssistantHistory(map) } },
+                    onSettings = {
+                        container.homeAssistantOpen.value = false
+                        onAssistantSettings()
+                    },
+                    beside = !sheet,
+                    messages = assistantMessages,
+                )
+            }
+
+            if (short) {
+                val statusBar = with(density) { WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density).toDp() }
+
+                Box(Modifier.fillMaxSize().padding(top = statusBar + TopAppBarDefaults.TopAppBarExpandedHeight).then(behindTheMenu)) {
+                    PanelBeside(topBar = TopAppBarDefaults.TopAppBarExpandedHeight, onRise = {}, modifier = Modifier.align(Alignment.TopEnd)) {
+                        Box {
+                            // What it holds keeps clear of the navigation bar and a cutout at its side, as a panel beside the map does.
+                            Box(Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.End + WindowInsetsSides.Bottom))) {
+                                assistant(false)
+                            }
+
+                            // Drawn over the list's dimmed screen, it dims with it while the + menu is open: a tap on it closes the menu.
+                            if (scrim > 0f) {
+                                MenuScrim(scrim, onTap = { fabOpen = false }, Modifier.matchParentSize())
+                            }
+                        }
+                    }
+                }
+            } else {
+                assistant(true)
+            }
+        }
     }
 
     if (naming) {
@@ -913,7 +1098,7 @@ fun HomeScreen(
         )
     }
 
-    sharing?.let { shared ->
+    sharing?.takeIf { it.map.id == sharingId && openFor(sharingId) != null }?.let { shared ->
         ShareMapSheet(
             shared.map.title,
             shared.media,
@@ -923,22 +1108,24 @@ fun HomeScreen(
             yaml = shared.yaml,
             onShare = { withFiles, asTheyAre ->
                 sharing = null
+                sharingId = null
                 scope.launch { share(shared.map, withFiles, asTheyAre) }
             },
-            onDismiss = { sharing = null },
+            onDismiss = {
+                sharing = null
+                sharingId = null
+            },
         )
     }
 
-    tagging?.let { map ->
-        // Its tags as its file has them now, for the sheet to show again when a change wasn't kept.
-        val now = allMaps?.firstOrNull { it.id == map.id } ?: map
-
+    // Its tags as its file has them now, for the sheet to show again when a change wasn't kept.
+    openFor(taggingId)?.let { map ->
         MapTagsSheet(
-            now,
+            map,
             known = homeTags.map { it.name },
             onChange = { tags -> model.setTags(map.id, tags) },
             onDismiss = {
-                tagging = null
+                taggingId = null
                 tagMessages.currentSnackbarData?.dismiss()
             },
             messages = tagMessages,
@@ -957,20 +1144,50 @@ fun HomeScreen(
         ManageTagsSheet(homeTags, tagMessages, onRename = model::renameTag, onRemove = model::removeTag, onDismiss = { managingTags = false })
     }
 
-    renaming?.let { map ->
+    openFor(renamingId)?.let { map ->
         RenameMapDialog(
             map,
             onRename = { title ->
-                renaming = null
+                renamingId = null
                 model.rename(map.id, title)
             },
-            onDismiss = { renaming = null },
+            onDismiss = { renamingId = null },
         )
     }
 
-    covering?.let { map ->
-        CoverDialog(map, onDismiss = { covering = null })
+    openFor(coveringId)?.let { map ->
+        CoverDialog(map, onDismiss = { coveringId = null })
     }
+
+    if (makingWithAssistant && assistantChat != null) {
+        MakeWithAssistantSheet(
+            onMake = { title, start ->
+                makingWithAssistant = false
+
+                // The map, with only its center, opens at once; its panel asks the question, and the ideas fly in. The question
+                // is kept first, so Orbit stopping before it's asked doesn't lose it: the map's field offers it again.
+                model.create(title) { id ->
+                    val question = start(id)
+
+                    scope.launch {
+                        // The map as New map made it: while it's still so as the assistant first changes it, Undo sends it to the trash.
+                        val made = try {
+                            revisionOf(container.maps.read(id))
+                        } catch (unreadable: IOException) {
+                            null
+                        }
+
+                        val asked = AssistantStart(question.mapId, question.text, question.files, made)
+                        container.keptStarts.keep(id, question.text, made)
+                        container.startToAsk.value = StartToAsk(asked)
+                        leave { onOpen(id) }
+                    }
+                }
+            },
+            onDismiss = { makingWithAssistant = false },
+        )
+    }
+
 }
 
 /** Renames `map` from its card: a private map's title asks keyboards not to learn from it, as what's typed into the map does. */
@@ -1141,6 +1358,20 @@ private fun BarWithNewMapMenu(menu: @Composable BoxScope.() -> Unit, bar: @Compo
     }
 }
 
+/**
+ * What dims behind the + menu while it's open, `shown` of the way there, and takes every tap there, which closes the
+ * menu (`onTap`). It's no button to screen readers or the keyboard, which close the menu with the + itself, Back or Escape.
+ */
+@Composable
+private fun MenuScrim(shown: Float, onTap: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .graphicsLayer { alpha = shown }
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+            .pointerInput(Unit) { detectTapGestures { onTap() } },
+    )
+}
+
 /** The + that opens into the ways to start a map. */
 @Composable
 private fun NewMapMenu(
@@ -1150,11 +1381,22 @@ private fun NewMapMenu(
     onTemplates: () -> Unit,
     onImport: () -> Unit,
     modifier: Modifier = Modifier,
+
+    /** Makes a map with the assistant, once an AI is connected. */
+    onAssistant: (() -> Unit)? = null,
 ) {
     val description = stringResource(R.string.common_new_map)
     val menuState = stringResource(if (open) R.string.home_menu_open else R.string.home_menu_closed)
     val iconColor = ToggleFloatingActionButtonDefaults.iconColor()
     val iconSize = remember { ToggleFloatingActionButtonDefaults.iconSize() }
+
+    // Opened while something behind it has the focus, as by a tap while a hardware keyboard types into Home's search or the
+    // assistant's field, the focus comes into the menu, at its first item, so nothing types behind the dimmed screen; or
+    // leaves it, where the keyboard can't reach the menu's items while the screen is touched. Opened with the keyboard
+    // from the +, it stays on the +.
+    val focusManager = LocalFocusManager.current
+    val firstItem = remember { FocusRequester() }
+    var plusFocused by remember { mutableStateOf(false) }
 
     FloatingActionButtonMenu(
         expanded = open,
@@ -1163,10 +1405,12 @@ private fun NewMapMenu(
             ToggleFloatingActionButton(
                 checked = open,
                 onCheckedChange = onOpenChange,
-                modifier = Modifier.semantics {
-                    contentDescription = description
-                    stateDescription = menuState
-                },
+                modifier = Modifier
+                    .onFocusChanged { plusFocused = it.isFocused }
+                    .semantics {
+                        contentDescription = description
+                        stateDescription = menuState
+                    },
             ) {
                 // Material's animateIcon draws the icon into a layer once, and turning the screen can empty that layer
                 // without the icon drawing again, leaving the + blank. Its size and color follow the toggle here instead.
@@ -1175,10 +1419,27 @@ private fun NewMapMenu(
             }
         },
     ) {
+        // Asked once the items are there, which they're only while the menu opens or is open.
+        LaunchedEffect(open) {
+            if (open && !plusFocused && !firstItem.requestFocus(FocusDirection.Enter)) {
+                focusManager.clearFocus(force = true)
+            }
+        }
+
+        onAssistant?.let { make ->
+            FloatingActionButtonMenuItem(
+                onClick = { onOpenChange(false); make() },
+                text = { Text(stringResource(R.string.assistant_make_it_short)) },
+                icon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+                modifier = Modifier.focusRequester(firstItem),
+            )
+        }
+
         FloatingActionButtonMenuItem(
             onClick = { onOpenChange(false); onImport() },
             text = { Text(stringResource(R.string.common_open_a_file)) },
             icon = { Icon(Icons.Outlined.FileOpen, contentDescription = null) },
+            modifier = if (onAssistant == null) Modifier.focusRequester(firstItem) else Modifier,
         )
         FloatingActionButtonMenuItem(
             onClick = { onOpenChange(false); onTemplates() },

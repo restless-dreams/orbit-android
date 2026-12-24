@@ -279,34 +279,31 @@ class BrowserPresenting internal constructor(
         }
 
         if (first != code) {
-            if (looksLikeCode(first) && guard.waitFor(request.from) > 0) {
-                return codePage(429, guard.waitingMessage(request.from, words))
-            }
-
-            // A browser still following an earlier presentation, as it tries again and again, hears that it ended.
-            val earlier = first?.let { synchronized(endedPresentations) { endedPresentations[it] } }
-
-            if (earlier != null) {
-                return earlier.serve(request, parts.drop(1)) { _, _ -> Response.notFound() }
-            }
-
-            // Someone who typed only the address, or an old code: ask for the one on the phone.
+            // Someone who typed only the address: ask for the code on the phone.
             if (!looksLikeCode(first)) {
                 return if (request.method == "GET") codePage(200, "") else Response.text(405, "Only reading here")
             }
 
-            return unknownRoom(request, parts.drop(1), guard, words, R.string.nearby_code_is_not_on_the_presenter_phone) { status, problem ->
+            // Checked as one try, whatever else is checked meanwhile: codes sent all at once get no more tries.
+            val attempt = guard.attempt(request.from) ?: return codePage(429, guard.waitingMessage(request.from, words))
+            // A browser still following an earlier presentation, as it tries again and again, hears that it ended.
+            val earlier = synchronized(endedPresentations) { endedPresentations[first] }
+
+            if (earlier != null) {
+                attempt.drop()
+                return earlier.serve(request, parts.drop(1)) { _, _ -> Response.notFound() }
+            }
+
+            // An old code, or a wrong one.
+            return unknownRoom(request, parts.drop(1), guard, attempt, words, R.string.nearby_code_is_not_on_the_presenter_phone) { status, problem ->
                 codePage(status, problem)
             }
         }
 
         // Someone already in is never kept out by wrong codes, theirs or anyone else's.
         if (joining.member(request) == null) {
-            if (guard.waitFor(request.from) > 0) {
-                return codePage(429, guard.waitingMessage(request.from, words))
-            }
-
-            guard.right(request.from)
+            val attempt = guard.attempt(request.from) ?: return codePage(429, guard.waitingMessage(request.from, words))
+            attempt.right()
         }
 
         folderRedirect(request.path)?.let { return Response.redirect(it) }

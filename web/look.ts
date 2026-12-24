@@ -150,14 +150,18 @@ export const PROGRESS_RINGS = 'progressRings';
 /** The frontmatter key a map's tags are kept under, where notes apps look for them too: `tags: [work, trip]`. */
 export const TAGS = 'tags';
 
+/** The frontmatter key a map's link id is kept under, which links to it name it by (see map-links.ts). */
+export const ORBIT_ID_KEY = 'orbitId';
+
 /**
  * Whether what Orbit says about a map is about a key the app keeps in its
- * frontmatter itself, such as `progressRings` or `tags`: Orbit doesn't read
- * it and says so, but it's the app's, so there's nothing to tell people.
+ * frontmatter itself, such as `progressRings`, `tags` or `orbitId`: Orbit
+ * doesn't read it and says so, but it's the app's, so there's nothing to
+ * tell people.
  */
 export const aboutAppSettings = (note: { code?: string; message: string }): boolean => {
   const unknownKey = note.code === undefined || note.code === 'unknown-frontmatter-key' || note.code === 'unknown-yaml-key';
-  return unknownKey && [PROGRESS_RINGS, TAGS].some((key) => note.message.includes(`key "${key}"`));
+  return unknownKey && [PROGRESS_RINGS, TAGS, ORBIT_ID_KEY].some((key) => note.message.includes(`key "${key}"`));
 };
 
 /** A map's tags, as its frontmatter has them: a list, or words apart with commas. */

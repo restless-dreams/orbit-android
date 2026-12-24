@@ -58,8 +58,45 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 
-/** An idea that matches a search, and where it matched. */
-internal data class Match(val node: MapNode, val path: String, val snippet: String?)
+/** An idea that matches a search, the way to it, and where it matched. */
+internal data class Match(val node: MapNode, val way: Way, val snippet: String?) {
+    /** "Trip › Food", the way to the idea, written out as it's shown. */
+    val path: String get() = way.text
+}
+
+/**
+ * The way to an idea, "Trip › Food": the idea it's under, and the way to
+ * that one. Every idea under the same one shares its way, so a map
+ * thousands of ideas deep keeps a step for each idea rather than a copy of
+ * the way to each, and a way is written out only as a result shows it.
+ */
+internal class Way private constructor(private val name: String?, private val above: Way?) {
+    /** Whether this is the way to the center: no way at all. */
+    val isEmpty: Boolean get() = name == null
+
+    /** The names of the ideas on the way, from the center's, between arrows. */
+    val text: String
+        get() {
+            val names = ArrayList<String>()
+            var step: Way? = this
+
+            while (step?.name != null) {
+                names.add(step.name)
+                step = step.above
+            }
+
+            names.reverse()
+            return names.joinToString(" › ")
+        }
+
+    /** The way to the ideas under the one named `name` at the end of this way. */
+    fun under(name: String): Way = Way(name, this)
+
+    companion object {
+        /** The way to the center. */
+        val NONE = Way(null, null)
+    }
+}
 
 /** What a search found, and for which query. */
 internal data class Found(val query: String, val matches: List<Match>)
@@ -71,13 +108,13 @@ internal data class Found(val query: String, val matches: List<Match>)
  */
 internal class SearchIndex(nodes: List<MapNode>, fold: (String) -> String = ::foldCase) {
     /** An idea, its text and tags folded, its note folded (line for line as written: folding keeps each letter's length), and the way to it. */
-    private class Entry(val node: MapNode, val title: String, val note: String, val path: String)
+    private class Entry(val node: MapNode, val title: String, val note: String, val way: Way)
 
     private val entries: List<Entry>
 
     init {
-        val byId = nodes.associateBy { it.id }
-        entries = nodes.map { node -> Entry(node, fold("${node.text} ${node.tags.joinToString(" ") { "#$it" }}"), fold(node.note.orEmpty()), pathOf(byId, node)) }
+        val ways = waysTo(nodes)
+        entries = nodes.mapIndexed { index, node -> Entry(node, fold("${node.text} ${node.tags.joinToString(" ") { "#$it" }}"), fold(node.note.orEmpty()), ways[index]) }
     }
 
     /** The ideas with every word of `query` in their text, tags or note, whatever the case; text matches first. */
@@ -93,11 +130,11 @@ internal class SearchIndex(nodes: List<MapNode>, fold: (String) -> String = ::fo
 
         for (entry in entries) {
             if (words.all { it in entry.title }) {
-                inText.add(Match(entry.node, entry.path, null))
+                inText.add(Match(entry.node, entry.way, null))
             } else if (words.all { it in entry.title || it in entry.note }) {
                 // The note's first line with one of the words, as written.
                 val line = entry.node.note.orEmpty().lineSequence().zip(entry.note.lineSequence()).firstOrNull { (_, folded) -> words.any { it in folded } }
-                inNote.add(Match(entry.node, entry.path, line?.first?.trim()))
+                inNote.add(Match(entry.node, entry.way, line?.first?.trim()))
             }
         }
 
@@ -116,17 +153,42 @@ internal fun search(ui: MapUi, query: String): List<Match> = SearchIndex(ui.map?
  */
 internal fun nothingMatches(query: String, found: Found): String? = found.query.takeIf { query.isNotBlank() && it.isNotBlank() && found.matches.isEmpty() }
 
-/** "Trip › Food", the way to an idea. */
-private fun pathOf(nodes: Map<String, MapNode>, node: MapNode): String {
-    val names = mutableListOf<String>()
-    var current = node.parentId?.let { nodes[it] }
+/**
+ * The way to each of `nodes` ([Way]), by the ideas they're under: one step
+ * for each idea with ideas under it, shared by them all, and each idea's
+ * way walked to once, however deep the map is.
+ */
+private fun waysTo(nodes: List<MapNode>): List<Way> {
+    val byId = nodes.associateBy { it.id }
+    // The way to the ideas under each idea, by its id, once it's known.
+    val under = HashMap<String, Way>()
 
-    while (current != null) {
-        names.add(0, current.text)
-        current = current.parentId?.let { nodes[it] }
+    return nodes.map { node ->
+        // The ideas above this one whose ways aren't known yet, nearest first; never more than there are, should one be
+        // under itself.
+        val above = ArrayList<MapNode>()
+        var current = node.parentId?.let(byId::get)
+        var way = Way.NONE
+
+        while (current != null && above.size <= nodes.size) {
+            val known = under[current.id]
+
+            if (known != null) {
+                way = known
+                break
+            }
+
+            above.add(current)
+            current = current.parentId?.let(byId::get)
+        }
+
+        for (index in above.indices.reversed()) {
+            way = way.under(above[index].text)
+            under[above[index].id] = way
+        }
+
+        way
     }
-
-    return names.joinToString(" › ")
 }
 
 /**
@@ -308,9 +370,12 @@ internal fun SearchPanel(search: MapSearch, sheet: Boolean, onOpen: (MapNode) ->
                 }
 
                 items(matches, key = { it.node.id }) { match ->
+                    // Written out only for the results on the screen.
+                    val path = remember(match.way) { match.path }
+
                     ListRow(
                         headline = { Text(highlight(match.node.label, found.query), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        overline = if (match.path.isNotEmpty()) ({ Text(match.path, maxLines = 1, overflow = TextOverflow.Ellipsis) }) else null,
+                        overline = if (path.isNotEmpty()) ({ Text(path, maxLines = 1, overflow = TextOverflow.Ellipsis) }) else null,
                         supporting = match.snippet?.let { snippet -> { Text(highlight(snippet, found.query), maxLines = 2, overflow = TextOverflow.Ellipsis) } },
                         leading = { NodeDot(match.node, 16.dp) },
                         modifier = Modifier.clickable { onOpen(match.node) },

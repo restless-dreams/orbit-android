@@ -81,7 +81,7 @@ class SearchTest {
         assertEquals("xyz", nothingMatches("xyz", Found("xyz", emptyList())))
         assertEquals("xyz", nothingMatches("xyzw", Found("xyz", emptyList())))
         // Something matched, or nothing is typed or searched yet: no message.
-        assertNull(nothingMatches("lisbo", Found("lisb", listOf(Match(lisbon, "", null)))))
+        assertNull(nothingMatches("lisbo", Found("lisb", listOf(Match(lisbon, Way.NONE, null)))))
         assertNull(nothingMatches("", Found("xyz", emptyList())))
         assertNull(nothingMatches("x", Found("", emptyList())))
     }
