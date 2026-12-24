@@ -2591,6 +2591,11 @@ class MapViewModelTest {
         val id = maps.add("# Verbs\n\n## Ser\n\n- soy\n\n## Estar\n\n- estoy\n")
         val opened = open(id, ready = false)
         withContext(Dispatchers.Main) { opened.page.say(MapMessage.Ready(verbs)) }
+
+        // The map notes in its details when it was opened, on its own: once that's written, nothing writes them until the
+        // answer. Taken away before, they'd come back as that write lands, where the folder below was to go.
+        until { maps.summary(id)?.metadata?.opened != 0L }
+
         // Where the map's details go there's a folder: nothing can be written there, as on a full disk.
         val details = File(maps.folder(id), "meta.json")
         details.delete()
